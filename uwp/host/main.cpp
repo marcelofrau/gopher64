@@ -190,6 +190,9 @@ int main(int, char**) {
     const bool log_file_open = host_log_open(root);
     log("Starting Gopher64 UWP; LocalState: " + root_utf8);
     SetEnvironmentVariableW(L"G64_LOCALSTATE", root.c_str()); // where the VI probe writes its BMP dumps (D-07)
+    // UWP-PORT: Mesa's only usable sink on a retail console is a file the app can read back;
+    // Dozen diagnostics (G64-DZN-*) go there since the fork switched them to mesa_loge. (D-07)
+    SetEnvironmentVariableW(L"MESA_LOG_FILE", (root + L"\\gopher64-mesa.log").c_str());
 #ifdef _DEBUG
     const char* configuration = "Debug";
 #else

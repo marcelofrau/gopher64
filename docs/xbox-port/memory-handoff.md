@@ -387,6 +387,28 @@ below. Never delete history.
   `rdram`/`scanout` pairs PC↔Xbox to pick branch 8.1 (RDP), 8.2 (VI) or 8.3 (blit/WSI);
   collect the Xbox `G64-DZN-CAPS` from the Mesa log at the same time.
 
+## 2026-11-24 - YODA: PC reference BMPs banked; MESA_LOG_FILE never set (fixed); LNK1201
+
+- **PC reference run (user F5):** DLL `94793F46...`; `vi-probe` wrote frame pairs 300/600/900
+  (frame 300 `scanout_sync returned no image`; 1200 partial; user closed before 1800).
+  Full pairs at 600 and 900 are enough as the reference set. Copied to the dumps folder for
+  the Xbox comparison. PC `env.txt` still holds the dump lines.
+- **Second visibility gap found:** `gopher64-mesa.log` never existed on PC or Xbox — the host
+  never set `MESA_LOG_FILE`. The 2026-11-09 archive described it, but no current host code set
+  it. Fixed in `uwp/host/main.cpp` (D-07): `MESA_LOG_FILE=<LocalState>\gopher64-mesa.log` before
+  the Dozen DLL loads, matching `src/util/log.c`'s Windows file-sink path. Untested in a run;
+  the Xbox X1b run verifies the file appears with `G64-DZN-*` lines.
+- **Build friction:** two `LNK1201` PDB failures on the host link. Cause: ~27 zombie
+  `MSBuild`/`mspdbsrv` processes from repeated background builds held/corrupted
+  `gopher64-uwp.pdb` (F: had 9.6 GB free — not disk). Fix: kill both process names, delete the
+  corrupted PDB (`out\uwp-host\Release[\\AppX]\gopher64-uwp.pdb`), rebuild. Also: do not pass
+  extra MSBuild-style args to `build-host.ps1`; they bind to `$PackageVersion` and fail.
+- **X1b package:** `gopher64-uwp_0.2519.1280.16591_x64.msix`, 0 errors, audit ok, Dozen
+  `94793F46...` packaged. This is the package the user deploys for the Xbox BMP run.
+- A regenerated `xbox-env.txt` (content: `G64_VI_DUMP_FRAMES=300,600,900,1200,1800`) is
+  ready for Device Portal upload as `env.txt` (user had deleted the first copy).
+
+
 
 
 
