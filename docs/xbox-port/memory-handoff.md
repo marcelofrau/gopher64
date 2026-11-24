@@ -462,6 +462,32 @@ below. Never delete history.
   or present. The 30 FPS / 60 VI/s split is normal SM64 behaviour (game logic 30 fps, VI 60 Hz).
 - Doc 23 §4 parity table updated with the measured caps; status header records the 8.3 finding.
 
+## 2026-11-24 - YODA: PC sm-0x64 repro crashed on invalid DXIL; startVertexLocation root cause
+
+- The PC repro attempt (`env.txt`: `DZN_DEBUG=legacycaps` + `DZN_G64_MAX_SHADER_MODEL=0x64`) crashed
+  at the first blit pipeline: the DXIL 1.9 validator rejected
+  `Opcode StartVertexLocation not valid in shader model vs_6_4` — pipeline creation failed,
+  Granite `__debugbreak()` in `build_graphics_pipeline`.
+- **Root cause (Mesa fork):** `dzn_pipeline.c` chose
+  `first_vertex_and_base_instance_mode = Native` purely from
+  `options21.ExtendedCommandInfoSupported`, ignoring the effective shader model. The native
+  opcodes `dx.op.startVertexLocation/startInstanceLocation` require DXIL 1.5 (SM 6.5+).
+  At the console's `sm=0x64` the generated blit vertex shader was **invalid DXIL**.
+- **Why this fits every Xbox symptom:** retail GameOS does not run the DXIL validator (all
+  pipelines log `success: yes`), so the console AMD compiler silently consumed invalid vs_6_4
+  DXIL for the one pipeline whose math depends on the opcode (the blit's fullscreen-vertex UV
+  mapping) → deterministic per-scanline scrambling. Compute (RDP) and fragment-only paths
+  stayed correct (rdram/scanout bit-proven), the OSD stayed clean, and NVIDIA PC at 0x68 never
+  hit it because its runtime validated at a shader model where the opcode is legal.
+- **Fix (mesa fork `fd37265269e`):** use `DXIL_SPIRV_SYSVAL_TYPE_NATIVE` only when
+  `ExtendedCommandInfoSupported && shader_model >= 6.5`; otherwise `RUNTIME_DATA`
+  (first_vertex via the sysvals root CBV, valid at any SM). `G64-DZN-CAPS` now also logs
+  `ext_cmd_info=` so the console's OPTIONS21 value gets measured next run. This also makes a
+  PC sm-0x64 run exercise the same runtime-data path the console uses.
+- Untested: rebuild in flight. PC test (`legacycaps` + `0x64` clamp) should now boot without the
+  validator crash; the Xbox run with the new DLL is the decisive test of the distortion.
+
+
 
 
 
