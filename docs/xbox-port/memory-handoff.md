@@ -428,6 +428,37 @@ below. Never delete history.
 - Untested: the hardcoded defaults in an actual run (the X1b Xbox run verifies via the
   `vi-probe` line and the 10 BMPs appearing without any env.txt).
 
+## 2026-11-24 - YODA: X1b BMP analysis — RDP and VI are CORRECT; distortion is in the final blit/swapchain (8.3)
+
+- User ran the X1b package (`0.2519.1289.54122`, Dozen `94793F46...`) on Xbox with the hardcoded
+  VI dump defaults; all 5 frame pairs written without console-side file management. Logs and BMPs
+  collected from the correct LocalState (`Q:\Users\UserMgr2\...\Gopher64.UWP.Dev_...\LocalState`).
+- **Real Xbox caps, first ever (from `gopher64-mesa.log`, now working end to end):**
+  `G64-DZN-CAPS: "SraKmd_arden" warp=0 fl=0xb000 sm=0x64 uma=1 ccuma=1 heap_tier=2
+  typed_uav_load_ext=1 wave=64-64 native16=0 view_inst_tier=0 cast_fully_typed=1
+  enhanced_barriers=0 relaxed_casting=0 unrestricted_pitch=0`. Consequences:
+  - `legacycaps` parity is wrong in one dimension: it clears `CastingFullyTypedFormatSupported`,
+    but the Xbox reports **1**. A future PC-parity fix must not clear that cap.
+  - PC parity also never matched the shader model (`0x64` here vs `0x68` PC) or wave size
+    (64 vs 32); `DZN_G64_MAX_SHADER_MODEL=0x64` remains an available A/B.
+  - `G64-DZN-FIX: DZN_G64_DISABLE_FIX=""` confirms the fixes-active default on console.
+  - `raw16=1 raw8=1`, `R-02 ok`, 60 VI/s, zero `G64-DZN-WARN`.
+- **BMP decision tree (doc 23 §8):**
+  - `rdram`: Xbox frame 600 `fnv=0x06d7005d` is **bit-identical** to the PC reference frame 300
+    (same origin/VI register phase). **Stage A (RDP into RDRAM) is correct on Xbox** — this also
+    kills the 8.1 narrow-storage/sm/wave miscompile hypotheses for this scene.
+  - `scanout`: adjacent-pixel horizontal diff is 18.4 (f600) / 20.6 (f1800) vs 111.1 for raw
+    RDRAM and 11.0 for the PC scanout reference: the VI output images are **horizontally
+    smooth, i.e. clean**. A row-scrambled image would score at RDRAM levels.
+  - Screen: still distorted (user observation, consistent with all prior screenshots).
+  - **Conclusion: branch 8.3 — the corruption enters after `scanout`, in the final blit of
+    `scale_image`, the swapchain copy, or the WSI present.**
+- **Pending discriminator (needs the user's eyes on the TV):** is the always-on FPS OSD text
+  clean while the game image is scrambled? Clean OSD → the `scale_image` blit SRV (UNORM
+  MUTABLE → TYPELESS) is at fault; scrambled OSD → the Dozen WSI swapchain copy/present.
+- Doc 23 §4 parity table updated with the measured caps; status header records the 8.3 finding.
+
+
 
 
 

@@ -1,5 +1,16 @@
 # 23 — Xbox visual distortion: investigation and fix plan
 
+**Status (2026-11-24, YODA, after the X1b BMP run):**
+- **Branch narrowed to 8.3 (final blit / swapchain / WSI).** The Xbox `rdram.bmp` frame 600 is
+  bit-identical to the PC reference (fnv match) and the Xbox `scanout.bmp` files are horizontally
+  smooth (adjacent-pixel diff 18-21, vs 111 for raw RDRAM and 11 for the PC scanout), yet the
+  screen is still distorted. Stages A (RDP) and B (VI) are correct; the corruption enters after
+  scanout. Pending discriminator: whether the OSD FPS text on the TV is clean (→ `scale_image`
+  blit SRV/typeless fault) or scrambled (→ swapchain copy/present in the Dozen WSI).
+- Real Xbox caps measured for the first time (see §4): `sm=0x64`, `wave=64-64`,
+  `cast_fully_typed=1` (legacycaps wrongly clears it), `enhanced_barriers=0`,
+  `relaxed_casting=0`, `unrestricted_pitch=0`, `typed_uav_load_ext=1`.
+
 **Status (2026-11-12, written on W11-4NSYSB4):**
 - Two Dozen fixes, five diagnostic tools and a PC-parity mode are committed. None of them has run
   on a GPU yet.
@@ -118,17 +129,22 @@ Resource facts, with sources in `parallel-rdp/parallel-rdp-standalone`:
 
 ## 4. PC vs Xbox: every difference we know of
 
-| Area | PC (YODA / W11-4NSYSB4) | Xbox `SraKmd_arden` | Parity tool |
+Real Xbox caps recorded 2026-11-24 from `gopher64-mesa.log`
+(`G64-DZN-CAPS: "SraKmd_arden"`): `sm=0x64 wave=64-64 cast_fully_typed=1
+enhanced_barriers=0 relaxed_casting=0 unrestricted_pitch=0 typed_uav_load_ext=1
+view_inst_tier=0 fl=0xb000 uma=1 ccuma=1 heap_tier=2`.
+
+| Area | PC (YODA / W11-4NSYSB4) | Xbox `SraKmd_arden` (measured) | Parity tool |
 |---|---|---|---|
 | Native 16-bit ops | yes | no (`native16=0`, proven) | `DZN_DEBUG=no16bit` (hardcoded in `dozen_loader.cpp`) |
 | Bindless / BDA | yes | no (proven by `Allow subgroups = 0`, non-bindless log) | `DZN_DEBUG=nobindless` (hardcoded) |
 | Subgroup size control | yes | no | cleared by `no16bit` in Mesa `797c123548e` |
-| Enhanced barriers | yes (`enhanced_barriers=1`) | **assumed no** | `DZN_DEBUG=legacycaps` (auto on PC since `781f4d9`) |
-| Relaxed format casting | yes | **no** per OnyxEMU `0011` ("no Agility SDK on Xbox") | `legacycaps` |
-| CastingFullyTypedFormat | yes | assumed no | `legacycaps` |
-| Unrestricted copy pitch | yes | assumed no | `legacycaps` |
-| Shader model | 6.8 (`sm=0x68`) | **unknown** | `DZN_G64_MAX_SHADER_MODEL=0x6N` |
-| Wave size | NVIDIA 32 | RDNA2: 32 or 64, unknown | none (no subgroup ops used) |
+| Enhanced barriers | yes (`enhanced_barriers=1`) | **no (measured 0)** | `DZN_DEBUG=legacycaps` (auto on PC since `781f4d9`) |
+| Relaxed format casting | yes | **no (measured 0)** | `legacycaps` |
+| CastingFullyTypedFormat | yes | **YES (measured 1 — `legacycaps` wrongly clears it)** | adjust `legacycaps` to not clear it |
+| Unrestricted copy pitch | yes | **no (measured 0)** | `legacycaps` |
+| Shader model | 6.8 (`sm=0x68`) | **6.4 (`sm=0x64`, measured)** | `DZN_G64_MAX_SHADER_MODEL=0x64` (untested on PC) |
+| Wave size | NVIDIA 32 | **64 (`wave=64-64`, measured)** | none (no subgroup ops used) |
 | UMA | no | yes | `_XBOX_UWP` memory types (`797c123548e`) |
 | D3D12 runtime + shader compiler | Windows 11 + NVIDIA | GameOS + AMD | none: the remaining difference after parity |
 | Debug layer behaviour | NVIDIA tolerates invalid states/descriptors | AMD acts on them (DCC/compression, descriptor layout) | none |
