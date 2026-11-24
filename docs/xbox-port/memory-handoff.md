@@ -509,6 +509,26 @@ below. Never delete history.
   difference is console-runtime/hardware behavior (AMD sampler/DCC/swizzle on a TYPELESS
   SRV) and the next step is SRV-descriptor instrumentation in `dzn_image_view`.
 
+## 2026-11-24 - YODA: exact-cap parity still clean on PC; next hypothesis — TYPELESS mutable image sampling on the console
+
+- User's PC run with the exact-parity DLL (`21A41AC6...`: legacycaps keeps
+  `cast_fully_typed=1`, clamps sm 0x64, RuntimeData sysvals): **image correct**. Caps 1:1 with
+  the console do not reproduce the distortion on NVIDIA.
+- Sharpened hypothesis: in a console frame, every sampling that works (the OSD message image) is
+  a **non-mutable** image; the only **sampled TYPELESS-mutable** image is `scale_image`, created
+  TYPELESS solely because `dzn_image.c` ignores `CastingFullyTypedFormatSupported=1` (the
+  console reports 1). RTV writes and copies of that image are proven correct; only its SRV
+  sampling scrambles. Retail-Xbox DCC/swizzle handling of TYPELESS resources is the suspect.
+- **Mesa fork `1392d29`:** keep MUTABLE images fully-typed when
+  `CastingFullyTypedFormatSupported` (skip the TYPELESS promotion). Console and PC-legacycaps
+  take the new path; desktop PC (relaxed_casting=1) is unchanged.
+- Built DLL `9CD131D148F937CE7B4AFDDAADDC9AB34C01D9C1B3FD6D0943D9F18EB1905C6F`
+  (previous backed up as `vulkan_dzn.21A41AC6.bak`); MSIX
+  `gopher64-uwp_0.2519.1308.46622_x64.msix`, 0 errors, audit ok.
+- Test order: PC first (validates the fully-typed MUTABLE path on NVIDIA), then the Xbox run —
+  if the console image is fixed, the distortion is closed as "retail Xbox mis-samples TYPELESS
+  mutable images; use fully-typed resources when the runtime advertises the casting cap".
+
 
 
 
