@@ -214,3 +214,24 @@ below. Never delete history.
 - gopher64 `uwp/main` is at `8577b46`, in sync with origin, so Step 0 item 1 (pull to `2218981`
   plus doc commits) is already satisfied. The Mesa fork checkout state on YODA was not checked yet.
 - No build, test or code change; no Xbox action. Awaiting user go-ahead to run doc 23 §7 Step 0.
+
+## 2026-11-24 - YODA: ported the three .claude/agents to OpenCode (.opencode/agents/)
+
+- User asked to make the Claude Code project agents usable inside OpenCode. Created
+  `.opencode/agents/fidelity-reviewer.md`, `.opencode/agents/upstream-sync.md` and
+  `.opencode/agents/port-researcher.md`, adapted to the OpenCode frontmatter
+  (`description`, `mode: subagent`, `temperature`, `permission` map with bash glob allows).
+  Prompt bodies are verbatim from the `.claude/agents/` copies, with two deltas:
+  - the fidelity exclude list now also excludes `:(exclude).opencode/**`;
+  - `model: sonnet` was dropped (OpenCode agents default to the session model).
+- `CLAUDE.md` heading now documents both directories and says to keep them in sync.
+- Claude Code only: the `.claude/hooks/check-git-identity.sh` PreToolUse hook. OpenCode does not
+  run it; on YODA the repo git identity is already `Marcelo Frau <marcelofrau@gmail.com>`
+  (verified `git config user.name` / `user.email` this session), so the rule holds by config.
+- Ran the fidelity-reviewer subagent on the diff before committing (its first OpenCode run).
+  **Verdict: PASS** — the diff only touches port-owned paths; no new violations. Pre-existing
+  findings worth follow-up: the `upstream` remote is not configured in the YODA checkout
+  (blocks the main-purity check); the R10 budget excludes could add `docs/assets/**`,
+  `AGENTS.md`, `Gopher64UWP.slnx`; `src/device.rs`, `src/device/rdram.rs`, `src/ui/config.rs`
+  lack inventory rows in doc 00.
+

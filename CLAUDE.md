@@ -34,7 +34,10 @@ The port's plan, decisions, risks and checklist live in `docs/xbox-port/`. Start
   - Anything that needs absolute paths, such as Cargo `links` overrides, is generated at build time into a git-ignored file.
 - **Git identity.** Commits must be authored and committed as `Marcelo Frau <marcelofrau@gmail.com>`. Never use a corporate identity. A PreToolUse hook enforces this (`.claude/hooks/check-git-identity.sh`). Check `git config user.name` and `git config user.email` before committing.
 
-## Project agents (`.claude/agents/`)
+## Project agents (`.claude/agents/` and `.opencode/agents/`)
+
+The same three agents exist for both harnesses; `.claude/agents/` is the Claude Code copy and
+`.opencode/agents/` is the OpenCode copy. Keep them in sync when either changes.
 
 - `fidelity-reviewer`: read-only check of a diff against the fidelity rules. Run it before every commit or PR to `uwp/main`, and after every sync.
 - `upstream-sync`: fetches, fast-forwards `main`, merges into `uwp/main` and runs the checks. It never pushes; it hands you the push commands for approval.
