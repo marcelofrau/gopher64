@@ -207,3 +207,10 @@ below. Never delete history.
 - Push (user-approved, 2026-11-12, W11-4NSYSB4): `marcelofrau/mesa-uwp` `gopher64/dzn-xbox` is now
   at `c0ea943b3b1`, and `marcelofrau/gopher64` `uwp/main` includes `17ee9a2`. On YODA, continue
   with doc 23 §7 Step 0.
+
+## 2026-11-24 - YODA: session resumed, project state re-read
+
+- Read-only resumption: re-read `memory-handoff.md`, `CLAUDE.md` and doc 23 §7 to reload context.
+- gopher64 `uwp/main` is at `8577b46`, in sync with origin, so Step 0 item 1 (pull to `2218981`
+  plus doc commits) is already satisfied. The Mesa fork checkout state on YODA was not checked yet.
+- No build, test or code change; no Xbox action. Awaiting user go-ahead to run doc 23 §7 Step 0.
