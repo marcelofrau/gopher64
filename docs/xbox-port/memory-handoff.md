@@ -334,6 +334,33 @@ below. Never delete history.
 - Pending: P1b (`DZN_DEBUG=legacycaps` + `DZN_G64_DISABLE_FIX=layouts,arrayviews` in the PC
   `env.txt`) to test whether NVIDIA tolerates the two fixed Dozen bugs; then X1 on Xbox.
 
+## 2026-11-24 - YODA: P1b clean on PC (NVIDIA tolerates both bugs); toggle made self-evidencing; MSIX for X1
+
+- **P1b (user F5):** with `DZN_DEBUG=legacycaps` and
+  `DZN_G64_DISABLE_FIX=layouts,arrayviews` in the PC `env.txt`, the image stays correct and
+  60 fps on the RTX 4070 SUPER. Log verified: env.txt lines parsed, Dozen `FF556616...`,
+  `no16bit,nobindless,legacycaps requested`, zero `G64-DZN-WARN`, steady heartbeat.
+  Code-audit of the toggle chain: `host_log.cpp` applies env.txt via `_wputenv_s` (OS + CRT)
+  before the DLL loads; both fixes gate through `dzn_g64_fix_enabled` in `dzn_image.c`
+  (arrayviews line 47, layouts line 692), reading the same `os_get_option`.
+  **Conclusion: NVIDIA hardware tolerates both fixed Dozen bugs; PC cannot decide attribution.
+  X1 on Xbox decides.**
+- **Self-evidencing toggle (mesa fork `256d4a0da1b`, local, not pushed):**
+  `dzn_g64_fix_enabled` now logs `G64-DZN-FIX: DZN_G64_DISABLE_FIX="..."` once at first parse,
+  like the existing `G64-DZN-CAPS` fprintf(stderr) pattern. The storage probe creates no image
+  views, so the line is not yet observed in a probe; the first in-game run verifies it.
+- **New build:** vulkan_dzn.dll SHA-256
+  `AB0B53695D286A3A3C179B69B42B8EAD8DB63A730E8B48AF2C1E7106FB7C3C81` (+ .pdb), backed up the
+  previous as `vulkan_dzn.FF556616.bak`. `dozen-storage.tests.ps1` PASS again
+  (`no16bit,nobindless,legacycaps`). MSIX `gopher64-uwp_0.2519.1266.32705_x64.msix`, audit ok,
+  packaged DLL = new hash. This is the X1 package.
+- PC `env.txt` still holds the P1b lines; it must be emptied or removed before any PC run that
+  should have the fixes on (agent-managed).
+- Next: user deploys the MSIX on Xbox (X1, no env.txt), plays to the title screen and castle
+  intro, collects `gopher64-host.log` + `gopher64-mesa.log` and a screenshot. Then read X1
+  per doc 23 §7.
+
+
 
 
 
