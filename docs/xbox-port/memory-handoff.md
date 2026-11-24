@@ -312,6 +312,29 @@ below. Never delete history.
 - No game launch and no Xbox action. Next: user runs P1 (PC F5, Local Machine) with
   `G64_VI_DUMP_FRAMES=300,600,900,1200,1800` in the PC `env.txt`; then P1b; then X1 on Xbox.
 
+## 2026-11-24 - YODA: P1 PC parity run PASS (user F5, RTX 4070 SUPER)
+
+- User ran Release F5 (Local Machine) with the new Dozen `FF556616...` and reported the image is
+  correct with steady 60 fps and no glitches. Log saved by the user (VS Output stream, package
+  `0.2519.1252.51222`, device family Windows.Desktop).
+- Verified in the log: `Dozen: ... sha256=FF556616...`, dxil `DB108FFE...`,
+  `PC parity: DZN_DEBUG=legacycaps`, Dozen confirms `no16bit,nobindless,legacycaps`,
+  `raw16=1 raw8=1 shaderInt16=0`, `R-02 cpu-write visibility: ok`,
+  `heartbeat: first frame presented`, then `heartbeat: frames=N fps=60.0 vi/s=60.0` steady after
+  ~4 s of pipeline warmup (first reports 12.5/46.0 are shader-compile stalls, expected).
+  Zero `G64-DZN-WARN`, zero `nir_to_dxil:`, zero `device removed`.
+- First-ever GPU run of the exact Xbox-parity configuration, and it renders correctly on PC.
+  Implication: the Xbox distortion does not reproduce from the legacy/non-bindless path alone on
+  NVIDIA hardware. Attribution now rides on P1b (tolerance test) and X1 (Xbox).
+- `env.txt` was not present, so `G64_VI_DUMP_FRAMES` produced no BMPs (`vi-probe` line shows
+  0 frames). Decision: skip the PC BMP reference set for now; only request it if the Xbox run
+  still distorts and pixel comparison is needed.
+- `G64-DZN-CAPS`/`G64-DZN-FMT` lines are expected in the Mesa log file
+  (`LocalState/gopher64-mesa.log`), not the host log; not yet collected.
+- Pending: P1b (`DZN_DEBUG=legacycaps` + `DZN_G64_DISABLE_FIX=layouts,arrayviews` in the PC
+  `env.txt`) to test whether NVIDIA tolerates the two fixed Dozen bugs; then X1 on Xbox.
+
+
 
 
 
