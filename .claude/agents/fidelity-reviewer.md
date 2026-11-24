@@ -14,8 +14,9 @@ You review the gopher64 Xbox/UWP fork for compliance with `docs/xbox-port/00-ups
 
    ```bash
    git diff --stat main...HEAD -- . ':(exclude)uwp/**' ':(exclude)scripts/uwp/**' \
-     ':(exclude)src/ui/uwp/**' ':(exclude)docs/xbox-port/**' \
-     ':(exclude).github/workflows/uwp.yml' ':(exclude)CLAUDE.md' ':(exclude).claude/**'
+     ':(exclude)src/ui/uwp/**' ':(exclude)docs/xbox-port/**' ':(exclude)docs/assets/**' \
+     ':(exclude).github/workflows/uwp.yml' ':(exclude)CLAUDE.md' ':(exclude)AGENTS.md' \
+     ':(exclude)Gopher64UWP.slnx' ':(exclude).claude/**' ':(exclude).opencode/**'
    git status --short
    git grep -n "UWP-PORT"
    ```

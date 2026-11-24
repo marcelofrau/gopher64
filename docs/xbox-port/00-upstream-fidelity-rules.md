@@ -116,8 +116,9 @@ The upstream-file diff is tracked in the inventory below and checked on every sy
 # all changes to files that exist upstream (port-owned paths excluded)
 git diff --stat main...uwp/main -- . \
   ':(exclude)uwp/**' ':(exclude)scripts/uwp/**' ':(exclude)src/ui/uwp/**' \
-  ':(exclude)docs/xbox-port/**' \
-  ':(exclude).github/workflows/uwp.yml' ':(exclude)CLAUDE.md'
+  ':(exclude)docs/xbox-port/**' ':(exclude)docs/assets/**' \
+  ':(exclude).github/workflows/uwp.yml' ':(exclude)CLAUDE.md' ':(exclude)AGENTS.md' \
+  ':(exclude)Gopher64UWP.slnx' ':(exclude).claude/**' ':(exclude).opencode/**'
 git grep -n "UWP-PORT"
 ```
 
@@ -159,6 +160,9 @@ Status: ✔ landed (P1 blocks 1–6) · ○ planned (P1 block 8 / P2+).
 | `src/ui/usb.rs` | Gated | D-09 | ~3 | ○ |
 | `parallel-rdp/interface.cpp` | UWP-only Dozen/WSI diagnostics, subgroup-variant policy hook and gamepad relay; temporary always-on FPS OSD (D-07 triage shortcut); VI-distortion probe hooks (`g64_uwp_vi_probe` before `scanout` in `render_frame`, `g64_uwp_vi_note_register` in `rdp_set_vi_register`; remove after triage); suspend-teardown remains pending | D-04, D-07, D-18 | growing | ✔ (experimental) |
 | `parallel-rdp/wsi_platform.cpp` | UWP-only Mesa CoreWindow surface creation/destruction | D-07 | ~35 | ✔ (PC surface probe) |
+| `src/device.rs` | `run_game`/`get_rom_contents` return-type hardening and `swap_rom` length checks (upstream-PR candidates, not cfg hooks); UWP bring-up diagnostics to the host log; fixed-name staged-ROM handling | — (PR candidates), D-07, D-10 | ~254 | ✔ |
+| `src/device/rdram.rs` | `AlignedRdram` replaces the undefined-behavior `alloc_zeroed` + `Vec::from_raw_parts` pattern that crashed the Xbox heap; savestate encoding preserved (upstream-PR candidate, not a cfg hook) | — | ~135 | ✔ |
+| `src/ui/config.rs` | `report_write_error` routed to the host log instead of `eprintln!` on UWP (gated) | D-10 | ~37 | ✔ |
 | **Historical P1 b1–6 snapshot (not current total)** | **8 upstream files** | | **~130** | |
 
 Port-owned files added: `scripts/uwp/build-deps.ps1`, `scripts/uwp/gen-links.ps1`, `uwp/compat/g64_uwp_compat.h`, `src/ui/uwp/{mod,time,netplay_stub}.rs`.
@@ -171,6 +175,16 @@ an authoritative upstream comparison. Existing shared ROM/RDRAM fixes remain ope
 Recent gamepad implementation was moved into port-owned files with marked UWP-only hooks; this
 reduces new drift but does not resolve the historical budget breach. Prior nonconforming commit
 subjects are preserved because the history is already published; future commits use `uwp:`.
+
+**2026-11-24 re-measurement (YODA):** the `upstream` remote is now configured
+(`https://github.com/gopher64/gopher64`), and `git merge-base --is-ancestor main upstream/main`
+passes: `main` carries no port commits. `main` is 86 upstream commits behind `upstream/main`;
+that is pending sync work, not a purity problem. The R10 command above now excludes
+port-owned non-code additions (`docs/assets/**`, `AGENTS.md`, `Gopher64UWP.slnx`,
+`.claude/**`, `.opencode/**`) so the budget measures only files that exist upstream.
+Current total: 16 upstream files, ~924 changed lines — still over the 400-line budget.
+The breach is historical (P2/P3 instrumentation in `device.rs`, `rdram.rs`, `interface.cpp` and
+`video.rs`); reducing it means moving hook bodies into port-owned files once P3 closes.
 
 Some P2/P3 changes committed on this branch are **not pure cfg-only hooks**. A 2026-11-05 cleanup
 pass added the missing `UWP-PORT` markers (C++ Dozen/WSI blocks, `video.rs`/`device.rs` gated

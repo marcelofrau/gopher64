@@ -235,3 +235,21 @@ below. Never delete history.
   `AGENTS.md`, `Gopher64UWP.slnx`; `src/device.rs`, `src/device/rdram.rs`, `src/ui/config.rs`
   lack inventory rows in doc 00.
 
+## 2026-11-24 - YODA: fidelity-reviewer follow-ups fixed (upstream remote, R10 excludes, inventory)
+
+- User approved fixing the three follow-ups; the historical budget breach itself stays
+  documented until P3 closes.
+- **Remote:** added `upstream` = `https://github.com/gopher64/gopher64` in the YODA checkout and
+  fetched. `git merge-base --is-ancestor main upstream/main` passes: `main` has no port commits.
+  `main` is 86 commits behind `upstream/main` — pending sync, not purity.
+- **Doc 00:** R10 command now excludes port-owned non-code additions (`docs/assets/**`,
+  `AGENTS.md`, `Gopher64UWP.slnx`, `.claude/**`, `.opencode/**`). Re-measured budget with the
+  remote configured: **16 upstream files, ~924 changed lines** — the breach is unchanged and
+  historical (P2/P3 instrumentation in `device.rs`, `rdram.rs`, `interface.cpp`, `video.rs`).
+  Added three hook-inventory rows (`src/device.rs`, `src/device/rdram.rs`, `src/ui/config.rs`)
+  and a dated re-measurement note in "Fidelity deviations requiring ongoing review".
+- **Agents:** synced the same exclude list into both fidelity-reviewer copies
+  (`.claude/agents/` and `.opencode/agents/`).
+- Fidelity review of the diff ran before committing (docs-only, all paths excluded from budget).
+
+
