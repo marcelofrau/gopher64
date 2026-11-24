@@ -360,6 +360,34 @@ below. Never delete history.
   intro, collects `gopher64-host.log` + `gopher64-mesa.log` and a screenshot. Then read X1
   per doc 23 §7.
 
+## 2026-11-24 - YODA: X1 still distorted with F1+F2; DLL diagnostics routed to MESA_LOG_FILE; BMP pair step
+
+- **X1 (user F5 to Xbox, VS Remote):** package `0.2519.1267.52956`, device family Windows.Xbox,
+  Dozen DLL `AB0B5369...` (fixes on), dxil `DB108FFE...`.
+  Log verified: `raw16=1 raw8=1 shaderInt16=0` (fork's storage emulation),
+  `R-02 cpu-write visibility: ok`, `no16bit,nobindless requested` (no legacycaps on Xbox, by
+  design), all shaders compile (stalled-compile WARNs during warmup, then steady
+  `heartbeat: frames=N fps=60.0 vi/s=60.0`), zero `G64-DZN-WARN`, no `nir_to_dxil:` errors,
+  no device removal.
+  **The image is still distorted. F1+F2 are not the root cause.** PC P1/P1b + this X1 also rule
+  out "the legacy/non-bindless path alone distorts" (NVIDIA runs the same path cleanly).
+- **Visibility gap found:** no `G64-DZN-CAPS/FMT/FIX` lines in any UWP host log, PC or Xbox —
+  the Dozen DLL's `fprintf(stderr)` never reaches the host log sink. The Xbox's real D3D12 caps
+  have therefore still never been recorded.
+  **Fix (mesa fork `795513ef78c`, local, not pushed):** all five G64-DZN sites
+  (CAPS, 8×FMT, MAX_SHADER_MODEL, FIX, unhandled-layout WARN) now use `mesa_loge`, which the
+  host's `MESA_LOG_FILE` already captures into `LocalState/gopher64-mesa.log`. First in-game
+  run verifies the lines.
+- **New build:** vulkan_dzn.dll SHA-256
+  `94793F46EF7F8211BD11A71D6DD4B969682F3E06101ACF260D7C5AD71C706CBA`; previous backed up as
+  `vulkan_dzn.AB0B5369.bak`. MSIX rebuilt (X1b package).
+- **Next (doc 23 §8 BMP decision tree):** PC `env.txt` set to
+  `G64_VI_DUMP_FRAMES=300,600,900,1200,1800` (agent-managed) for the PC reference BMPs;
+  Xbox gets the same line via Device Portal-uploaded `env.txt`. Compare same-frame
+  `rdram`/`scanout` pairs PC↔Xbox to pick branch 8.1 (RDP), 8.2 (VI) or 8.3 (blit/WSI);
+  collect the Xbox `G64-DZN-CAPS` from the Mesa log at the same time.
+
+
 
 
 
