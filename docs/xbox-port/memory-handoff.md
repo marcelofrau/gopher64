@@ -408,6 +408,27 @@ below. Never delete history.
 - A regenerated `xbox-env.txt` (content: `G64_VI_DUMP_FRAMES=300,600,900,1200,1800`) is
   ready for Device Portal upload as `env.txt` (user had deleted the first copy).
 
+## 2026-11-24 - YODA: env.txt pain removed — VI dump frames hardcoded as host defaults
+
+- User located the Xbox LocalState correctly (Device Portal:
+  `Gopher64.UWP.Dev_0.2519.1285.40600_x64__d7c8pgvss6ysm\LocalState`), but reported that every
+  VS F5 redeploy bumps the package version and wipes console LocalState, so a manually uploaded
+  `env.txt` is lost each run. The stale `Gopher64.UWP_0.1.0.0` folder he first found is a
+  leftover from the earliest installs and is not the app's current data root.
+- **Fix (`uwp/host/main.cpp`, D-07):** after `host_log_apply_env_file`, a small defaults table
+  sets any unset variable; currently `G64_VI_DUMP_FRAMES=300,600,900,1200,1800`. env.txt still
+  wins when present, so agent-driven A/B toggles (`G64_VI_DISABLE`, `DZN_G64_DISABLE_FIX`,
+  `DZN_G64_MAX_SHADER_MODEL`) keep working from the PC by writing the file, and future Xbox
+  variants can either come via env.txt or by adding one line to the table.
+- MSIX `gopher64-uwp_0.2519.1288.33551_x64.msix`, 0 errors, audit ok. This is the X1b package
+  the user deploys next; it needs no console-side file management at all.
+- A second `LNK1201` PDB lock failure was fixed by re-running the kill-MSBuild/mspdbsrv,
+  delete-PDB recipe; the VS F5 sessions spawn the lock-holding processes, so this can recur
+  whenever a user VS build precedes an agent `build-host.ps1` run.
+- Untested: the hardcoded defaults in an actual run (the X1b Xbox run verifies via the
+  `vi-probe` line and the 10 BMPs appearing without any env.txt).
+
+
 
 
 
