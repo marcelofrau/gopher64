@@ -252,4 +252,32 @@ below. Never delete history.
   (`.claude/agents/` and `.opencode/agents/`).
 - Fidelity review of the diff ran before committing (docs-only, all paths excluded from budget).
 
+## 2026-11-24 - YODA: build break root-caused (PATH shadowing), RUSTC pin fix, host build green again
+
+- User reported the UWP build broke after a cleanup. Reproduced with
+  `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies`.
+- **Root cause:** a standalone (non-rustup) "Rust stable MSVC 1.100" install
+  (`C:\Program Files\Rust stable MSVC 1.100\bin`) is now first on PATH and shadows the rustup
+  shim for `rustc` and `cargo`. `rustup run 1.99.1 cargo` still resolves `rustc` through PATH,
+  so the pinned 1.99.1 build compiled its 1.99.1 rust-src with rustc 1.100.0:
+  `E0557 abi_unadjusted (removed in 1.100.0)`, `intrinsic safety mismatch`, and cascading
+  `E0514/E0432/E0425` in `core`/`std`/`ring`.
+- Secondary state found during triage: the user cleanup had removed the `out`/`target`
+  junctions to the build drive (H:); both are now plain directories on F:, and the junction
+  targets no longer exist there. The first rebuild attempt reused target artifacts poisoned
+  by the wrong rustc.
+- **Fix (port-owned, `scripts/uwp/build.ps1`, D-03):** pin `$env:RUSTC` to
+  `<sysroot>\bin\rustc.exe` of the pinned toolchain around the cargo invocation, restore in
+  `finally`. After deleting `target\x86_64-uwp-windows-msvc` (twice, between poisoned runs),
+  the full build passed: **0 errors**, audit-imports passed, MSIX
+  `gopher64-uwp_0.2519.1088.45703_x64.msix` in `out/uwp-host/AppPackages/`.
+- Toolchain verified intact: rustc 1.99.1 (58cf8f9c, 2026-10-13), `rust-src` installed and
+  matching; env has no RUSTC/RUSTUP_TOOLCHAIN overrides.
+- **User-side caution:** plain `cargo`/`rustc` in a terminal still resolves to 1.100.0.
+  Desktop/CI checks must use `rustup run 1.99.1 cargo ...` or remove the standalone install
+  from PATH. VS F5 of `Gopher64UWP.slnx` is unaffected (it builds through the scripts).
+- Untested: PC run of the new MSIX; no Xbox action. Next remains doc 23 §7 Step 0
+  (rebuild `vulkan_dzn.dll` from `c0ea943b3b1`).
+
+
 

@@ -69,15 +69,21 @@ $cargoArgs += @('--', '--crate-type', 'staticlib', '--print', 'native-static-lib
 
 $previousBootstrap = $env:RUSTC_BOOTSTRAP
 $previousLib = $env:LIB
+$previousRustc = $env:RUSTC
 Push-Location $repoRoot
 try {
     $env:RUSTC_BOOTSTRAP = '1'
+    # UWP-PORT: pin RUSTC to the pinned toolchain's binary; a standalone Rust install
+    # earlier on PATH would otherwise shadow the rustup shim and compile rust-src from
+    # a different version (D-03).
+    $env:RUSTC = Join-Path $sysroot 'bin\rustc.exe'
     $env:LIB = Get-UwpCargoLibraryPath $previousLib
     & rustup run $toolchain cargo @cargoArgs
     if ($LASTEXITCODE) { throw "UWP staticlib build failed ($LASTEXITCODE)." }
 } finally {
     $env:RUSTC_BOOTSTRAP = $previousBootstrap
     $env:LIB = $previousLib
+    $env:RUSTC = $previousRustc
     Pop-Location
 }
 
