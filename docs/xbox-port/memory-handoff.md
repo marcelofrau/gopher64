@@ -558,15 +558,27 @@ below. Never delete history.
 - Stopping here per the user; the console hand-off for tomorrow is in
   `evidence/2026-11-24-distortion-analysis.md` + this journal.
 
+## 2026-11-24 - W11-4NSYSB4: OpenCode subagents and model guide
 
-
-
-
-
-
-
-
-
-
-
-
+- On request, I mirrored the `../NYKRA_Before` setup (`.opencode/agents/` plus a model guide) for this port.
+- Six V2 subagents, each with a fixed model and permission rules:
+  - `g64-scout`, `g64-log-reader`, `g64-fidelity`, `g64-researcher` on `deepseek-v4.1-flash`;
+  - `g64-builder`, `g64-scribe` on `glm-5.3-flash`.
+- None of them writes port code:
+  - The builder's permission rules deny commit, push, `Add-AppxPackage`, `Start-Process` and
+    `gopher64*.exe`.
+  - The scribe can edit only `memory-handoff.md`, `handoff-archive/` and the roadmap checklist.
+- Added doc 24, which covers:
+  - the quota rules, the role-to-model table (main agent `glm-5.3`), and when to hand a problem to
+    a Claude session;
+  - the per-step routine, a session prompt to paste, and how to re-check prices.
+- `AGENTS.md` now has an OpenCode section and the W11-4NSYSB4 no-launch rule. The README indexes
+  doc 24.
+- Verification:
+  - All six frontmatters parse as YAML: mode, model, steps and permission rules.
+  - The schema follows `opencode.ai/docs/agents` (V2: `permissions` list, `shell` action).
+  - Not verified: that OpenCode 2.4.1 loads them. There is no headless `agent list` subcommand,
+    and the TUI was not started.
+- Prices and caps were copied from NYKRA's 2026-11-24 guide. The live `go/v1/models` fetch was
+  blocked in this session.
+- No change to the YODA/Xbox state: `origin/uwp/main` had no new results since `8577b46`.

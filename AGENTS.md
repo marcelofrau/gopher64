@@ -5,3 +5,16 @@
 - After every interaction, append an English dated entry to `docs/xbox-port/memory-handoff.md` with the machine name, work or decisions, evidence, failed attempts, tests, and remaining work. Mark untested items explicitly; never include secrets, console addresses, or machine-specific absolute paths.
 - Commit the agent's own changes in logical increments, including the handoff update. Do not stage unrelated user work or push unless the user asks.
 - Never connect to, deploy to, or launch on the user's Xbox. Only the user performs console deployment or F5; agent tests run on PC.
+- On `W11-4NSYSB4` (a corporate machine) never launch the emulator, a ROM or anything that opens a window; builds and headless checks only.
+
+## OpenCode
+
+- Models, quota and the per-step routine are in `docs/xbox-port/24-opencode-agents-and-models.md`. The main agent should be `opencode-go/glm-5.3`.
+- Delegate to the project subagents in `.opencode/agents/`:
+  - `g64-scout`: lookups;
+  - `g64-researcher`: prior art;
+  - `g64-builder`: builds and tests;
+  - `g64-fidelity`: the check before every commit;
+  - `g64-log-reader`: run logs;
+  - `g64-scribe`: the handoff entry.
+- Writing code and taking decisions stay with the main agent. Check what a subagent claims in the cited file before using it.

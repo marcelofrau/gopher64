@@ -76,6 +76,7 @@ flowchart LR
 | 21 | [First Xbox smoke test](21-first-xbox-smoke-test.md) | Primary solution, local Dozen/DXIL inputs, manual run and log markers |
 | 22 | [Dozen storage investigation](22-dozen-storage-investigation.md) | Xbox capability evidence, reference comparison and incremental plan |
 | 23 | [Xbox visual distortion plan](23-xbox-visual-distortion-plan.md) | Step-by-step plan, tools and fixes for the deterministic Xbox scanline distortion |
+| 24 | [OpenCode agents and models](24-opencode-agents-and-models.md) | Which OpenCode Go model and project subagent to use for each role, quota rules and the per-step routine |
 
 ---
 
