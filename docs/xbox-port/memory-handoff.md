@@ -487,6 +487,29 @@ below. Never delete history.
 - Untested: rebuild in flight. PC test (`legacycaps` + `0x64` clamp) should now boot without the
   validator crash; the Xbox run with the new DLL is the decisive test of the distortion.
 
+## 2026-11-24 - YODA: ext_cmd_info measured — console always used RuntimeData; SM fix was real but not the console cause; legacycaps now matches measured caps
+
+- Both runs came back (new DLL `86DF9541...`, sm-6.5 gate + `ext_cmd_info` logging):
+  - **PC (`legacycaps` + `0x64`):** boots cleanly, **no validator crash, image correct** after a
+    minute of play. The gate works and the RuntimeData sysval path is fine on NVIDIA at 6.4.
+  - **Xbox:** still distorted. `G64-DZN-CAPS` now shows the console's OPTIONS21:
+    **`ext_cmd_info=0`** — the console never had ExtendedCommandInfo, so it was **always** on
+    the RuntimeData path. The startVertexLocation fix was a genuine Mesa bug (native opcodes
+    under a clamped SM) but could not have caused the console distortion: the invalid-opcode
+    DXIL scenario is dead for Xbox.
+- **Parity status after these runs:** PC (sm clamped 0x64, RuntimeData sysvals, legacycaps) and
+  the console now execute the same blit shader source, same DXIL version, same sysval mode, and
+  the same TYPELESS scale_image (relaxed_casting=0 both sides). PC renders clean; console
+  scrambles. The one remaining cap difference in this path was `cast_fully_typed`
+  (console 1, PC parity was clearing it to 0).
+- **Mesa fork `ff24bca`:** `legacycaps` now matches the measured console caps exactly — clears
+  only `enhanced_barriers`, `relaxed_casting`, `unrestricted_pitch`; keeps
+  `CastingFullyTypedFormatSupported=1`. If the next PC run (env unchanged: `legacycaps` +
+  `0x64`) distorts, we have a local repro of the console bug; if it stays clean, the
+  difference is console-runtime/hardware behavior (AMD sampler/DCC/swizzle on a TYPELESS
+  SRV) and the next step is SRV-descriptor instrumentation in `dzn_image_view`.
+
+
 
 
 
