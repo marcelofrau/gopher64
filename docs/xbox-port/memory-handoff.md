@@ -279,5 +279,39 @@ below. Never delete history.
 - Untested: PC run of the new MSIX; no Xbox action. Next remains doc 23 §7 Step 0
   (rebuild `vulkan_dzn.dll` from `c0ea943b3b1`).
 
+## 2026-11-24 - YODA: Step 0 executed — Dozen c0ea943b3b1 built, MSIX rebuilt, regressions PASS; heartbeat fps/vi/s
+
+- User green-lit doc 23 §7 Step 0 and asked to verify sibling repos. PC F5 of the earlier MSIX
+  (0.2519.1088.45703) had run SM64 correctly at full speed on the RTX 4070 SUPER.
+- **Sibling repos:** `../mesa-uwp` was 4 commits behind; pulled to `c0ea943b3b1`.
+  `../meson-uwp` was already at the pinned `0379d79b0` (1.11.2). gopher64 was in sync.
+- **Mesa build dir lost:** the user cleanup had deleted the build drive's `Builds` tree; the old
+  Dozen build directory no longer exists on this machine. Reconfigured from scratch per doc 22
+  §Reconstructing: fresh Python 3.14 venv (mako 1.3.10, PyYAML 6.0.3, packaging 26.0, PLY 3.11),
+  meson-uwp setup (backend vs2026, `microsoft-experimental`, UWP), `Directory.Build.targets` with
+  `_XBOX_UWP`, `_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS`, no PCH and PDB generation.
+- **Build:** MSBuild on the generated `vulkan_dzn` project, Release x64: 0 errors in 3:31.
+  New `vulkan_dzn.dll` SHA-256 `FF5566164AF0803B3B34AA78D196FB0E6BDBCFCD58C8C26E63BFB068A09394D5`
+  (+ .pdb). Previous DLL backed up as `vulkan_dzn.3F06E897.bak` (all older backups kept);
+  `dxil.dll` `DB108FFE...` unchanged. MSIX `gopher64-uwp_0.2519.1098.44287_x64.msix` rebuilt,
+  audit-imports passed, packaged DLL hash equals the new hash.
+- **Regressions (PC, user-allowed headless):** `dozen-storage.tests.ps1` PASS under
+  `DZN_DEBUG=no16bit,nobindless,legacycaps` (storage 8/16-bit ×2, controls; `G64-DZN-CAPS` and
+  8 `G64-DZN-FMT` lines print on NVIDIA and WARP, `legacycaps=1`). `host-log.tests.ps1` PASS.
+  Note: run it under **pwsh**, not Windows PowerShell 5.1 — the Dozen stderr line
+  `ATTENTION: default value of option ...` becomes an ErrorRecord under 5.1 EAP=Stop and aborts
+  the script. glslang was absent after the cleanup; installed via scoop (main bucket, 16.6.0).
+- **Heartbeat fps/vi/s (user request):** `uwp/compat/g64_diag.cpp` now logs
+  `heartbeat: frames=N fps=X.X vi/s=Y.Y`; VI pulses counted in Rust
+  (`src/ui/uwp/diag.rs`, exported `g64_uwp_vi_pulses`) from a gated hook in
+  `vertical_interrupt_event` (`src/device/vi.rs`). Cargo check (build-std, pinned 1.99.1) and
+  `cargo fmt --check` pass. Not yet observed on a real run.
+- **Environment:** the D3D12 debug layer exists (`d3d12SDKLayers.dll`), so plan doc 23 P1c is
+  viable. `uber_probe.exe` from 2026-11-11 was lost with the scratch cleanup and was not rerun
+  (optional in doc 23 Step 0).
+- No game launch and no Xbox action. Next: user runs P1 (PC F5, Local Machine) with
+  `G64_VI_DUMP_FRAMES=300,600,900,1200,1800` in the PC `env.txt`; then P1b; then X1 on Xbox.
+
+
 
 

@@ -20,6 +20,8 @@
 #include <vector>
 
 extern "C" void gopher64_uwp_log_native(const char *message);
+// UWP-PORT: VI counter maintained by the Rust side (src/ui/uwp/diag.rs). (D-07)
+extern "C" uint64_t g64_uwp_vi_pulses();
 
 namespace {
 std::atomic<uint64_t> frame_count{0};
@@ -29,6 +31,7 @@ std::thread watchdog_thread;
 // Emulator-thread only; reset per game in g64_uwp_watchdog_start.
 uint64_t report_ms = 0;
 uint64_t report_frames = 0;
+uint64_t report_vi = 0;
 
 void log_fmt(const char *format, unsigned long long a, unsigned long long b) {
   char message[160];
@@ -45,11 +48,22 @@ void g64_uwp_heartbeat_frame() {
   if (report_ms == 0) {
     report_ms = now;
     report_frames = frames;
+    report_vi = g64_uwp_vi_pulses();
     gopher64_uwp_log_native("heartbeat: first frame presented");
   } else if (now - report_ms >= 2000) {
-    log_fmt("heartbeat: frames=%llu (+%llu in the last ~2 s)", frames, frames - report_frames);
+    const uint64_t elapsed_ms = now - report_ms;
+    const uint64_t vi = g64_uwp_vi_pulses();
+    const double fps =
+        static_cast<double>(frames - report_frames) * 1000.0 / static_cast<double>(elapsed_ms);
+    const double vis =
+        static_cast<double>(vi - report_vi) * 1000.0 / static_cast<double>(elapsed_ms);
+    char message[160];
+    std::snprintf(message, sizeof(message), "heartbeat: frames=%llu fps=%.1f vi/s=%.1f",
+                  static_cast<unsigned long long>(frames), fps, vis);
+    gopher64_uwp_log_native(message);
     report_ms = now;
     report_frames = frames;
+    report_vi = vi;
   }
 }
 
@@ -59,6 +73,7 @@ void g64_uwp_watchdog_start() {
   last_frame_ms.store(0);
   report_ms = 0;
   report_frames = 0;
+  report_vi = g64_uwp_vi_pulses();
   const uint64_t start_ms = GetTickCount64();
   watchdog_thread = std::thread([start_ms] {
     uint64_t warned_ms = 0;

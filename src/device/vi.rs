@@ -160,6 +160,10 @@ pub fn update_screen(device: &mut device::Device) {
 pub fn vertical_interrupt_event(device: &mut device::Device) {
     device.vi.elapsed_time += device.vi.frame_time;
 
+    // UWP-PORT: count the VI for the host heartbeat's vi/s report. (D-07)
+    #[cfg(target_vendor = "uwp")]
+    crate::ui::uwp::diag::note_vi_pulse();
+
     if device.cheats.enabled {
         cheats::execute_cheats(device, device.cheats.cheats.clone());
     }
