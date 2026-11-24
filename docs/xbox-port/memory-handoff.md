@@ -456,6 +456,10 @@ below. Never delete history.
 - **Pending discriminator (needs the user's eyes on the TV):** is the always-on FPS OSD text
   clean while the game image is scrambled? Clean OSD → the `scale_image` blit SRV (UNORM
   MUTABLE → TYPELESS) is at fault; scrambled OSD → the Dozen WSI swapchain copy/present.
+- **Answered (user, same evening): the OSD is clean** ("fps 30 / VI/S 60" reads normally) while
+  the game image around it is distorted. Per doc 23 §8.3, the culprit is the final blit of
+  `scale_image` — the Vulkan blit pass sampling the VI output image — not the swapchain copy
+  or present. The 30 FPS / 60 VI/s split is normal SM64 behaviour (game logic 30 fps, VI 60 Hz).
 - Doc 23 §4 parity table updated with the measured caps; status header records the 8.3 finding.
 
 
