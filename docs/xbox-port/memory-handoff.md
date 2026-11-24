@@ -529,6 +529,36 @@ below. Never delete history.
   if the console image is fixed, the distortion is closed as "retail Xbox mis-samples TYPELESS
   mutable images; use fully-typed resources when the runtime advertises the casting cap".
 
+## 2026-11-24 - YODA: end of day — fully-typed MUTABLE did not fix the console; evidence pack saved for the Opus review
+
+- User's final runs: PC clean as expected; **Xbox still distorted with Dozen `9CD131D1...`**
+  (fully-typed `scale_image` active on console, verified by the log sha). The TYPELESS-mutable
+  hypothesis is dead: the console scrambles a fully-typed, RTV-rendered, SRV-sampled UNORM
+  image while its OSD (uploaded image, same render pass) stays clean.
+- **Evidence pack saved to `docs/xbox-port/evidence/`** for the user's Opus (W11-4NSYSB4)
+  review: PC and Xbox same-frame `rdram`/`scanout` BMP pairs (`9CD131D1` runs), the console
+  caps log, and `2026-11-24-distortion-analysis.md` with the full ruled-out list and remaining
+  suspects.
+- **Remaining suspects after today:** (1) the console AMD backend compiling the blit pipeline
+  DXIL (vs_6_4 + RuntimeData `first_vertex` CBV read) differently from NVIDIA — the OSD draw and
+  the blit differ only in vertex math source and sampled-image history; (2) console
+  sampler/DCC behaviour on an image rendered (RTV) this frame vs an uploaded one — the copy
+  readback sees the content correctly either way.
+- **Planned next step (2026-11-25):** dump the blit DXIL on PC and console
+  (`DZN_DEBUG=...,dxil` + `MESA_LOG_FILE`, both already wired through `mesa_loge`) and diff. If
+  identical, rewrite the blit vertex shader (repo-owned `parallel-rdp/spirv*.hpp`) to avoid
+  `gl_VertexIndex` / vertex-index math, or replace the blit draw with a copy-based present path.
+- **Mesa fork state (local, not pushed, `gopher64/dzn-xbox`):** `c0ea943b3b1` (pushed) +
+  `256d4a0da1b` (FIX log) + `795513ef78c` (mesa_loge diagnostics) + `fd37265269e` (SM 6.5 gate
+  + `ext_cmd_info` log) + `ff24bca` (legacycaps matches measured caps) + `1392d29`
+  (fully-typed MUTABLE). All six are genuine upstreaming candidates; the proposal text follows
+  once the distortion is closed.
+- gopher64 `uwp/main` state: all of today's commits are local and unpushed (agent rule: no
+  push without approval).
+- Stopping here per the user; the console hand-off for tomorrow is in
+  `evidence/2026-11-24-distortion-analysis.md` + this journal.
+
+
 
 
 

@@ -1,0 +1,19 @@
+MESA: error: G64-DZN-CAPS: "SraKmd_arden" warp=0 fl=0xb000 sm=0x64 uma=1 ccuma=1 heap_tier=2 typed_uav_load_ext=1 wave=64-64 native16=0 view_inst_tier=0 cast_fully_typed=1 enhanced_barriers=0 relaxed_casting=0 unrestricted_pitch=0 ext_cmd_info=0 legacycaps=0
+MESA: error: G64-DZN-FMT: "SraKmd_arden" dxgi=30 hr=0x00000000 support1=0x027051f3 support2=0x00000280
+MESA: error: G64-DZN-FMT: "SraKmd_arden" dxgi=28 hr=0x00000000 support1=0x33fcd3f3 support2=0x00000280
+MESA: error: G64-DZN-FMT: "SraKmd_arden" dxgi=27 hr=0x00000000 support1=0x001010f0 support2=0x00000200
+MESA: error: G64-DZN-FMT: "SraKmd_arden" dxgi=87 hr=0x00000000 support1=0x33fcd3f3 support2=0x00000280
+MESA: error: G64-DZN-FMT: "SraKmd_arden" dxgi=4 hr=0x00000000 support1=0x027051fb support2=0x00000280
+MESA: error: G64-DZN-FMT: "SraKmd_arden" dxgi=42 hr=0x00000000 support1=0x027051ff support2=0x000002ff
+MESA: error: G64-DZN-FMT: "SraKmd_arden" dxgi=57 hr=0x00000000 support1=0x027051f7 support2=0x00000280
+MESA: error: G64-DZN-FMT: "SraKmd_arden" dxgi=62 hr=0x00000000 support1=0x027051f3 support2=0x00000280
+MESA: error: G64-DZN-CAPS: "Microsoft Basic Render Driver" warp=1 fl=0xc100 sm=0x68 uma=1 ccuma=1 heap_tier=2 typed_uav_load_ext=1 wave=4-4 native16=1 view_inst_tier=1 cast_fully_typed=1 enhanced_barriers=1 relaxed_casting=1 unrestricted_pitch=1 ext_cmd_info=1 legacycaps=0
+MESA: error: G64-DZN-FMT: "Microsoft Basic Render Driver" dxgi=30 hr=0x00000000 support1=0x027051f3 support2=0x000003c0
+MESA: error: G64-DZN-FMT: "Microsoft Basic Render Driver" dxgi=28 hr=0x00000000 support1=0x03fcd3f3 support2=0x000002c0
+MESA: error: G64-DZN-FMT: "Microsoft Basic Render Driver" dxgi=27 hr=0x00000000 support1=0x001010f0 support2=0x00000200
+MESA: error: G64-DZN-FMT: "Microsoft Basic Render Driver" dxgi=87 hr=0x00000000 support1=0x03fcd3f3 support2=0x000002c0
+MESA: error: G64-DZN-FMT: "Microsoft Basic Render Driver" dxgi=4 hr=0x00000000 support1=0x027051fb support2=0x000002c0
+MESA: error: G64-DZN-FMT: "Microsoft Basic Render Driver" dxgi=42 hr=0x00000000 support1=0x027051ff support2=0x000003ff
+MESA: error: G64-DZN-FMT: "Microsoft Basic Render Driver" dxgi=57 hr=0x00000000 support1=0x027051f7 support2=0x000003c0
+MESA: error: G64-DZN-FMT: "Microsoft Basic Render Driver" dxgi=62 hr=0x00000000 support1=0x027051f3 support2=0x000003c0
+MESA: error: G64-DZN-FIX: DZN_G64_DISABLE_FIX=""
