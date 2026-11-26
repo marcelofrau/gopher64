@@ -582,3 +582,48 @@ below. Never delete history.
 - Prices and caps were copied from NYKRA's 2026-11-24 guide. The live `go/v1/models` fetch was
   blocked in this session.
 - No change to the YODA/Xbox state: `origin/uwp/main` had no new results since `8577b46`.
+
+## 2026-11-26 - W11-4NSYSB4: review of the 11-24 evidence; present-copy test/workaround for the Xbox distortion
+
+- **Git:** `git pull` (repo has `pull.rebase=true`) stopped on a `memory-handoff.md` conflict while
+  replaying the local doc-24 commit onto the 16 YODA commits. Both sides only appended entries;
+  kept both (YODA first). Result: doc-24 commit is `1db5087` on top of `e128244`. Only an
+  unpushed local commit was rewritten; `uwp/main` was never force-pushed.
+- **Review of the 11-24 evidence (new finding):** remaining suspect (1) in
+  `evidence/2026-11-24-distortion-analysis.md` ("the blit vertex shader compiles differently on
+  the console") is very unlikely: in `render_frame` (`parallel-rdp/interface.cpp`) the FPS OSD and
+  the game image are drawn with the **same program** (same vertex + fragment SPIR-V, same
+  `NearestClamp` sampler, same `draw(3)`). A miscompiled blit VS would scramble the OSD too.
+  The DXIL dump/diff planned for 11-25 is therefore unlikely to show anything.
+- **What actually differs** (from `rdp_device.cpp` `scanout` / `scanout_async_buffer`):
+  - BMP readback (correct on Xbox): scale_image RTV -> `TRANSFER_SRC` -> copy.
+  - OSD (correct on Xbox): upload -> `COPY_DEST` -> SRV, sampled.
+  - Game (scrambled on Xbox): scale_image RTV -> `SHADER_READ_ONLY` -> SRV, sampled.
+  With legacy barriers (`enhanced_barriers=0`) Dozen maps that transition to
+  `RENDER_TARGET -> ALL_SHADER_RESOURCE` (`dzn_image.c` `dzn_image_layout_to_state`). Hypothesis:
+  RT compression/DCC or colour-cache state is not resolved on that transition on the console's
+  AMD GPU (NVIDIA tolerates it). Not verified: Dozen's legacy barrier batching in
+  `dzn_cmd_buffer.c` was not read.
+- **Change (D-07):** `g64_uwp_present_copy` in `uwp/compat/g64_diag.cpp`, called from a 4-line
+  gated hook right after `processor->scanout(options)` in `render_frame`. It copies the VI output
+  into a fresh `SAMPLED|TRANSFER_DST` image (same history as the OSD: copy -> SRV) and the blit
+  samples the copy. The VI image is returned to `SHADER_READ_ONLY` afterwards because the next
+  scanout samples it as the previous frame. **Default on**; `G64_PRESENT_COPY=0` in `env.txt`
+  turns it off for A/B. Logs `present-copy: on|off` once. Cost: one 640x480 copy per frame.
+  Doc 00 inventory row for `interface.cpp` updated. fidelity-reviewer: PASS (+4 lines in one
+  already-inventoried upstream file).
+- **Not built here:** this machine currently has no VS UWP C++ tools / SDL deps in `out/`
+  (`build.ps1` stops at "No supported Visual Studio install with the UWP C++ tools"), the scoop
+  LLVM `current` junction is broken (clang-cl only under the versioned dir), and a clang-cl
+  `-fsyntax-only` check of `g64_diag.cpp` died with "out of memory" (~0.5 GB free commit).
+  API use was checked by hand against Granite headers (`ImageCreateInfo::immutable_2d_image`,
+  `copy_image(dst, src)`, `image_barrier`, `get_format`, `VK_PIPELINE_STAGE_NONE`).
+- **Next on YODA (user):**
+  1. Pull, `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies` (first compile
+     of this code; fix any compile error before anything else).
+  2. PC F5 (empty `env.txt`): host log shows `present-copy: on`, image correct, 60 fps.
+  3. Xbox F5: **if the image is clean, the distortion is closed** as "console mis-samples an
+     RTV-written image after RTV->SRV under legacy barriers"; the workaround stays and the Dozen
+     barrier path becomes the upstreaming investigation. If still scrambled, the transition
+     hypothesis is dead too: write down the result and next look at the VI image's
+     `blend_previous_frame` path / DXIL dump.
