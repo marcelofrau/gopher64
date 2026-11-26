@@ -328,3 +328,39 @@ void g64_uwp_vi_probe(RDP::CommandProcessor &processor, RDP::ScanoutOptions &opt
   for (uint64_t frame : vi_dump_frames)
     if (frame == vi_frame) vi_dump(processor, options, rdram, rdram_size);
 }
+
+Vulkan::ImageHandle g64_uwp_present_copy(Vulkan::Device &device, const Vulkan::ImageHandle &image) {
+  static const bool enabled = [] {
+    const char *value = std::getenv("G64_PRESENT_COPY");
+    const bool on = !value || std::strcmp(value, "0") != 0;
+    gopher64_uwp_log_native(on ? "present-copy: on (blit samples a copy-written image)"
+                               : "present-copy: off (G64_PRESENT_COPY=0)");
+    return on;
+  }();
+  if (!enabled || !image) return image;
+
+  auto info = Vulkan::ImageCreateInfo::immutable_2d_image(image->get_width(), image->get_height(),
+                                                          image->get_format());
+  info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+  auto copy = device.create_image(info);
+  if (!copy) return image;
+
+  // The VI left `image` in SHADER_READ_ONLY; it must return there because the next scanout samples it
+  // as the previous frame (blend_previous_frame).
+  auto cmd = device.request_command_buffer();
+  cmd->image_barrier(*image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COPY_BIT,
+                     VK_ACCESS_2_TRANSFER_READ_BIT);
+  cmd->image_barrier(*copy, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_PIPELINE_STAGE_NONE, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+  cmd->copy_image(*copy, *image);
+  cmd->image_barrier(*copy, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+  cmd->image_barrier(*image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_PIPELINE_STAGE_2_COPY_BIT, 0, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+  device.submit(cmd);
+  return copy;
+}

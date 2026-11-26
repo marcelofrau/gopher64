@@ -718,6 +718,10 @@ static void render_frame(Vulkan::Device &device) {
   g64_uwp_vi_probe(*processor, options, gfx_info.RDRAM, gfx_info.RDRAM_SIZE);
 #endif
   Vulkan::ImageHandle image = processor->scanout(options);
+// UWP-PORT: blit a copy-written image; the Xbox mis-samples the RTV-written VI output (D-07)
+#ifdef GOPHER64_UWP
+  image = g64_uwp_present_copy(device, image);
+#endif
 
   Vulkan::ResourceLayout vertex_layout = {};
   Vulkan::ResourceLayout fragment_layout = {};
