@@ -627,3 +627,5 @@ below. Never delete history.
      barrier path becomes the upstreaming investigation. If still scrambled, the transition
      hypothesis is dead too: write down the result and next look at the VI image's
      `blend_previous_frame` path / DXIL dump.
+- Session brief and paste-ready prompt for the YODA OpenCode (GLM) run of the steps above:
+  `docs/xbox-port/prompts/2026-11-26-yoda-present-copy-test.md`.
