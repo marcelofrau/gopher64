@@ -17,6 +17,7 @@
 #include <string>
 
 #include "host_log.h"
+#include "probe_server.h"
 
 int g64_dozen_probe(void (*log)(const char*), bool enable_8bit, void* core_window);
 #include <vector>
@@ -48,6 +49,7 @@ void rust_log(const char* message) noexcept {
 }
 
 void close_log() {
+    probe_server_stop();
     gopher64_uwp_set_log_callback(nullptr);
     host_log_close();
 }
@@ -198,18 +200,35 @@ int main(int, char**) {
 #else
     const char* configuration = "Release";
 #endif
+    std::string pkg_ver_str = "unknown";
+    std::string dev_family_str = "unknown";
     try {
         auto version = Windows::ApplicationModel::Package::Current->Id->Version;
         auto family = Windows::System::Profile::AnalyticsInfo::VersionInfo->DeviceFamily;
-        log("package " + std::to_string(version.Major) + "." + std::to_string(version.Minor) + "." +
-            std::to_string(version.Build) + "." + std::to_string(version.Revision) + "; device family " +
-            utf8(std::wstring(family->Data(), family->Length())) + "; host build " + configuration);
+        pkg_ver_str = std::to_string(version.Major) + "." + std::to_string(version.Minor) + "." +
+                      std::to_string(version.Build) + "." + std::to_string(version.Revision);
+        dev_family_str = utf8(std::wstring(family->Data(), family->Length()));
+        log("package " + pkg_ver_str + "; device family " + dev_family_str + "; host build " + configuration);
         // shortcut: PC mimics the assumed Xbox D3D12 caps (D-07); confirm against Xbox G64-DZN-CAPS, env.txt DZN_DEBUG overrides
         if (std::wstring(family->Data(), family->Length()) != L"Windows.Xbox" &&
             SetEnvironmentVariableW(L"DZN_DEBUG", L"legacycaps"))
             log("PC parity: DZN_DEBUG=legacycaps (Dozen legacy barriers/casting/copy pitch)");
     } catch (Platform::Exception^) {
         log("package/device information unavailable");
+    }
+    {
+        ProbeHostInfo pinfo;
+        pinfo.local_state_dir = root;
+        pinfo.package_version = pkg_ver_str;
+        pinfo.device_family = dev_family_str;
+        pinfo.configuration = configuration;
+        pinfo.get_memory_usage = [](uint64_t* used, uint64_t* limit) {
+            try {
+                if (used) *used = Windows::System::MemoryManager::AppMemoryUsage;
+                if (limit) *limit = Windows::System::MemoryManager::AppMemoryUsageLimit;
+            } catch (Platform::Exception^) {}
+        };
+        probe_server_start(pinfo);
     }
     // Mesa, SDL and Granite default loggers write to stderr, which host_log redirects here.
     host_log_apply_env_file(root_path / L"env.txt");

@@ -734,6 +734,11 @@ static void render_frame(Vulkan::Device &device) {
   auto *program =
       device.request_program(vertex_spirv, sizeof(vertex_spirv), fragment_spirv,
                              fragment_size, &vertex_layout, &fragment_layout);
+// UWP-PORT: service live HTTP probe capture/micro-probe requests on the emulator thread (D-07)
+#ifdef GOPHER64_UWP
+  g64_uwp_probe_tick(device, *processor, options, image, program, gfx_info.RDRAM,
+                     gfx_info.RDRAM_SIZE);
+#endif
 
   // Blit image on screen.
   auto cmd = device.request_command_buffer();
@@ -767,8 +772,14 @@ static void render_frame(Vulkan::Device &device) {
         cmd->push_constants(&push, 0, sizeof(push));
       }
 
+// UWP-PORT: track blit viewport and allow live sampler toggle via HTTP probe (D-07)
+#ifdef GOPHER64_UWP
+      g64_uwp_note_viewport(vp.x, vp.y, vp.width, vp.height);
+      cmd->set_texture(0, 0, image->get_view(), g64_uwp_blit_sampler());
+#else
       cmd->set_texture(0, 0, image->get_view(),
                        Vulkan::StockSampler::NearestClamp);
+#endif
       cmd->set_viewport(vp);
       // The vertices are constants in the shader.
       // Draws fullscreen quad using oversized triangle.
@@ -797,7 +808,12 @@ static void render_frame(Vulkan::Device &device) {
       draw_indicator(cmd, achievement_challenge_indicator_image, vp);
     }
 
+// UWP-PORT: allow live FPS OSD toggle via HTTP probe (D-07)
+#ifdef GOPHER64_UWP
+    if (messages.empty() && g64_uwp_osd_enabled(display_fps) && fps_image) {
+#else
     if (messages.empty() && display_fps && fps_image) {
+#endif
       draw_fps(cmd, vp);
     }
 

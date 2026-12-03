@@ -9,8 +9,10 @@ include credentials, console addresses, commercial ROMs, or machine-specific abs
 Commit the agent's own work in logical increments; do not stage unrelated user files or push
 unless requested.
 
-**Non-negotiable:** agents never connect to, deploy to, or launch on the user's Xbox. Only the
-user performs console deployment or VS F5. Agent execution and automated tests stay on the PC.
+**Non-negotiable:** agents never deploy to, install on, or launch on the user's Xbox. Only the
+user performs console deployment or VS F5. Once the user confirms the app is running on the Xbox,
+the agent may connect to the app's local HTTP probe endpoint (via `$env:GOPHER64_XBOX_PROBE_URL`,
+never committing console IPs) to read logs/state, run GPU probes, and toggle live test modes.
 Never uninstall the existing app merely to refresh a package: its `LocalState` can contain data.
 
 ## Machines and evidence
@@ -629,3 +631,37 @@ below. Never delete history.
      `blend_previous_frame` path / DXIL dump.
 - Session brief and paste-ready prompt for the YODA OpenCode (GLM) run of the steps above:
   `docs/xbox-port/prompts/2026-11-26-yoda-present-copy-test.md`.
+
+## 2026-12-03 - YODA: live HTTP probe server + blit/VI diagnostic matrix built (D-07)
+
+- **Rule clarification (user-approved):** the Xbox restriction forbids agent-driven deployment,
+  installation, or launching via scripts. Only the user deploys/launches via VS F5. Once the user
+  confirms the app is running on the Xbox, the agent may connect to the app's local HTTP probe
+  (`$env:GOPHER64_XBOX_PROBE_URL`, never hardcoded or committed) to inspect logs, memory/pipeline
+  state, run GPU micro-probes, and toggle live diagnostic modes. Updated `CLAUDE.md`, `AGENTS.md`,
+  and this journal's header.
+- **Live HTTP probe (`uwp/host/probe_server.h/.cpp`, `uwp/compat/g64_diag.h/.cpp`, D-07):**
+  - Lightweight Winsock2 HTTP server on TCP port `8765` (uses already-linked `ws2_32.lib`; added
+    `privateNetworkClientServer` capability to `uwp/Package.appxmanifest.in`; started in
+    `uwp/host/main.cpp` with `MemoryManager` telemetry).
+  - Routes: `GET /status` (host + core telemetry, VI regs, `scale_image` metadata, viewport, RAM
+    usage), `GET /logs?file=host|mesa&tail=N&since=BYTE`, `GET /mem?offset=0x..&len=N`,
+    `GET /analyze?stage=rdram|scanout|blit_src|post_blit` (JSON stats: FNV-1a, `h_diff_avg`,
+    `v_diff_avg`, sample rows), `GET /dump?stage=...` (24-bit BMP),
+    `POST /mode?blit=0..4&blend=0|1&vi_disable=...&osd=0|1` (live switching without rebuild:
+    `0=direct`, `1=present-copy` [default], `2=CPU-uploaded 640x480 test pattern`,
+    `3=staging-buffer roundtrip`, `4=LinearClamp`), `POST /probe?test=rtv_to_srv|r02` (isolated
+    640x480 `uploaded -> src_rt (RTV->SRV) -> dst_rt` GPU micro-probe).
+  - Emulator-thread work runs via a 1-slot synchronized request queue in `g64_uwp_probe_tick`
+    (`parallel-rdp/interface.cpp`, gated `GOPHER64_UWP` hook; doc 00 inventory updated).
+- **Build & checks (YODA):**
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies`: **PASS** (0 errors),
+    MSIX `gopher64-uwp_0.2528.1162.21193_x64.msix`, packaged `vulkan_dzn.dll` SHA-256
+    `9CD131D148F937CE7B4AFDDAADDC9AB34C01D9C1B3FD6D0943D9F18EB1905C6F`. Also first successful
+    compile of commit `8a1cadf`'s `g64_uwp_present_copy`.
+  - `g64-fidelity`: **PASS** (missing `// UWP-PORT:` markers on two new `#ifdef GOPHER64_UWP`
+    blocks in `interface.cpp` were added right after).
+- **Untested:** runtime HTTP probe on PC (`127.0.0.1:8765`) and Xbox (`<console-ip>:8765`), and
+  the `present-copy` + `rtv_to_srv` GPU tests.
+- **Next:** user runs Release F5 on PC (validate probe endpoints locally) or straight to Xbox F5,
+  then tells the agent it is running so the agent can execute the live diagnostic matrix.

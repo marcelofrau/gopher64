@@ -35,6 +35,7 @@ add_executable(gopher64-uwp WIN32
     host/main.cpp
     host/dozen_probe.cpp
     host/host_log.cpp
+    host/probe_server.cpp
     "${imgui_SOURCE_DIR}/imgui.cpp"
     "${imgui_SOURCE_DIR}/imgui_draw.cpp"
     "${imgui_SOURCE_DIR}/imgui_tables.cpp"
