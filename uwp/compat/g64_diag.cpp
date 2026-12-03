@@ -3,6 +3,7 @@
 // 09-risks.md R-02, 23-xbox-visual-distortion-plan.md). (D-07)
 #define NOMINMAX
 #include "g64_diag.h"
+#include "g64_probe_shaders.h"
 
 #include "device.hpp"
 #include "rdp_device.hpp"
@@ -81,11 +82,12 @@ int get_blit_mode() {
   int mode = live_blit_mode.load();
   if (mode >= 0) return mode;
   const char *value = std::getenv("G64_PRESENT_COPY");
-  const int initial = (!value || std::strcmp(value, "0") != 0) ? 1 : 0;
+  // Default 0 (direct): 2026-12-03 live probe proved RTV->SRV blit is clean (0 mismatches).
+  const int initial = (value && std::strcmp(value, "1") == 0) ? 1 : 0;
   int expected = -1;
   if (live_blit_mode.compare_exchange_strong(expected, initial)) {
-    gopher64_uwp_log_native(initial ? "present-copy: on (blit samples a copy-written image)"
-                                    : "present-copy: off (G64_PRESENT_COPY=0)");
+    gopher64_uwp_log_native(initial ? "present-copy: on (G64_PRESENT_COPY=1)"
+                                    : "present-copy: off (default; RTV->SRV proven clean)");
     return initial;
   }
   return expected;
@@ -598,6 +600,133 @@ std::string run_rtv_to_srv_probe(Vulkan::Device &device, Vulkan::Program *progra
          ",\"pass2_rtv_to_srv\":" + compare_json(dst_px) + "}";
 }
 
+// Stage-A compute probe: tests 8-bit & 16-bit SSBO read/write + barrier (Dozen lower_int16 on Xbox wave64).
+std::string run_ssbo16_probe(Vulkan::Device &device) {
+  Vulkan::ResourceLayout layout = {};
+  layout.sets[0].storage_buffer_mask = (1u << 0) | (1u << 1) | (1u << 2);
+  auto *prog = device.request_program(g64_probe_storage_spv, sizeof(g64_probe_storage_spv), &layout);
+  if (!prog) return "{\"test\":\"ssbo16\",\"error\":\"compute program creation failed\"}";
+
+  Vulkan::BufferCreateInfo bi = {};
+  bi.domain = Vulkan::BufferDomain::CachedHost;
+  bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  bi.size = 64;
+  auto b_bytes = device.create_buffer(bi);
+  bi.size = 128;
+  auto b_halves = device.create_buffer(bi);
+  bi.size = 256;
+  auto b_results = device.create_buffer(bi);
+  if (!b_bytes || !b_halves || !b_results) return "{\"test\":\"ssbo16\",\"error\":\"buffer alloc failed\"}";
+
+  // Zero-init all 3 buffers on host before GPU write.
+  auto zero_buf = [&](const Vulkan::BufferHandle &b, size_t n) {
+    if (void *p = device.map_host_buffer(*b, Vulkan::MEMORY_ACCESS_WRITE_BIT)) {
+      std::memset(p, 0, n);
+      device.unmap_host_buffer(*b, Vulkan::MEMORY_ACCESS_WRITE_BIT);
+    }
+  };
+  zero_buf(b_bytes, 64);
+  zero_buf(b_halves, 128);
+  zero_buf(b_results, 256);
+
+  auto cmd = device.request_command_buffer();
+  cmd->set_program(prog);
+  cmd->set_storage_buffer(0, 0, *b_bytes);
+  cmd->set_storage_buffer(0, 1, *b_halves);
+  cmd->set_storage_buffer(0, 2, *b_results);
+  cmd->dispatch(1, 1, 1);
+  cmd->barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+               VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+  Vulkan::Fence fence;
+  device.submit(cmd, &fence);
+  if (!fence || !fence->wait_timeout(5000000000ull)) {
+    device.wait_idle();
+    return "{\"test\":\"ssbo16\",\"error\":\"gpu timeout\"}";
+  }
+
+  const auto *got_b = static_cast<const uint8_t *>(device.map_host_buffer(*b_bytes, Vulkan::MEMORY_ACCESS_READ_BIT));
+  const auto *got_h = static_cast<const uint16_t *>(device.map_host_buffer(*b_halves, Vulkan::MEMORY_ACCESS_READ_BIT));
+  const auto *got_r = static_cast<const uint32_t *>(device.map_host_buffer(*b_results, Vulkan::MEMORY_ACCESS_READ_BIT));
+  if (!got_b || !got_h || !got_r) return "{\"test\":\"ssbo16\",\"error\":\"readback map failed\"}";
+
+  uint32_t mb = 0, mh = 0, mr = 0;
+  uint32_t fb_i = 0, fb_e = 0, fb_g = 0, fh_i = 0, fh_e = 0, fh_g = 0, fr_i = 0, fr_e = 0, fr_g = 0;
+  for (uint32_t i = 0; i < 64; i++) {
+    const uint8_t eb = uint8_t((i * 17u + 3u) & 255u);
+    const uint16_t eh = uint16_t((i * 1009u + 7u) & 65535u);
+    const uint32_t peer = (i + 1u) & 63u;
+    const uint32_t er = uint32_t((peer * 17u + 3u) & 255u) | (uint32_t((peer * 1009u + 7u) & 65535u) << 8);
+    if (got_b[i] != eb && !mb++) { fb_i = i; fb_e = eb; fb_g = got_b[i]; }
+    if (got_h[i] != eh && !mh++) { fh_i = i; fh_e = eh; fh_g = got_h[i]; }
+    if (got_r[i] != er && !mr++) { fr_i = i; fr_e = er; fr_g = got_r[i]; }
+  }
+  device.unmap_host_buffer(*b_bytes, Vulkan::MEMORY_ACCESS_READ_BIT);
+  device.unmap_host_buffer(*b_halves, Vulkan::MEMORY_ACCESS_READ_BIT);
+  device.unmap_host_buffer(*b_results, Vulkan::MEMORY_ACCESS_READ_BIT);
+
+  char out[512];
+  std::snprintf(out, sizeof(out),
+                "{\"test\":\"ssbo16\",\"pass\":%s,"
+                "\"bytes\":{\"mismatches\":%u,\"first\":%u,\"exp\":\"0x%02x\",\"got\":\"0x%02x\"},"
+                "\"halves\":{\"mismatches\":%u,\"first\":%u,\"exp\":\"0x%04x\",\"got\":\"0x%04x\"},"
+                "\"results\":{\"mismatches\":%u,\"first\":%u,\"exp\":\"0x%06x\",\"got\":\"0x%06x\"}}",
+                (mb == 0 && mh == 0 && mr == 0) ? "true" : "false",
+                mb, fb_i, fb_e, fb_g, mh, fh_i, fh_e, fh_g, mr, fr_i, fr_e, fr_g);
+  return std::string(out);
+}
+
+// Stage-A compute probe: tests local_size_x=32 + shared memory + barrier on AMD wave64.
+std::string run_shared32_probe(Vulkan::Device &device) {
+  Vulkan::ResourceLayout layout = {};
+  layout.sets[0].storage_buffer_mask = (1u << 0);
+  auto *prog = device.request_program(g64_probe_shared32_spv, sizeof(g64_probe_shared32_spv), &layout);
+  if (!prog) return "{\"test\":\"shared32\",\"error\":\"compute program creation failed\"}";
+
+  constexpr uint32_t groups = 8, count = groups * 32;
+  Vulkan::BufferCreateInfo bi = {};
+  bi.domain = Vulkan::BufferDomain::CachedHost;
+  bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+  bi.size = count * sizeof(uint32_t);
+  auto out_buf = device.create_buffer(bi);
+  if (!out_buf) return "{\"test\":\"shared32\",\"error\":\"buffer alloc failed\"}";
+
+  auto cmd = device.request_command_buffer();
+  cmd->set_program(prog);
+  cmd->set_storage_buffer(0, 0, *out_buf);
+  cmd->dispatch(groups, 1, 1);
+  cmd->barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+               VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+  Vulkan::Fence fence;
+  device.submit(cmd, &fence);
+  if (!fence || !fence->wait_timeout(5000000000ull)) {
+    device.wait_idle();
+    return "{\"test\":\"shared32\",\"error\":\"gpu timeout\"}";
+  }
+
+  const auto *got = static_cast<const uint32_t *>(device.map_host_buffer(*out_buf, Vulkan::MEMORY_ACCESS_READ_BIT));
+  if (!got) return "{\"test\":\"shared32\",\"error\":\"readback map failed\"}";
+
+  uint32_t mismatches = 0, fi = 0, fexp = 0, fgot = 0;
+  for (uint32_t g = 0; g < groups; g++) {
+    uint32_t sum = 0;
+    for (uint32_t k = 0; k < 32; k++) sum += ((g << 8) | (k ^ 0x15u));
+    for (uint32_t i = 0; i < 32; i++) {
+      const uint32_t idx = g * 32u + i;
+      const uint32_t peer_val = (g << 8) | (((i + 7u) & 31u) ^ 0x15u);
+      const uint32_t exp = (peer_val << 16) ^ sum;
+      if (got[idx] != exp && !mismatches++) { fi = idx; fexp = exp; fgot = got[idx]; }
+    }
+  }
+  device.unmap_host_buffer(*out_buf, Vulkan::MEMORY_ACCESS_READ_BIT);
+
+  char out[256];
+  std::snprintf(out, sizeof(out),
+                "{\"test\":\"shared32\",\"pass\":%s,\"mismatches\":%u,\"total\":%u,"
+                "\"first\":%u,\"exp\":\"0x%08x\",\"got\":\"0x%08x\"}",
+                mismatches == 0 ? "true" : "false", mismatches, count, fi, fexp, fgot);
+  return std::string(out);
+}
+
 void vi_dump(RDP::CommandProcessor &processor, const RDP::ScanoutOptions &options, const uint8_t *rdram,
              uint32_t rdram_size) {
   std::string dir = env_utf8("G64_LOCALSTATE");
@@ -828,8 +957,12 @@ void g64_uwp_probe_tick(Vulkan::Device &device, RDP::CommandProcessor &processor
       set_str(std::string("{\"test\":\"r02\",\"pass\":") + (ok ? "true}" : "false}"));
     } else if (arg == "rtv_to_srv") {
       set_str(run_rtv_to_srv_probe(device, program));
+    } else if (arg == "ssbo16") {
+      set_str(run_ssbo16_probe(device));
+    } else if (arg == "shared32") {
+      set_str(run_shared32_probe(device));
     } else {
-      set_str("{\"error\":\"unknown probe test (use rtv_to_srv or r02)\"}");
+      set_str("{\"error\":\"unknown probe test (use rtv_to_srv, ssbo16, shared32, or r02)\"}");
     }
   } else if (kind == "analyze" || kind == "dump") {
     const bool want_bmp = (kind == "dump");

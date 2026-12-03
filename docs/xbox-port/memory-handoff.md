@@ -669,3 +669,39 @@ below. Never delete history.
   OpenCode). PowerShell parser syntax check PASS.
 - **Next:** user runs Release F5 on PC (validate probe endpoints locally) or straight to Xbox F5,
   then tells the agent it is running so the agent can execute the live diagnostic matrix.
+
+## 2026-12-03 - YODA: live Xbox probe RE-LOCATES distortion to Stage A (RDP compute -> RDRAM); Stage-A micro-probes added
+
+- **Live Xbox run (user F5, package `0.2528.1211.34880`, `SraKmd_arden`, Dozen `9CD131D1`):**
+  - HTTP probe connected on port `8765` on the first try; `status`, `logs` (`host` + `mesa`),
+    `probe`, `analyze`, `dump`, and `mem` all worked live at 60.0 fps / 60.0 vi/s (671/5120 MB RAM).
+  - **2026-11-24 branch 8.3 ("blit only") was a false negative:** inspecting the saved
+    `docs/xbox-port/evidence/2026-11-24-xbox-f600-rdram.bmp` and `-scanout.bmp` as images revealed
+    both were **all-black frames** (`fnv=0x06d7005d`, matching PC's all-black frame 300), and
+    low `h_diff_avg` masked horizontal smearing.
+  - **What the live probe proved on real Xbox pixels:**
+    1. **Blit / Swapchain / `RTV -> SRV` are 100% clean:** `rtv_to_srv` micro-probe (640x480
+       `uploaded -> src_rt (RTV->SRV) -> dst_rt`) **PASSED with 0/307,200 mismatches**;
+       `r02` **PASSED**; `blit_src` == `post_blit` == `scanout`.
+    2. **VI (`aa, scale, serrate, dither, divot, gamma`) is innocent:** `vi_disable=all` live
+       (`same-scanout-vidis.png`) still shows the exact same diagonal stripes.
+    3. **Corruption is already inside `RDRAM` (Stage A — RDP compute -> RDRAM):**
+       `xbox-rdram.png` (320x237 RGBA5551 CPU readback) already has colored horizontal bands with
+       diagonal stripes of exact **3-pixel / 6-byte period** (e.g. `0x0724 0x0724 0xffe4 0xffe5
+       0xffae 0xffae` at `0x39F480`), and `same-scanout.png` already has the ~16 repeating
+       vertical columns in the copyright banner.
+- **Implication:** the same binary + Dozen `9CD131D1` (`no16bit,nobindless`, `sm=0x64`,
+  `SUBGROUP=0`, `SMALL_TYPES=0`) produces clean Mario RDRAM on PC (`wave=32-32`) vs scrambled
+  RDRAM on Xbox (`wave=64-64`, `fl=0xb000`, `uma=1 ccuma=1`).
+- **Probe improvements (`uwp/compat/g64_diag.cpp`, `uwp/compat/g64_probe_shaders.h`,
+  `scripts/uwp/probe.ps1`, `.opencode/skills/g64-live-probe/SKILL.md`):**
+  - Reverted default `blit_mode` to `0` (direct; `rtv_to_srv` proven clean, no wasted copy).
+  - Added two precompiled SPIR-V Stage-A GPU micro-probes (`glslang.exe`):
+    - `POST /probe?test=ssbo16` (`storage_test.comp`: 8-bit & 16-bit SSBO read/write + barrier
+      across 64 threads, testing Dozen `lower_int16` on AMD `wave=64-64`).
+    - `POST /probe?test=shared32` (`local_size_x=32` + `shared uint s[32]` + `barrier()`,
+      matching `tile_binning_combined.comp` on AMD `wave=64-64`).
+  - Added `-Png` switch to `probe.ps1 dump` and wired `ssbo16` + `shared32` into `probe.ps1 matrix`.
+- **Evidence doc corrected:** added "Correction 2026-12-03" section to
+  `docs/xbox-port/evidence/2026-11-24-distortion-analysis.md`.
+- **Untested:** `ssbo16` and `shared32` on Xbox (`build-host.ps1` + user F5 next).

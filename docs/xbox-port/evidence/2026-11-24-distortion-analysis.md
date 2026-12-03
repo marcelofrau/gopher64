@@ -54,3 +54,18 @@ under the exact measured console caps.
   (`DZN_DEBUG=...,dxil` + `MESA_LOG_FILE` already wired) and diff; if identical, rewrite the
   blit vertex shader (repo-owned `parallel-rdp/spirv*.hpp`) to avoid `gl_VertexIndex`, or
   blit via a copy/program without vertex-index math.
+
+## Correction 2026-12-03 (YODA — live HTTP probe on Xbox)
+
+The 2026-11-24 conclusion ("RDP and VI clean; distortion is in final blit / branch 8.3") was a
+**false negative**:
+- Visual inspection of `2026-11-24-xbox-f600-rdram.bmp` and `-scanout.bmp` (`fnv=0x06d7005d`)
+  showed both were **all-black frames** that coincidentally matched PC's all-black frame 300.
+- Low `h_diff_avg` (18-21) masked horizontal smearing rather than proving cleanliness.
+- Live Xbox probe (`SraKmd_arden`, Dozen `9CD131D1`) proved:
+  - `rtv_to_srv` GPU micro-probe: **0/307,200 mismatches** (blit, swapchain, and RTV->SRV are clean).
+  - `vi_disable=all`: still identically scrambled (VI filters are innocent).
+  - Live `rdram` dump (`320x237` RGBA5551) is **already scrambled** with diagonal stripes
+    (3-pixel / 6-byte period) before VI reads it.
+- **Active branch is 8.1 (Stage A: RDP compute -> RDRAM)** under `wave=64-64` / `lower_int16`
+  on Xbox `SraKmd_arden`.

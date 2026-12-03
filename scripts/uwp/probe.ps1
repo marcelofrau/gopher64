@@ -31,8 +31,10 @@ param(
     [string]$ViDisable = '',
     [int]$Osd = -2,
 
-    [ValidateSet('rtv_to_srv', 'r02')]
-    [string]$Test = 'rtv_to_srv',
+    [ValidateSet('rtv_to_srv', 'ssbo16', 'shared32', 'r02')]
+    [string]$Test = 'ssbo16',
+
+    [switch]$Png,
 
     [string]$Offset = '0',
     [int]$Len = 256,
@@ -79,7 +81,16 @@ switch ($Action) {
         }
         $saved = Invoke-ProbeRaw "/dump?stage=$Stage" -OutFile $Out
         $lenBytes = (Get-Item $saved).Length
-        Write-Output "Saved $saved ($lenBytes bytes)"
+        if ($Png) {
+            Add-Type -AssemblyName System.Drawing
+            $pngPath = [System.IO.Path]::ChangeExtension($saved, '.png')
+            $bmp = [System.Drawing.Bitmap]::new((Resolve-Path $saved).Path)
+            $bmp.Save($pngPath, [System.Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Dispose()
+            Write-Output "Saved $saved ($lenBytes bytes) and $pngPath"
+        } else {
+            Write-Output "Saved $saved ($lenBytes bytes)"
+        }
     }
     'mode' {
         $parts = @()
@@ -109,11 +120,15 @@ switch ($Action) {
         $r02 = Invoke-ProbeGet '/probe?test=r02'
         Write-Host ("r02: pass={0}" -f $r02.pass)
         $rtv = Invoke-ProbeGet '/probe?test=rtv_to_srv'
-        Write-Host ("rtv_to_srv: pass1(upload->rt)={0} (mismatches={1}) | pass2(rtv->srv)={2} (mismatches={3} first={4},{5} exp={6} got={7})" -f `
+        Write-Host ("rtv_to_srv: pass1(upload->rt)={0} (mismatches={1}) | pass2(rtv->srv)={2} (mismatches={3})" -f `
             $rtv.pass1_uploaded_to_rt.pass, $rtv.pass1_uploaded_to_rt.mismatches, `
-            $rtv.pass2_rtv_to_srv.pass, $rtv.pass2_rtv_to_srv.mismatches, `
-            $rtv.pass2_rtv_to_srv.first_x, $rtv.pass2_rtv_to_srv.first_y, `
-            $rtv.pass2_rtv_to_srv.expected, $rtv.pass2_rtv_to_srv.got)
+            $rtv.pass2_rtv_to_srv.pass, $rtv.pass2_rtv_to_srv.mismatches)
+        $s16 = Invoke-ProbeGet '/probe?test=ssbo16'
+        Write-Host ("ssbo16: pass={0} bytes_err={1} halves_err={2} results_err={3}" -f `
+            $s16.pass, $s16.bytes.mismatches, $s16.halves.mismatches, $s16.results.mismatches)
+        $sh32 = Invoke-ProbeGet '/probe?test=shared32'
+        Write-Host ("shared32: pass={0} mismatches={1} (first={2} exp={3} got={4})" -f `
+            $sh32.pass, $sh32.mismatches, $sh32.first, $sh32.exp, $sh32.got)
 
         Write-Host "`n=== 3. BLIT MATRIX (0=direct 1=copy 2=pattern 3=staging 4=linear) ==="
         $rows = @()

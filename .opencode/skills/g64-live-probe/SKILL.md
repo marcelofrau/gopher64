@@ -35,8 +35,13 @@ pwsh -NoProfile -File scripts/uwp/probe.ps1 analyze -Stage post_blit
 pwsh -NoProfile -File scripts/uwp/probe.ps1 dump -Stage post_blit
 
 # Isolated GPU micro-probes
+pwsh -NoProfile -File scripts/uwp/probe.ps1 probe -Test ssbo16
+pwsh -NoProfile -File scripts/uwp/probe.ps1 probe -Test shared32
 pwsh -NoProfile -File scripts/uwp/probe.ps1 probe -Test rtv_to_srv
 pwsh -NoProfile -File scripts/uwp/probe.ps1 probe -Test r02
+
+# Dump BMP (add -Png to also save a PNG readable by image tools)
+pwsh -NoProfile -File scripts/uwp/probe.ps1 dump -Stage rdram -Png
 
 # RDRAM slice + active framebuffer FNV-1a
 pwsh -NoProfile -File scripts/uwp/probe.ps1 mem -Offset 0 -Len 256
