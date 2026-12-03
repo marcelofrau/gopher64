@@ -748,3 +748,18 @@ below. Never delete history.
   - **Next:** run `ssbo16` + `ssbo32_atomic` + `ssbo16_plain` at `rdp_init` (right after `R-02`,
     before `ubershader` dispatches) to separate "atomicBinOp itself faults on Xbox" from
     "`ubershader` TDR/fault", and test `PARALLEL_RDP_UBERSHADER=0` if the micro-probes pass.
+- **Live Xbox run #5 (user F5, `0.2528.1268.40888`, `842706d`, Dozen `282DC5F2...`, `G64_UBERSHADER=0`) -> DISTORTION CLOSED:**
+  - All startup GPU probes **PASSED with 0 mismatches** on retail Xbox (`SraKmd_arden`):
+    - `R-02 cpu-write visibility: ok (16384 words)`
+    - `startup-probe ssbo32_atomic: pass=true (0/64)`
+    - `startup-probe ssbo16_plain: pass=true (0/64)`
+    - `startup-probe ssbo16: pass=true (bytes 0/64, halves 0/64, results 0/64)`
+  - `Overriding ubershader = 0`: split `rasterizer` + `depth_blend` pipelines compiled cleanly
+    and ran with zero `D3D12: Removing Device.` errors at steady **60.0 fps / 60.0 vi/s**
+    (`frames=3194`, RAM `669.4 / 5120.0 MB`).
+  - Live `scanout` dump (`out/probe/xbox-fixed-scanout.png`) and user eyes on TV confirm
+    **pixel-perfect Super Mario 64** (`SELECT FILE` screen crisp and clean, zero distortion).
+  - **Both commits (`marcelofrau/mesa-uwp` `0dba19b733d` and `marcelofrau/gopher64` `uwp/main`)
+    are local and ready for user-approved push.** Future cleanup: remove temporary triage hooks
+    (`G64_VI_DUMP_FRAMES`, `present-copy`, startup probes) once gameplay QA across reference games
+    completes.

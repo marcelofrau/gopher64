@@ -69,3 +69,18 @@ The 2026-11-24 conclusion ("RDP and VI clean; distortion is in final blit / bran
     (3-pixel / 6-byte period) before VI reads it.
 - **Active branch is 8.1 (Stage A: RDP compute -> RDRAM)** under `wave=64-64` / `lower_int16`
   on Xbox `SraKmd_arden`.
+
+## Resolution 2026-12-03 (YODA — CLOSED)
+
+- **Root cause:** upstream Mesa DXIL bug in `../mesa-uwp/src/microsoft/compiler/dxil_function.c`
+  (lines 37 & 77). `dx.op.atomicBinOp` and `dx.op.atomicCompareExchange` were declared with
+  `DXIL_ATTR_KIND_READ_NONE` (LLVM `readnone`). Xbox's AMD RDNA2 LLVM DXIL compiler honored
+  `readnone` and dead-code-eliminated every atomic with an unused return value, silently dropping
+  all 8/16-bit SSBO stores emulated by `lower_int16` (`atomicAnd`+`atomicOr`) in `parallel-rdp`.
+- **Fix:** changed both attributes to `DXIL_ATTR_KIND_NONE` (`marcelofrau/mesa-uwp` `gopher64/dzn-xbox`
+  commit `0dba19b733d`, `vulkan_dzn.dll` SHA-256 `282DC5F2...`), plus `G64_UBERSHADER=0` on Xbox
+  (the monolithic `ubershader` took ~5 s to compile and triggered `D3D12: Removing Device.` once
+  the atomics stopped being DCE'd; split `rasterizer` + `depth_blend` pipelines run cleanly).
+- **Verification (retail Xbox Series, `0.2528.1268.40888`):** `R-02`, `rtv_to_srv`, `shared32`,
+  `ssbo32_atomic`, `ssbo16_plain`, and `ssbo16` all passed with **0 mismatches**; Super Mario 64
+  renders pixel-perfect at **60.0 fps / 60.0 vi/s** (confirmed on TV and via live `scanout` dump).
