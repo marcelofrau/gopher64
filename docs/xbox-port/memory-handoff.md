@@ -737,3 +737,14 @@ below. Never delete history.
     up as `out/uwp-dozen/vulkan_dzn.9CD131D1.bak`. PC `dozen-storage.tests.ps1`
     (`no16bit,nobindless,legacycaps`, `sm=0x64`) **PASS**. MSIX rebuild in flight.
   - **Untested:** Xbox F5 with `282DC5F2...` (decisive test of both the micro-probes and SM64 TV image).
+- **Live Xbox run #4 (user F5, `0.2528.1262.53454`, Dozen `282DC5F2...`):**
+  - `282DC5F2...` loaded; `R-02 ok`; frames 1-60 ran.
+  - **Major confirmation:** compute pipelines `4f75a9cbbadf3f72` (4.94 s) and `0b13c7c0d40fe4b9`
+    (5.03 s) now took ~5 s each to compile instead of ~0.5 s — proving AMD LLVM is no longer
+    dead-code-eliminating the `ubershader` body after removing `readnone` from `atomicBinOp`.
+  - **New blocker:** immediately after `0b13c7c0d40fe4b9` (`ubershader`) compiled and dispatched
+    at frame 61, D3D12 hit `D3D12: Removing Device.` -> `Failed to wait for timeline semaphore!` ->
+    `__debugbreak()` in `Vulkan::FenceHolder::wait`.
+  - **Next:** run `ssbo16` + `ssbo32_atomic` + `ssbo16_plain` at `rdp_init` (right after `R-02`,
+    before `ubershader` dispatches) to separate "atomicBinOp itself faults on Xbox" from
+    "`ubershader` TDR/fault", and test `PARALLEL_RDP_UBERSHADER=0` if the micro-probes pass.

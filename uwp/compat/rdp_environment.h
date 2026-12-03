@@ -13,8 +13,13 @@ inline bool g64_uwp_configure_rdp_subgroup(unsigned size, bool supports_control)
 }
 
 inline const char* g64_uwp_rdp_getenv(const char* name) {
-    // P0 NVIDIA Dozen rendered correctly with ubershader; Xbox remains unverified.
-    if (std::strcmp(name, "PARALLEL_RDP_UBERSHADER") == 0) return "1";
+    // P0 NVIDIA Dozen rendered correctly with ubershader; G64_UBERSHADER=0 lets Xbox test split
+    // rasterizer+depth_blend pipelines without breaking PARALLEL_RDP_UBERSHADER=1 default/tests.
+    if (std::strcmp(name, "PARALLEL_RDP_UBERSHADER") == 0) {
+        char ov[8] = {};
+        if (GetEnvironmentVariableA("G64_UBERSHADER", ov, sizeof(ov)) == 1 && ov[0] == '0') return "0";
+        return "1";
+    }
     if (g64_uwp_disable_subgroup && std::strcmp(name, "PARALLEL_RDP_SUBGROUP") == 0) return "0";
     if (std::strcmp(name, "PARALLEL_RDP_ALLOW_EXTERNAL_HOST") == 0)
         return "0";

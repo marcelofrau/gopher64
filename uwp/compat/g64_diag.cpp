@@ -165,6 +165,13 @@ void g64_uwp_watchdog_stop() {
   if (watchdog_thread.joinable()) watchdog_thread.join();
 }
 
+// Forward declarations for startup Stage-A probes run inside g64_uwp_r02_selftest.
+namespace {
+std::string run_ssbo16_probe(Vulkan::Device &device);
+std::string run_single_u16_probe(Vulkan::Device &device, const char *name,
+                                 const uint32_t *spv, size_t spv_bytes);
+}
+
 bool g64_uwp_r02_selftest(Vulkan::Device &device) {
   constexpr VkDeviceSize size = 64 * 1024;
   constexpr uint32_t words = size / sizeof(uint32_t);
@@ -242,6 +249,16 @@ bool g64_uwp_r02_selftest(Vulkan::Device &device) {
     std::lock_guard<std::mutex> lock(probe_state_mutex);
     last_r02_result = mismatches == 0 ? 1 : 0;
   }
+  // Run Stage-A atomic/16-bit SSBO probes at startup (before RDP ubershader dispatches) so
+  // any D3D12 device removal is immediately localized in the host log.
+  auto log_startup_probe = [&](const char *tag, const std::string &json) {
+    gopher64_uwp_log_native((std::string("startup-probe ") + tag + ": " + json).c_str());
+  };
+  log_startup_probe("ssbo32_atomic",
+                    run_single_u16_probe(device, "ssbo32_atomic", g64_probe_atomic32_spv, sizeof(g64_probe_atomic32_spv)));
+  log_startup_probe("ssbo16_plain",
+                    run_single_u16_probe(device, "ssbo16_plain", g64_probe_plain16_spv, sizeof(g64_probe_plain16_spv)));
+  log_startup_probe("ssbo16", run_ssbo16_probe(device));
   return mismatches == 0;
 }
 
