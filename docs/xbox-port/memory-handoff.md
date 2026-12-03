@@ -705,3 +705,16 @@ below. Never delete history.
 - **Evidence doc corrected:** added "Correction 2026-12-03" section to
   `docs/xbox-port/evidence/2026-11-24-distortion-analysis.md`.
 - **Untested:** `ssbo16` and `shared32` on Xbox (`build-host.ps1` + user F5 next).
+- **Live Xbox run #2 (user F5, package `0.2528.1228.28896` -> `0.2528.1231.58930`, `SraKmd_arden`, Dozen `9CD131D1`):**
+  - `shared32`: **PASS (0/256 mismatches)** on Xbox AMD `wave=64-64`.
+  - `ssbo16` (`storage_test.comp`, 8/16-bit SSBO via Dozen `lower_int16`): **FAIL — all zeros**
+    (`bytes: 63/64`, `halves: 64/64`, `results: 64/64`) even after fixing `run_ssbo16_probe`
+    (`a4eaf4e`) to use cache-clean `BufferDomain::Device` + `fill_buffer` + `copy_buffer` to
+    `CachedHost` (same pattern as `R-02`). Compute PSO compiled cleanly (`success: yes`, 11.9 ms),
+    zero Mesa errors.
+  - Meanwhile, on PC (RTX 4070 SUPER), `dozen-storage.tests.ps1` with the exact same
+    `storage_test.comp`, same DLL `9CD131D1`, `DZN_DEBUG=no16bit,nobindless,legacycaps` and
+    `DZN_G64_MAX_SHADER_MODEL=0x64` **PASSED** (64/64).
+  - **Next (10-second sanity check):** run PC Local Machine F5 and call `probe.ps1 probe -Test ssbo16`
+    on `127.0.0.1:8765` to confirm `run_ssbo16_probe` passes on PC (proving a 16-line Xbox-only
+    repro of `lower_int16` / `atomicBinOp` / `coherent` failure).

@@ -31,7 +31,7 @@ param(
     [string]$ViDisable = '',
     [int]$Osd = -2,
 
-    [ValidateSet('rtv_to_srv', 'ssbo16', 'shared32', 'r02')]
+    [ValidateSet('rtv_to_srv', 'ssbo16', 'ssbo32_atomic', 'ssbo16_plain', 'shared32', 'r02')]
     [string]$Test = 'ssbo16',
 
     [switch]$Png,
@@ -124,8 +124,14 @@ switch ($Action) {
             $rtv.pass1_uploaded_to_rt.pass, $rtv.pass1_uploaded_to_rt.mismatches, `
             $rtv.pass2_rtv_to_srv.pass, $rtv.pass2_rtv_to_srv.mismatches)
         $s16 = Invoke-ProbeGet '/probe?test=ssbo16'
-        Write-Host ("ssbo16: pass={0} bytes_err={1} halves_err={2} results_err={3}" -f `
-            $s16.pass, $s16.bytes.mismatches, $s16.halves.mismatches, $s16.results.mismatches)
+        Write-Host ("ssbo16: pass={0} bytes_err={1} halves_err={2} results_err={3} (r0={4})" -f `
+            $s16.pass, $s16.bytes.mismatches, $s16.halves.mismatches, $s16.results.mismatches, $s16.results.got)
+        $a32 = Invoke-ProbeGet '/probe?test=ssbo32_atomic'
+        Write-Host ("ssbo32_atomic: pass={0} mismatches={1} (first={2} exp={3} got={4})" -f `
+            $a32.pass, $a32.mismatches, $a32.first, $a32.exp, $a32.got)
+        $p16 = Invoke-ProbeGet '/probe?test=ssbo16_plain'
+        Write-Host ("ssbo16_plain: pass={0} mismatches={1} (first={2} exp={3} got={4})" -f `
+            $p16.pass, $p16.mismatches, $p16.first, $p16.exp, $p16.got)
         $sh32 = Invoke-ProbeGet '/probe?test=shared32'
         Write-Host ("shared32: pass={0} mismatches={1} (first={2} exp={3} got={4})" -f `
             $sh32.pass, $sh32.mismatches, $sh32.first, $sh32.exp, $sh32.got)
