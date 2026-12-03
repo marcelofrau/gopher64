@@ -663,5 +663,9 @@ below. Never delete history.
     blocks in `interface.cpp` were added right after).
 - **Untested:** runtime HTTP probe on PC (`127.0.0.1:8765`) and Xbox (`<console-ip>:8765`), and
   the `present-copy` + `rtv_to_srv` GPU tests.
+- **Client CLI + skill added:** `scripts/uwp/probe.ps1` (subcommands `status`, `logs`, `analyze`,
+  `dump`, `mode`, `probe`, `mem`, plus `matrix` for a single-command sweep of `r02`, `rtv_to_srv`,
+  and blit modes `0..4`) and `.opencode/skills/g64-live-probe/SKILL.md` (auto-discovered by
+  OpenCode). PowerShell parser syntax check PASS.
 - **Next:** user runs Release F5 on PC (validate probe endpoints locally) or straight to Xbox F5,
   then tells the agent it is running so the agent can execute the live diagnostic matrix.
