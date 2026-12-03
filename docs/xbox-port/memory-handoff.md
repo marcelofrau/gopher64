@@ -759,7 +759,11 @@ below. Never delete history.
     (`frames=3194`, RAM `669.4 / 5120.0 MB`).
   - Live `scanout` dump (`out/probe/xbox-fixed-scanout.png`) and user eyes on TV confirm
     **pixel-perfect Super Mario 64** (`SELECT FILE` screen crisp and clean, zero distortion).
-  - **Both commits (`marcelofrau/mesa-uwp` `0dba19b733d` and `marcelofrau/gopher64` `uwp/main`)
-    are local and ready for user-approved push.** Future cleanup: remove temporary triage hooks
-    (`G64_VI_DUMP_FRAMES`, `present-copy`, startup probes) once gameplay QA across reference games
-    completes.
+  - **Pushed (user-approved):** `marcelofrau/gopher64` `uwp/main` and `marcelofrau/mesa-uwp`
+    `gopher64/dzn-xbox` (`0dba19b733d`) both pushed.
+  - **Next open issue (for next session):** ~500-800 ms input lag on Xbox (not noticed on PC).
+    User confirmed audio and video stay in sync when pressing Jump (both lag ~500-800 ms together),
+    which points to the **input polling path** (SDL3 WGI / `SDL_PumpEvents` / controller polling on
+    Xbox) rather than the swapchain present queue or TV post-processing.
+  - **Pending cleanup:** remove temporary triage hooks (`G64_VI_DUMP_FRAMES`, `present-copy`,
+    startup probes) once gameplay QA across reference games completes.
