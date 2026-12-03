@@ -607,35 +607,46 @@ std::string run_ssbo16_probe(Vulkan::Device &device) {
   auto *prog = device.request_program(g64_probe_storage_spv, sizeof(g64_probe_storage_spv), &layout);
   if (!prog) return "{\"test\":\"ssbo16\",\"error\":\"compute program creation failed\"}";
 
-  Vulkan::BufferCreateInfo bi = {};
-  bi.domain = Vulkan::BufferDomain::CachedHost;
-  bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-  bi.size = 64;
-  auto b_bytes = device.create_buffer(bi);
-  bi.size = 128;
-  auto b_halves = device.create_buffer(bi);
-  bi.size = 256;
-  auto b_results = device.create_buffer(bi);
-  if (!b_bytes || !b_halves || !b_results) return "{\"test\":\"ssbo16\",\"error\":\"buffer alloc failed\"}";
+  Vulkan::BufferCreateInfo di = {};
+  di.domain = Vulkan::BufferDomain::Device;
+  di.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  di.size = 64;
+  auto b_bytes = device.create_buffer(di);
+  di.size = 128;
+  auto b_halves = device.create_buffer(di);
+  di.size = 256;
+  auto b_results = device.create_buffer(di);
 
-  // Zero-init all 3 buffers on host before GPU write.
-  auto zero_buf = [&](const Vulkan::BufferHandle &b, size_t n) {
-    if (void *p = device.map_host_buffer(*b, Vulkan::MEMORY_ACCESS_WRITE_BIT)) {
-      std::memset(p, 0, n);
-      device.unmap_host_buffer(*b, Vulkan::MEMORY_ACCESS_WRITE_BIT);
-    }
-  };
-  zero_buf(b_bytes, 64);
-  zero_buf(b_halves, 128);
-  zero_buf(b_results, 256);
+  Vulkan::BufferCreateInfo ri = {};
+  ri.domain = Vulkan::BufferDomain::CachedHost;
+  ri.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  ri.size = 64;
+  auto r_bytes = device.create_buffer(ri);
+  ri.size = 128;
+  auto r_halves = device.create_buffer(ri);
+  ri.size = 256;
+  auto r_results = device.create_buffer(ri);
+  if (!b_bytes || !b_halves || !b_results || !r_bytes || !r_halves || !r_results)
+    return "{\"test\":\"ssbo16\",\"error\":\"buffer alloc failed\"}";
 
   auto cmd = device.request_command_buffer();
+  cmd->fill_buffer(*b_bytes, 0);
+  cmd->fill_buffer(*b_halves, 0);
+  cmd->fill_buffer(*b_results, 0);
+  cmd->barrier(VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+               VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
   cmd->set_program(prog);
   cmd->set_storage_buffer(0, 0, *b_bytes);
   cmd->set_storage_buffer(0, 1, *b_halves);
   cmd->set_storage_buffer(0, 2, *b_results);
   cmd->dispatch(1, 1, 1);
   cmd->barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+               VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+  cmd->copy_buffer(*r_bytes, *b_bytes);
+  cmd->copy_buffer(*r_halves, *b_halves);
+  cmd->copy_buffer(*r_results, *b_results);
+  cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
   Vulkan::Fence fence;
   device.submit(cmd, &fence);
@@ -644,9 +655,9 @@ std::string run_ssbo16_probe(Vulkan::Device &device) {
     return "{\"test\":\"ssbo16\",\"error\":\"gpu timeout\"}";
   }
 
-  const auto *got_b = static_cast<const uint8_t *>(device.map_host_buffer(*b_bytes, Vulkan::MEMORY_ACCESS_READ_BIT));
-  const auto *got_h = static_cast<const uint16_t *>(device.map_host_buffer(*b_halves, Vulkan::MEMORY_ACCESS_READ_BIT));
-  const auto *got_r = static_cast<const uint32_t *>(device.map_host_buffer(*b_results, Vulkan::MEMORY_ACCESS_READ_BIT));
+  const auto *got_b = static_cast<const uint8_t *>(device.map_host_buffer(*r_bytes, Vulkan::MEMORY_ACCESS_READ_BIT));
+  const auto *got_h = static_cast<const uint16_t *>(device.map_host_buffer(*r_halves, Vulkan::MEMORY_ACCESS_READ_BIT));
+  const auto *got_r = static_cast<const uint32_t *>(device.map_host_buffer(*r_results, Vulkan::MEMORY_ACCESS_READ_BIT));
   if (!got_b || !got_h || !got_r) return "{\"test\":\"ssbo16\",\"error\":\"readback map failed\"}";
 
   uint32_t mb = 0, mh = 0, mr = 0;
@@ -660,9 +671,9 @@ std::string run_ssbo16_probe(Vulkan::Device &device) {
     if (got_h[i] != eh && !mh++) { fh_i = i; fh_e = eh; fh_g = got_h[i]; }
     if (got_r[i] != er && !mr++) { fr_i = i; fr_e = er; fr_g = got_r[i]; }
   }
-  device.unmap_host_buffer(*b_bytes, Vulkan::MEMORY_ACCESS_READ_BIT);
-  device.unmap_host_buffer(*b_halves, Vulkan::MEMORY_ACCESS_READ_BIT);
-  device.unmap_host_buffer(*b_results, Vulkan::MEMORY_ACCESS_READ_BIT);
+  device.unmap_host_buffer(*r_bytes, Vulkan::MEMORY_ACCESS_READ_BIT);
+  device.unmap_host_buffer(*r_halves, Vulkan::MEMORY_ACCESS_READ_BIT);
+  device.unmap_host_buffer(*r_results, Vulkan::MEMORY_ACCESS_READ_BIT);
 
   char out[512];
   std::snprintf(out, sizeof(out),
