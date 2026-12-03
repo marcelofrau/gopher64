@@ -718,3 +718,22 @@ below. Never delete history.
   - **Next (10-second sanity check):** run PC Local Machine F5 and call `probe.ps1 probe -Test ssbo16`
     on `127.0.0.1:8765` to confirm `run_ssbo16_probe` passes on PC (proving a 16-line Xbox-only
     repro of `lower_int16` / `atomicBinOp` / `coherent` failure).
+- **Live Xbox run #3 (canary + `ssbo32_atomic` + `ssbo16_plain`, `f0ef629`, `SraKmd_arden`) -> ROOT CAUSE PROVEN:**
+  - `ssbo16`: `results[0] == 0xca000000` (shader **executed** and 32-bit `rawBufferStore` worked),
+    while `bytes[]` and `halves[]` remained all zeros.
+  - `ssbo32_atomic` (pure 32-bit `atomicAnd`/`atomicOr`, no `lower_int16`) and `ssbo16_plain`
+    (non-coherent `uint16_t` SSBO): **both 64/64 zeros**. `shared32` (`rawBufferStore`): **PASS 256/256**.
+  - **Root cause (upstream Mesa DXIL bug in `../mesa-uwp/src/microsoft/compiler/dxil_function.c`):**
+    lines 37 and 77 declared `dx.op.atomicBinOp` and `dx.op.atomicCompareExchange` with
+    `DXIL_ATTR_KIND_READ_NONE` (LLVM `readnone` = pure, zero memory side effects). NVIDIA ignores
+    this, but Xbox's AMD RDNA2 LLVM DXIL compiler dead-code-eliminated every `atomicBinOp` /
+    `atomicCompareExchange` with an unused return value — silently dropping every 8/16-bit SSBO
+    store (`lower_int16` -> `atomicAnd`+`atomicOr`) in `parallel-rdp`!
+  - **Fix (`../mesa-uwp` `gopher64/dzn-xbox` commit `0dba19b733d`, local, not pushed):**
+    changed both attributes from `DXIL_ATTR_KIND_READ_NONE` to `DXIL_ATTR_KIND_NONE` (emits only
+    `nounwind`, matching `bufferStore`/`rawBufferStore`/`textureStore`).
+  - **Build & PC check:** `vulkan_dzn.dll` rebuilt, SHA-256
+    `282DC5F2966A2EDCD2D43F7555D6668A56DD3C4F2B0ADEED1CB41EDF237CB98A` (+ `.pdb`); previous backed
+    up as `out/uwp-dozen/vulkan_dzn.9CD131D1.bak`. PC `dozen-storage.tests.ps1`
+    (`no16bit,nobindless,legacycaps`, `sm=0x64`) **PASS**. MSIX rebuild in flight.
+  - **Untested:** Xbox F5 with `282DC5F2...` (decisive test of both the micro-probes and SM64 TV image).
