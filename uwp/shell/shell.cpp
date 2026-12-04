@@ -326,7 +326,7 @@ Action Shell::draw_home(float t, const std::string& status, bool busy) {
     const float corner = phase(t, kSlideEnd, kSlideEnd + 0.6f);
     if (corner > 0.0f) {
         const float spin = SDL_GetTicks() / 1000.0f * 0.9f;
-        draw_n_logo(draw, at(1822, 1000), 150.0f * scale_, kLogoFrontYaw + spin, kLogoFrontPitch, IM_COL32_WHITE,
+        draw_n_logo(draw, at(1834, 982), 150.0f * scale_, kLogoFrontYaw + spin, kLogoFrontPitch, IM_COL32_WHITE,
                     1.0f - corner);
     }
     std::string line = status.empty() ? notice_ : status;

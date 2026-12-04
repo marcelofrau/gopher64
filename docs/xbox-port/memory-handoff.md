@@ -959,3 +959,14 @@ below. Never delete history.
   for description editing, and WinRT `FileOpenPicker` cover fallback on PC/Xbox runtime.
 - **Remaining:** user F5 test on PC and Xbox (`F:\workspace\gopher64\Gopher64UWP.slnx`, Release|x64)
   to verify live cover/metadata fetching, `Y` details editing, and custom cover browsing.
+
+## 2026-12-04 - YODA: nudge bottom-right spinning N up and right (`1834, 982`)
+
+- **Intent:** give the bottom-right corner spinning N (`uwp/shell/shell.cpp` `draw_home`) clean
+  breathing room from the bottom screen edge (`y = 1080`) and shift it slightly right as requested.
+- **Changes (`uwp/shell/shell.cpp`, port-owned):** moved corner `draw_n_logo` centre from
+  `at(1822, 1000)` to `at(1834, 982)` (+12 px right, 18 px up; ~24 px bottom margin, ~18 px right
+  margin, 22 px clear of the `1740` details card edge).
+- **Tests on YODA:** `scripts/uwp/shell-preview.ps1` PASS (`shell-07-home.png` verified visually);
+  `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies -SkipRust` PASS. Live PC/Xbox
+  F5 remains for the user.
