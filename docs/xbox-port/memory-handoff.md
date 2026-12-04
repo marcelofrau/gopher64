@@ -908,11 +908,12 @@ below. Never delete history.
   - `logo3d_preview.exe`: PASS (all 6 frames + bounding-box self-check).
   - Scratch 36-angle (`0..360 deg`) pixel comparison against an exact per-pixel Z-buffer: PASS
     (`0 px` interior mismatch across all 36 angles).
-  - UWP MSBuild `ClCompile` of `uwp/shell/logo3d.cpp` (`Release|x64`): verified below.
-  - Full `shell-preview.ps1` ran cleanly before concurrent unstaged `MetadataStore` edits in the
-    working tree; live UWP app on PC/Xbox remains untested in this step.
-- **Remaining:** finish any in-progress shell metadata work in the working tree, run `build-host.ps1`,
-  and verify the boot/corner/watermark 3D N on PC and Xbox.
+  - `scripts/uwp/shell-preview.ps1` (14 frames): PASS; corner, tile and watermark N render cleanly
+    without clipping at `y = 1080`.
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies`: PASS (`0 Error(s)`, MSIX
+    `0.2529.977.43563` built and import audit passed). Live PC/Xbox F5 run remains for the user.
+- **Remaining:** user F5 on PC and Xbox (`Gopher64UWP.slnx`, `Release | x64`) to verify the boot,
+  corner and watermark 3D N live.
 
 ## 2026-12-04 - YODA: P5 shell auto-scraped covers/metadata, Game Details card & custom cover picker
 
