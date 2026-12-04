@@ -1264,3 +1264,26 @@ below. Never delete history.
 - **Tests:** manifest generation passed. Release host build passed with 0 errors after clearing the
   known stale `gopher64-uwp.pdb` lock; one expected `APPX0006` warning. MSIX packaging passed.
 - **Untested:** visual confirmation on real PC/Xbox splash; user F5 required.
+
+## 2026-12-04 - YODA: UWP final-scanout Nearest/Bilinear scaling filter
+
+- **Intent:** separate internal N64 render resolution from the final stretch to the UWP swapchain and
+  expose user-selectable final-image interpolation without changing the established RDP path.
+- **Implementation:**
+  - Added UWP-only `video.scaling_filter` with `#[serde(default)]`: `0 = Nearest`, `1 = Bilinear`.
+    Missing fields in existing UWP `config.json` preserve old settings and default to Nearest; desktop
+    config serialization remains unchanged.
+  - Passed the setting through the UWP-only `rdp_set_scaling_filter` hook and selected
+    `NearestClamp`/`LinearClamp` only at the final scanout blit. Internal RDP/VI filtering, upscaling,
+    SSAA, viewport and shader logic are unchanged.
+  - UWP diagnostic mode 4 remains an explicit LinearClamp override; other diagnostic copy modes keep
+    their prior behavior.
+  - Added `Settings -> Video -> Scaling Filter` with `Nearest` / `Bilinear`; applies on next game launch.
+- **Tests on YODA:**
+  - `scripts/uwp/build.ps1 -Configuration Release -SkipDependencies`: PASS (existing C warnings only).
+  - `scripts/uwp/shell-preview.ps1`: PASS; `shell-11-settings.png` shows `Nearest`, and
+    `shell-12-settings-changed.png` shows the selectable row/focus state.
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies -SkipRust`: PASS, 0 errors,
+    one expected `APPX0006` warning, MSIX/import audit completed.
+- **Untested:** real game image comparison on PC/Xbox between Nearest and Bilinear, including 1x/2x/4x,
+  CRT interaction and visual scaling quality; requires user F5. No shader preset changes were made.

@@ -50,6 +50,10 @@ pub struct Input {
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Video {
     pub upscale: u32,
+    // UWP-PORT: additive UWP-only final-scanout filter; old configs default Nearest (D-02)
+    #[cfg(target_vendor = "uwp")]
+    #[serde(default)]
+    pub scaling_filter: u32,
     pub ssaa: bool,
     pub integer_scaling: bool,
     pub fullscreen: bool,
@@ -158,6 +162,15 @@ mod write_tests {
             super::write_json(&parent.join("missing").join("config.json"), &42).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     }
+
+    #[cfg(target_vendor = "uwp")]
+    #[test]
+    fn old_video_config_defaults_to_nearest_scaling_filter() {
+        let mut value = serde_json::to_value(crate::ui::config::Config::new()).unwrap();
+        value["video"].as_object_mut().unwrap().remove("scaling_filter");
+        let config: crate::ui::config::Config = serde_json::from_value(value).unwrap();
+        assert_eq!(config.video.scaling_filter, 0);
+    }
 }
 
 impl Config {
@@ -205,6 +218,8 @@ impl Config {
             }),
             video: Video {
                 upscale: 1,
+                #[cfg(target_vendor = "uwp")]
+                scaling_filter: 0,
                 ssaa: false,
                 integer_scaling: false,
                 fullscreen: false,

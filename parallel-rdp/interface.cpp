@@ -126,6 +126,10 @@ static RDP_DEVICE rdp_device;
 static bool crop_letterbox;
 static CALL_BACK callback;
 static GFX_INFO gfx_info;
+// UWP-PORT: UWP-only final-scanout sampler latch (D-02)
+#ifdef GOPHER64_UWP
+static uint32_t g64_scaling_filter = 0;
+#endif
 static const uint32_t *fragment_spirv;
 static size_t fragment_size;
 
@@ -837,8 +841,10 @@ static void render_frame(Vulkan::Device &device) {
 
 // UWP-PORT: track blit viewport and allow live sampler toggle via HTTP probe (D-07)
 #ifdef GOPHER64_UWP
+      // UWP-PORT: select user-configured final scanout scaling without changing RDP resolution (D-02)
       g64_uwp_note_viewport(vp.x, vp.y, vp.width, vp.height);
-      cmd->set_texture(0, 0, image->get_view(), g64_uwp_blit_sampler());
+      cmd->set_texture(0, 0, image->get_view(),
+                       g64_uwp_blit_sampler(g64_scaling_filter));
 #else
       cmd->set_texture(0, 0, image->get_view(),
                        Vulkan::StockSampler::NearestClamp);
@@ -911,6 +917,13 @@ void rdp_set_vi_register(uint32_t reg, uint32_t value) {
 #endif
   processor->set_vi_register(RDP::VIRegister(reg), value);
 }
+
+#ifdef GOPHER64_UWP
+// UWP-PORT: configure the port-owned final-scanout sampler before rdp_init (D-02)
+void rdp_set_scaling_filter(uint32_t scaling_filter) {
+  g64_scaling_filter = scaling_filter;
+}
+#endif
 
 void rdp_render_frame() {
   auto &device = wsi->get_device();

@@ -142,7 +142,7 @@ Status: ✔ landed (P1 blocks 1–6) · ○ planned (P1 block 8 / P2+).
 |---------------|------|----------|-------|--------|
 | `Cargo.toml` | Target-specific dependency tables (+ `rustls`/`ring` and `sdl3-sys`/`assert-level-release` in the UWP table only) | D-05, D-09, D-11, D-15 | ~39 | ✔ |
 | `.cargo/config.toml` | `[target.x86_64-uwp-windows-msvc]` section + target CC vars (appended at end) | D-05, D-14 | ~10 | ✔ |
-| `build.rs` | UWP compiler/compatibility setup and port-owned RDP environment wrapper; no submodule edits | D-14, D-07 | growing | ✔ |
+| `build.rs` | UWP compiler/compatibility setup and port-owned RDP environment wrapper; allowlists `rdp_set_scaling_filter` for the UWP-only final scanout hook; no submodule edits | D-14, D-07, D-02 | growing | ✔ |
 | `.gitignore` | UWP generated output, local links and VS solution directories | D-02 | ~4 | ✔ |
 | `Gopher64UWP.slnx` (new port entry point) | Relative reference to the port-owned native VS project | D-02 | ~10 | ✔ |
 | `src/lib.rs` | `cfg` swap of `mod netplay` to the stub via `#[path]` (block 8 will add the UWP entry module) | D-09, D-02 | ~7 | ✔ |
@@ -151,18 +151,18 @@ Status: ✔ landed (P1 blocks 1–6) · ○ planned (P1 block 8 / P2+).
 | `src/ui/audio.rs` | Gated `use … as aud` alias at the top selecting the XAudio2 shim (`src/ui/uwp/audio.rs`) on UWP vs `sdl3_sys::audio` elsewhere; call sites are a uniform `aud::` prefix. Fixes the SDL WinRT `SDL_OpenAudioDeviceStream` deadlock. | D-08 | ~32 | ✔ |
 | `src/ui.rs` (Audio.audio_stream) | gated field type: SDL stream vs XAudio2 shim handle | D-08 | ~4 | ✔ |
 | `build.rs` (xaudio2) | compile `uwp/audio/g64_xaudio2.cpp`, link `xaudio2`, bindgen its header (inside the `uwp` block) | D-08 | ~25 | ✔ |
-| `src/ui/video.rs` | UWP error handling/diagnostics and plain SDL window for Mesa CoreWindow WSI | D-14, D-09, D-07 | growing | ✔ (experimental) |
+| `src/ui/video.rs` | UWP error handling/diagnostics and plain SDL window for Mesa CoreWindow WSI; calls `rdp_set_scaling_filter` before `rdp_init` to configure the final scanout sampler | D-14, D-09, D-07, D-02 | growing | ✔ (experimental) |
 | `src/device/vi.rs` | `cfg`-gated call to `ui::uwp::time::precise_sleep` next to the untouched `spin_sleep::sleep`; `cfg`-gated VI pulse count (`ui::uwp::diag::note_vi_pulse`) in `vertical_interrupt_event` for the heartbeat's vi/s | 05 §4, D-07 | ~10 | ✔ |
 | `src/main.rs` | none (desktop only) | — | 0 | — |
 | `src/netplay.rs` | `cfg(not(uwp))` on `mod netplay` in lib.rs; stub in `src/ui/uwp/netplay_stub.rs` | D-09 | — | ✔ |
 | `src/ui/netplay.rs` | none — already `cfg(feature = "gui")`, excluded by `--no-default-features` | D-09 | 0 | ✔ |
 | `src/retroachievements.rs` | Discord `use`/`init_rich_presence` gated + no-op; inner `cfg_attr(uwp, allow(dead_code))` for the Discord-only binding | D-09 | ~19 | ✔ |
 | `src/ui/usb.rs` | Gated | D-09 | ~3 | ○ |
-| `parallel-rdp/interface.cpp` | UWP-only Dozen/WSI diagnostics, subgroup-variant policy hook and gamepad relay; FPS OSD toggle via `G64_SHOW_FPS` (default on, D-07); startup hotkey toast + dark pill backdrop for OSD legibility (D-12); VI-distortion probe hooks (`g64_uwp_vi_probe` before `scanout` in `render_frame`, `g64_uwp_vi_note_register` in `rdp_set_vi_register`; remove after triage); present-copy + live HTTP probe hooks (`g64_uwp_present_copy`, `g64_uwp_probe_tick`, `g64_uwp_note_viewport`, `g64_uwp_blit_sampler`, `g64_uwp_osd_enabled` in `render_frame`, 2026-11-26/12-03 Xbox-distortion test/live-probe); suspend-teardown remains pending | D-04, D-07, D-12, D-18 | growing | ✔ (experimental) |
+| `parallel-rdp/interface.cpp` / `interface.hpp` | UWP-only Dozen/WSI diagnostics, subgroup-variant policy hook and gamepad relay; FPS OSD toggle via `G64_SHOW_FPS` (default on, D-07); startup hotkey toast + dark pill backdrop for OSD legibility (D-12); VI-distortion probe hooks (`g64_uwp_vi_probe` before `scanout` in `render_frame`, `g64_uwp_vi_note_register` in `rdp_set_vi_register`; remove after triage); present-copy + live HTTP probe hooks (`g64_uwp_present_copy`, `g64_uwp_probe_tick`, `g64_uwp_note_viewport`, `g64_uwp_blit_sampler`, `g64_uwp_osd_enabled` in `render_frame`, 2026-11-26/12-03 Xbox-distortion test/live-probe); UWP-only `rdp_set_scaling_filter` selects final-scanout Nearest/Bilinear; suspend-teardown remains pending | D-02, D-04, D-07, D-12, D-18 | growing | ✔ (experimental) |
 | `parallel-rdp/wsi_platform.cpp` | UWP-only Mesa CoreWindow surface creation/destruction | D-07 | ~35 | ✔ (PC surface probe) |
 | `src/device.rs` | `run_game`/`get_rom_contents` return-type hardening and `swap_rom` length checks (upstream-PR candidates, not cfg hooks); UWP bring-up diagnostics to the host log; fixed-name staged-ROM handling | — (PR candidates), D-07, D-10 | ~254 | ✔ |
 | `src/device/rdram.rs` | `AlignedRdram` replaces the undefined-behavior `alloc_zeroed` + `Vec::from_raw_parts` pattern that crashed the Xbox heap; savestate encoding preserved (upstream-PR candidate, not a cfg hook) | — | ~135 | ✔ |
-| `src/ui/config.rs` | `report_write_error` routed to the host log instead of `eprintln!` on UWP (gated) | D-10 | ~37 | ✔ |
+| `src/ui/config.rs` | `report_write_error` routed to the host log instead of `eprintln!` on UWP (gated); UWP-only `video.scaling_filter` with `serde(default)` for shell Nearest/Bilinear migration | D-10, D-02 | ~45 | ✔ |
 | **Historical P1 b1–6 snapshot (not current total)** | **8 upstream files** | | **~130** | |
 
 Port-owned files added: `scripts/uwp/build-deps.ps1`, `scripts/uwp/gen-links.ps1`, `uwp/compat/g64_uwp_compat.h`, `src/ui/uwp/{mod,time,netplay_stub}.rs`.

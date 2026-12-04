@@ -156,6 +156,11 @@ pub fn init(device: &mut device::Device, netplay: bool) -> std::io::Result<()> {
     }
 
     let gfx_info = build_gfx_info(device, netplay);
+    // UWP-PORT: configure only the final swapchain blit; desktop keeps its historical Nearest sampler (D-02)
+    #[cfg(target_vendor = "uwp")]
+    unsafe {
+        rdp_set_scaling_filter(device.ui.config.video.scaling_filter);
+    }
 
     // UWP-PORT: UWP video bring-up: host logging and error propagation instead of panic (D-07)
     #[cfg(target_vendor = "uwp")]

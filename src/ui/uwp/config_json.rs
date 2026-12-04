@@ -22,13 +22,15 @@ mod tests {
 
     #[test]
     fn keeps_json_types_and_rejects_unknown_keys() {
-        let mut root = serde_json::json!({"video": {"upscale": 1, "crt": false}, "input": {"enabled": [true, false]}});
+        let mut root = serde_json::json!({"video": {"upscale": 1, "scaling_filter": 0, "crt": false}, "input": {"enabled": [true, false]}});
         assert!(set_int(&mut root, "/video/upscale", 4));
+        assert!(set_int(&mut root, "/video/scaling_filter", 1));
         assert!(set_int(&mut root, "/video/crt", 1));
         assert!(set_int(&mut root, "/input/enabled/1", 1));
         assert!(!set_int(&mut root, "/video/missing", 1));
         assert!(!set_int(&mut root, "/video", 1));
         assert_eq!(root["video"]["upscale"], 4);
+        assert_eq!(root["video"]["scaling_filter"], 1);
         assert_eq!(root["video"]["crt"], true);
         assert_eq!(int_of(&root["input"]["enabled"][1]), Some(1));
     }

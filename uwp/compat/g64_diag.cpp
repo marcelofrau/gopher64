@@ -975,8 +975,11 @@ Vulkan::ImageHandle g64_uwp_present_copy(Vulkan::Device &device, const Vulkan::I
   return copy;
 }
 
-Vulkan::StockSampler g64_uwp_blit_sampler() {
-  return get_blit_mode() == 4 ? Vulkan::StockSampler::LinearClamp : Vulkan::StockSampler::NearestClamp;
+Vulkan::StockSampler g64_uwp_blit_sampler(uint32_t scaling_filter) {
+  const int mode = get_blit_mode();
+  return mode == 4 || (mode == 0 && scaling_filter != 0)
+             ? Vulkan::StockSampler::LinearClamp
+             : Vulkan::StockSampler::NearestClamp;
 }
 
 void g64_uwp_note_viewport(float x, float y, float w, float h) {
@@ -1103,7 +1106,7 @@ void g64_uwp_probe_tick(Vulkan::Device &device, RDP::CommandProcessor &processor
           cmd->set_opaque_state();
           cmd->set_depth_test(false, false);
           cmd->set_cull_mode(VK_CULL_MODE_NONE);
-          cmd->set_texture(0, 0, blit_src->get_view(), g64_uwp_blit_sampler());
+          cmd->set_texture(0, 0, blit_src->get_view(), g64_uwp_blit_sampler(0));
           cmd->draw(3);
           cmd->end_render_pass();
           Vulkan::Fence fence;

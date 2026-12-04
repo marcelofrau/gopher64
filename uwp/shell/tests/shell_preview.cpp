@@ -117,7 +117,8 @@ void SDL_DestroyTexture(SDL_Texture* texture) { delete reinterpret_cast<FakeText
 
 // In-memory stand-in for the Rust config ABI (src/ui/uwp/entry.rs), seeded with gopher64 defaults.
 static std::map<std::string, int64_t> fake_config = {
-    {"/video/upscale", 1}, {"/video/ssaa", 0}, {"/video/integer_scaling", 0}, {"/video/widescreen", 0},
+    {"/video/upscale", 1}, {"/video/scaling_filter", 0}, {"/video/ssaa", 0}, {"/video/integer_scaling", 0},
+    {"/video/widescreen", 0},
     {"/video/vsync", 1}, {"/video/crt", 0}, {"/emulation/overclock", 0}, {"/emulation/disable_expansion_pak", 0},
     {"/emulation/rewind", 0}, {"/emulation/usb", 0}, {"/input/controller_enabled/0", 1},
     {"/input/controller_enabled/1", 0}, {"/input/controller_enabled/2", 0}, {"/input/controller_enabled/3", 0},

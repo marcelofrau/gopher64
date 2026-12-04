@@ -58,6 +58,10 @@ void rdp_close();
 void rdp_set_vi_register(uint32_t reg, uint32_t value);
 void rdp_update_screen();
 void rdp_render_frame();
+// UWP-PORT: setter exists only in UWP builds; other targets keep Nearest (D-02)
+#ifdef GOPHER64_UWP
+void rdp_set_scaling_filter(uint32_t scaling_filter);
+#endif
 CALL_BACK rdp_check_callback();
 uint64_t rdp_process_commands();
 void rdp_idle();

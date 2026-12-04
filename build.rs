@@ -263,7 +263,7 @@ fn main() {
         .write_to_file(out_path.join("retroachievements_bindings.rs"))
         .expect("Couldn't write bindings!");
 
-    let parallel_bindings = bindgen::Builder::default()
+    let mut parallel_bindings = bindgen::Builder::default()
         .header("parallel-rdp/interface.hpp")
         .allowlist_function("rdp_init")
         .allowlist_function("rdp_close")
@@ -280,7 +280,12 @@ fn main() {
         .allowlist_function("rdp_idle")
         .allowlist_function("rdp_set_fps")
         .allowlist_function("get_joystick_event")
-        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
+        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
+    if uwp {
+        // UWP-PORT: expose the final-scanout sampler setter to the UWP Rust host only (D-02)
+        parallel_bindings = parallel_bindings.allowlist_function("rdp_set_scaling_filter");
+    }
+    let parallel_bindings = parallel_bindings
         .generate()
         .expect("Unable to generate bindings");
 

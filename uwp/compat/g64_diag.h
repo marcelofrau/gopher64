@@ -28,7 +28,7 @@ bool g64_uwp_r02_selftest(Vulkan::Device &device);
 // Transforms the VI output according to the live blit mode (default 1 = present-copy, G64_PRESENT_COPY=0 -> 0).
 // Modes: 0=direct, 1=copy_image, 2=CPU-uploaded 640x480 test pattern, 3=staging buffer roundtrip, 4=LinearClamp.
 Vulkan::ImageHandle g64_uwp_present_copy(Vulkan::Device &device, const Vulkan::ImageHandle &image);
-Vulkan::StockSampler g64_uwp_blit_sampler();
+Vulkan::StockSampler g64_uwp_blit_sampler(uint32_t scaling_filter);
 // Services any pending live HTTP probe request (analyze/dump/mem/micro-probe) safely on the emulator thread.
 void g64_uwp_probe_tick(Vulkan::Device &device, RDP::CommandProcessor &processor,
                         const RDP::ScanoutOptions &options, const Vulkan::ImageHandle &blit_src,

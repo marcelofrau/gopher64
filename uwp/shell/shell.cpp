@@ -1260,6 +1260,8 @@ const std::vector<std::pair<int64_t, const char*>> kOnOff = {{0, "Off"}, {1, "On
 const OptionRow kVideoRows[] = {
     {"Video", "Resolution", "/video/upscale", {{1, "1x"}, {2, "2x"}, {4, "4x"}, {8, "8x"}},
      "Internal rendering resolution. 4x and 8x are heavy, especially on Xbox Series S."},
+    {"Video", "Scaling Filter", "/video/scaling_filter", {{0, "Nearest"}, {1, "Bilinear"}},
+     "Filter used to enlarge the game for the screen. Nearest keeps sharp pixels; Bilinear smooths them."},
     {"Video", "SSAA downscaling", "/video/ssaa", kOnOff, "Render at the upscaled resolution and scale it down: smoother edges."},
     {"Video", "Integer Scaling", "/video/integer_scaling", kOnOff, "Scale the picture by whole numbers only: sharp pixels, black borders."},
     {"Video", "Widescreen (stretch)", "/video/widescreen", kOnOff, "Stretch the 4:3 picture to 16:9."},
