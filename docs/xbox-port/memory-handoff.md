@@ -1252,3 +1252,15 @@ below. Never delete history.
   (`shell-11-settings.png`, `shell-13-input.png`, `shell-15-home-scrolled.png`).
 - **Untested (pending: user F5 on PC/Xbox):** live console testing of Settings tabs, Transfer Pak
   staging, D-pad grid navigation, top-left toast card, and `View` tap-to-exit.
+
+## 2026-12-04 - YODA: UWP splash background matches splash artwork
+
+- **Intent:** remove the gray system margin shown around the packaged startup splash.
+- **Root cause:** `uap:SplashScreen` had no `BackgroundColor`, so UWP/Xbox used the neutral system gray
+  around the centered 620x300 `SplashScreen.png`.
+- **Change:** set `BackgroundColor="#F14356"` directly on `uap:SplashScreen` in
+  `uwp/Package.appxmanifest.in`, matching the dominant red/pink splash color while keeping the existing
+  centered logo artwork. The tile background remains transparent.
+- **Tests:** manifest generation passed. Release host build passed with 0 errors after clearing the
+  known stale `gopher64-uwp.pdb` lock; one expected `APPX0006` warning. MSIX packaging passed.
+- **Untested:** visual confirmation on real PC/Xbox splash; user F5 required.

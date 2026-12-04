@@ -22,7 +22,7 @@
                          Square310x310Logo="Assets\Square310x310Logo.optimized.png"
                          Wide310x150Logo="Assets\Wide310x150Logo.png" />
         <uap:LockScreen Notification="badge" BadgeLogo="Assets\LockScreenLogo.png" />
-        <uap:SplashScreen Image="Assets\SplashScreen.png" />
+        <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#F14356" />
       </uap:VisualElements>
     </Application>
   </Applications>
