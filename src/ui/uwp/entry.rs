@@ -239,3 +239,83 @@ pub unsafe extern "C" fn gopher64_uwp_string_free(ptr: *mut c_char) {
         drop(unsafe { CString::from_raw(ptr) });
     }
 }
+
+fn config_value() -> serde_json::Value {
+    // Config::new() supplies gopher64's defaults for a missing or outdated config.json.
+    serde_json::to_value(crate::ui::config::Config::new()).unwrap_or_default()
+}
+
+/// Read a boolean (as 0/1) or integer setting by JSON pointer, e.g. "/video/upscale" or
+/// "/input/controller_enabled/1". Unknown keys return false and set the last error.
+///
+/// # Safety
+/// `pointer` must be a valid NUL-terminated C string and `out` a valid pointer, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gopher64_uwp_config_get_int(
+    pointer: *const c_char,
+    out: *mut i64,
+) -> bool {
+    if pointer.is_null() || out.is_null() {
+        set_last_error("config_get_int: null argument".to_string());
+        return false;
+    }
+    let pointer = unsafe { CStr::from_ptr(pointer) }.to_string_lossy();
+    match config_value()
+        .pointer(&pointer)
+        .and_then(super::config_json::int_of)
+    {
+        Some(value) => {
+            unsafe { *out = value };
+            true
+        }
+        None => {
+            set_last_error(format!("config_get_int: no integer setting at {pointer}"));
+            false
+        }
+    }
+}
+
+/// Write a boolean (non-zero = true) or integer setting by JSON pointer. The result must still
+/// deserialize as gopher64's Config, so a bad key or out-of-range value never reaches the file.
+///
+/// # Safety
+/// `pointer` must be a valid NUL-terminated C string or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gopher64_uwp_config_set_int(pointer: *const c_char, value: i64) -> bool {
+    if pointer.is_null() {
+        set_last_error("config_set_int: null pointer".to_string());
+        return false;
+    }
+    let pointer = unsafe { CStr::from_ptr(pointer) }.to_string_lossy();
+    let mut root = config_value();
+    if !super::config_json::set_int(&mut root, &pointer, value) {
+        set_last_error(format!("config_set_int: no integer setting at {pointer}"));
+        return false;
+    }
+    let config = match serde_json::from_value::<crate::ui::config::Config>(root) {
+        Ok(config) => config,
+        Err(err) => {
+            set_last_error(format!("config_set_int: {err}"));
+            return false;
+        }
+    };
+    let text = match serde_json::to_string_pretty(&config) {
+        Ok(text) => text,
+        Err(err) => {
+            set_last_error(format!("config_set_int: {err}"));
+            return false;
+        }
+    };
+    let dir = crate::ui::get_dirs().config_dir;
+    // Write then rename, so a kill mid-write cannot leave a truncated config.json behind
+    // (Config::new() would silently fall back to defaults and drop the input profiles).
+    let temp = dir.join("config.json.tmp");
+    if let Err(err) = std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::write(&temp, text))
+        .and_then(|_| std::fs::rename(&temp, dir.join("config.json")))
+    {
+        set_last_error(format!("config_set_int: {err}"));
+        return false;
+    }
+    true
+}

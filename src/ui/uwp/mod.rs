@@ -1,5 +1,6 @@
 // UWP-PORT: port-owned helpers used only on the UWP (Xbox) target. (D-14)
 pub mod audio;
+pub(crate) mod config_json;
 pub mod diag;
 pub mod entry;
 pub(crate) mod gamepad;
