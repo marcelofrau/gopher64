@@ -1,0 +1,153 @@
+// Port-owned unit tests for N64 ROM header parsing, title cleaning, Libretro candidates,
+// Wikipedia JSON parsing, and MetadataStore persistence + custom cover management.
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "../library.h"
+#include "../metadata.h"
+
+using namespace g64shell;
+
+static void test_n64_headers() {
+    // Build a valid .z64 big-endian 64-byte header: "SUPER MARIO 64      " + cart ID "NSME".
+    uint8_t z64[64] = {};
+    z64[0] = 0x80; z64[1] = 0x37; z64[2] = 0x12; z64[3] = 0x40;
+    const char* name = "SUPER MARIO 64      ";
+    std::memcpy(z64 + 0x20, name, 20);
+    std::memcpy(z64 + 0x3B, "NSME", 4);
+
+    std::string id, region, internal;
+    assert(parse_n64_header(z64, sizeof(z64), id, region, internal));
+    assert(id == "NSME");
+    assert(region == "USA");
+    assert(internal == "SUPER MARIO 64");
+
+    // Byte-swapped .v64
+    uint8_t v64[64];
+    std::memcpy(v64, z64, 64);
+    v64[0x3E] = 'P';  // Europe
+    for (size_t i = 0; i < 64; i += 2) std::swap(v64[i], v64[i + 1]);
+    assert(parse_n64_header(v64, sizeof(v64), id, region, internal));
+    assert(id == "NSMP");
+    assert(region == "Europe");
+    assert(internal == "SUPER MARIO 64");
+
+    // Little-endian .n64
+    uint8_t n64[64];
+    std::memcpy(n64, z64, 64);
+    n64[0x3E] = 'J';  // Japan
+    for (size_t i = 0; i < 64; i += 4) {
+        std::swap(n64[i], n64[i + 3]);
+        std::swap(n64[i + 1], n64[i + 2]);
+    }
+    assert(parse_n64_header(n64, sizeof(n64), id, region, internal));
+    assert(id == "NSMJ");
+    assert(region == "Japan");
+    assert(internal == "SUPER MARIO 64");
+
+    // Invalid magic
+    uint8_t bad[64] = {};
+    assert(!parse_n64_header(bad, sizeof(bad), id, region, internal));
+}
+
+static void test_title_and_libretro() {
+    assert(clean_game_title("Super Mario 64 (U) [!]") == "Super Mario 64");
+    assert(clean_game_title("SUPER_MARIO_64") == "Super Mario 64");
+    assert(clean_game_title("Legend of Zelda, The - Ocarina of Time (USA) (Rev 2)") ==
+           "Legend of Zelda, The - Ocarina of Time");
+    assert(libretro_sanitize("007: GoldenEye / A&B") == "007_ GoldenEye _ A_B");
+
+    Game g;
+    g.title = "Mario Kart 64 (USA)";
+    g.cart_id = "NKTE";
+    g.region = "USA";
+    g.internal_name = "MARIOKART64";
+    const auto cands = build_libretro_candidates(g);
+    assert(!cands.empty());
+    assert(cands[0] == "Mario Kart 64 (USA)");
+    // Ensure no duplicates
+    for (size_t i = 0; i < cands.size(); ++i) {
+        for (size_t j = i + 1; j < cands.size(); ++j) assert(cands[i] != cands[j]);
+    }
+}
+
+static void test_wikipedia_and_players() {
+    const std::string sample =
+        R"JSON({"query":{"pages":{"123":{"title":"Mario Kart 64 (video game)","extract":"Mario Kart 64 is a kart racing game for up to four players.\nReleased in 1996.","thumbnail":{"source":"https://upload.wikimedia.org/thumb.jpg"}}}}})JSON";
+    std::string title, extract, thumb;
+    assert(parse_wikipedia_response(sample, title, extract, thumb));
+    assert(title == "Mario Kart 64");
+    assert(extract.find("four players") != std::string::npos);
+    assert(extract.find('\n') == std::string::npos);
+    assert(thumb == "https://upload.wikimedia.org/thumb.jpg");
+    assert(guess_players_from_text(extract) == 4);
+    assert(guess_players_from_text("A classic single-player platformer.") == 1);
+}
+
+static void test_store_persistence_and_custom_cover() {
+    const auto tmp = std::filesystem::temp_directory_path() / L"g64_shell_metadata_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp, ec);
+    std::filesystem::create_directories(tmp, ec);
+
+    Game g;
+    g.title = "Super Mario 64 (USA)";
+    g.cart_id = "NSME";
+    g.region = "USA";
+
+    {
+        MetadataStore store(tmp, /*enable_network=*/false);
+        store.set_user_metadata(g, 1, 10, "Classic 3D platformer.\n\"Best\" launch title!");
+        const GameMetadata m = store.get(g);
+        assert(m.players == 1);
+        assert(m.rating == 10);
+        assert(m.user_edited);
+        assert(m.description == "Classic 3D platformer.\n\"Best\" launch title!");
+
+        // Create a dummy PNG and set as custom cover.
+        const auto src_img = tmp / L"my_cover.png";
+        {
+            std::ofstream f(src_img, std::ios::binary);
+            const uint8_t png_hdr[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+            f.write(reinterpret_cast<const char*>(png_hdr), sizeof(png_hdr));
+        }
+        std::string err;
+        assert(store.set_custom_cover(g, narrow(src_img.wstring()), err));
+        assert(err.empty());
+        const auto found = store.find_cover_path(g);
+        assert(!found.empty());
+        assert(found.filename() == L"NSME_custom.png");
+    }
+
+    // Reload from disk and verify everything survived.
+    {
+        MetadataStore reloaded(tmp, /*enable_network=*/false);
+        const GameMetadata m = reloaded.get(g);
+        assert(m.players == 1);
+        assert(m.rating == 10);
+        assert(m.user_edited);
+        assert(m.description == "Classic 3D platformer.\n\"Best\" launch title!");
+        assert(m.custom_cover == "NSME_custom.png");
+        assert(reloaded.find_cover_path(g).filename() == L"NSME_custom.png");
+
+        reloaded.clear_custom_cover(g);
+        assert(reloaded.get(g).custom_cover.empty());
+        assert(reloaded.find_cover_path(g).empty());
+    }
+
+    std::filesystem::remove_all(tmp, ec);
+}
+
+int main() {
+    test_n64_headers();
+    test_title_and_libretro();
+    test_wikipedia_and_players();
+    test_store_persistence_and_custom_cover();
+    std::printf("metadata_test: all assertions passed.\n");
+    return 0;
+}

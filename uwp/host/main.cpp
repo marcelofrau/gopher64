@@ -70,39 +70,48 @@ struct PickerState {
     std::mutex mutex;
     bool pending = false;
     bool done = false;
+    bool is_cover = false;
     std::string path;
     std::string error;
     std::string progress;
 };
 
-void choose_rom(const std::shared_ptr<PickerState>& state) {
+void choose_file(const std::shared_ptr<PickerState>& state, bool for_cover) {
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         if (state->pending) return;
         state->pending = true;
         state->done = false;
+        state->is_cover = for_cover;
         state->path.clear();
         state->error.clear();
         state->progress.clear();
     }
     try {
         auto picker = ref new Windows::Storage::Pickers::FileOpenPicker();
-        for (auto extension : {L".n64", L".v64", L".z64", L".bin", L".zip", L".7z"}) {
-            picker->FileTypeFilter->Append(ref new Platform::String(extension));
+        if (for_cover) {
+            for (auto extension : {L".png", L".jpg", L".jpeg", L".bmp"}) {
+                picker->FileTypeFilter->Append(ref new Platform::String(extension));
+            }
+        } else {
+            for (auto extension : {L".n64", L".v64", L".z64", L".bin", L".zip", L".7z"}) {
+                picker->FileTypeFilter->Append(ref new Platform::String(extension));
+            }
         }
         concurrency::create_task(picker->PickSingleFileAsync()).then(
-            [state](Windows::Storage::StorageFile^ file) -> concurrency::task<Windows::Storage::StorageFile^> {
+            [state, for_cover](Windows::Storage::StorageFile^ file) -> concurrency::task<Windows::Storage::StorageFile^> {
                 if (!file) return concurrency::task_from_result<Windows::Storage::StorageFile^>(nullptr);
                 {
                     std::lock_guard<std::mutex> lock(state->mutex);
-                    state->progress = "Copying selected ROM to the app staging file...";
+                    state->progress = for_cover ? "Copying selected cover image..."
+                                                : "Copying selected ROM to the app staging file...";
                 }
                 auto root = Windows::Storage::ApplicationData::Current->LocalFolder;
                 return concurrency::create_task(root->CreateFolderAsync(
                     L"gopher64-staging", Windows::Storage::CreationCollisionOption::OpenIfExists)).then(
-                    [file](Windows::Storage::StorageFolder^ folder) -> concurrency::task<Windows::Storage::StorageFile^> {
-                        // Keep the extension: the core picks the zip/7z loader from it.
-                        auto name = ref new Platform::String(L"gopher64-staged") + file->FileType;
+                    [file, for_cover](Windows::Storage::StorageFolder^ folder) -> concurrency::task<Windows::Storage::StorageFile^> {
+                        // Keep the extension: the core picks the zip/7z loader (and cover loader picks format) from it.
+                        auto name = ref new Platform::String(for_cover ? L"picked-cover" : L"gopher64-staged") + file->FileType;
                         auto destination = std::filesystem::path(folder->Path->Data()) / name->Data();
                         if (_wcsicmp(file->Path->Data(), destination.c_str()) == 0)
                             return concurrency::task_from_result(file);
@@ -375,6 +384,7 @@ int main(int, char**) {
         const bool auto_close_test = after_game && std::filesystem::is_regular_file(root_path / L"p2-rom-test.txt", test_error);
         const auto picker = std::make_shared<PickerState>();
         bool open_picker = false;
+        bool open_cover_picker = false;
         std::string pending_launch;
         int launch_delay = 0; // frames to present the "Loading" status before the blocking copy
         g64shell::ShellOptions shell_options;
@@ -412,19 +422,29 @@ int main(int, char**) {
                 }
                 if (picker->done) {
                     picker->done = false;
-                    if (!picker->error.empty()) status = "ROM picker failed: " + picker->error;
-                    else if (picker->path.empty()) status = "No ROM selected. Select a ROM to try again.";
-                    else {
-                        rom = picker->path;
-                        autoboot = true;
-                        status = "ROM copied to local staging; starting.";
+                    if (picker->is_cover) {
+                        if (!picker->error.empty()) status = "Cover picker failed: " + picker->error;
+                        else if (picker->path.empty()) status = "No cover image selected.";
+                        else {
+                            shell->apply_picked_cover(picker->path);
+                            status.clear();
+                        }
+                    } else {
+                        if (!picker->error.empty()) status = "ROM picker failed: " + picker->error;
+                        else if (picker->path.empty()) status = "No ROM selected. Select a ROM to try again.";
+                        else {
+                            rom = picker->path;
+                            autoboot = true;
+                            status = "ROM copied to local staging; starting.";
+                        }
                     }
-                    log(status);
+                    log(status.empty() ? "Cover image applied" : status);
                 }
             }
             const bool busy = picker_pending || autoboot || !pending_launch.empty();
             switch (shell->frame(status, busy)) {
             case g64shell::Action::OpenRom: open_picker = true; break;
+            case g64shell::Action::PickCover: open_cover_picker = true; break;
 
             case g64shell::Action::Launch:
                 pending_launch = shell->launch_path();
@@ -463,7 +483,13 @@ int main(int, char**) {
                 open_picker = false;
                 status = "Waiting for ROM selection...";
                 log("Opening ROM file picker");
-                choose_rom(picker);
+                choose_file(picker, false);
+            }
+            if (open_cover_picker && !first_frame && running) {
+                open_cover_picker = false;
+                status = "Waiting for cover image selection...";
+                log("Opening cover image file picker");
+                choose_file(picker, true);
             }
             if (!pending_launch.empty() && running && --launch_delay <= 0) {
                 // Runs after the "Loading" frame was presented; the core cannot open paths

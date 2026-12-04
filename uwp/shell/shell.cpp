@@ -1,8 +1,15 @@
 // Port-owned (P5 shell). See shell.h.
 #include "shell.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <wincodec.h>
+
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <cfloat>
 #include <fstream>
@@ -54,12 +61,62 @@ constexpr MenuItem kMenu[] = {
 };
 constexpr int kMenuCount = static_cast<int>(sizeof(kMenu) / sizeof(kMenu[0]));
 
-// Grid geometry of the concept, canvas pixels.
-constexpr float kGridX = 440, kGridY = 160, kGridW = 1350, kGridH = 745;
+// Grid geometry of the concept, canvas pixels (bottom strip reserved for the Game Details card).
+constexpr float kGridX = 440, kGridY = 158, kGridW = 1350, kGridH = 505;
 constexpr float kTileW = 300, kTileH = 207, kStepX = 335, kStepY = 245, kTilePadX = 16, kTilePadY = 20;
 constexpr int kColumns = 4;
 // InvisibleButton opts out of gamepad/keyboard navigation unless asked (ImGui 1.92+).
 constexpr ImGuiButtonFlags kNav = ImGuiButtonFlags_EnableNav;
+
+std::string format_players(int players) {
+    if (players <= 0) return "Not set";
+    if (players == 1) return "1 Player";
+    return "1-" + std::to_string(players) + " Players";
+}
+
+std::string format_rating(int rating) {
+    if (rating <= 0) return "Not rated";
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1f / 5.0", rating * 0.5f);
+    return buf;
+}
+
+SDL_Surface* load_surface_wic(const std::filesystem::path& path) {
+    static IWICImagingFactory* factory = [] {
+        IWICImagingFactory* f = nullptr;
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f));
+        return f;
+    }();
+    if (!factory) return nullptr;
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICBitmapSource* rgba = nullptr;
+    SDL_Surface* surface = nullptr;
+    if (SUCCEEDED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                                     WICDecodeMetadataCacheOnDemand, &decoder)) &&
+        SUCCEEDED(decoder->GetFrame(0, &frame)) &&
+        SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppRGBA, frame, &rgba))) {
+        UINT w = 0, h = 0;
+        rgba->GetSize(&w, &h);
+        if (w > 0 && h > 0 && w <= 4096 && h <= 4096) {
+            surface = SDL_CreateSurface(static_cast<int>(w), static_cast<int>(h), SDL_PIXELFORMAT_RGBA32);
+            if (surface) {
+                const HRESULT hr = rgba->CopyPixels(nullptr, static_cast<UINT>(surface->pitch),
+                                                    static_cast<UINT>(surface->pitch * h),
+                                                    static_cast<BYTE*>(surface->pixels));
+                if (FAILED(hr)) {
+                    SDL_DestroySurface(surface);
+                    surface = nullptr;
+                }
+            }
+        }
+    }
+    if (rgba) rgba->Release();
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    return surface;
+}
 
 struct Rect {
     float x, y, w, h;
@@ -98,7 +155,11 @@ bool skip_pressed() {
 }  // namespace
 
 Shell::Shell(SDL_Renderer* renderer, ShellOptions options)
-    : renderer_(renderer), options_(std::move(options)), library_(options_.local_root), start_ticks_(SDL_GetTicks()) {
+    : renderer_(renderer),
+      options_(std::move(options)),
+      library_(options_.local_root),
+      metadata_(options_.local_root, options_.enable_network),
+      start_ticks_(SDL_GetTicks()) {
     const auto& root = options_.assets_root;
     background_ = load(root / L"background.png");
     sidebar_ = load(root / L"sidebar.png");
@@ -138,6 +199,7 @@ Shell::~Shell() {
 Shell::Texture Shell::load(const std::filesystem::path& path) {
     Texture result;
     SDL_Surface* surface = SDL_LoadPNG(narrow(path.wstring()).c_str());
+    if (!surface) surface = load_surface_wic(path);
     if (!surface) {
         SDL_Log("shell: cannot load %s: %s", narrow(path.wstring()).c_str(), SDL_GetError());
         return result;
@@ -149,16 +211,37 @@ Shell::Texture Shell::load(const std::filesystem::path& path) {
     return result;
 }
 
-const Shell::Texture& Shell::cover(const std::string& title) {
+void Shell::clear_cover_cache() {
+    for (auto& entry : covers_) {
+        if (entry.second.texture) SDL_DestroyTexture(entry.second.texture);
+    }
+    covers_.clear();
+}
+
+const Shell::Texture& Shell::cover(const Game& game) {
     static const Texture none;
-    auto found = covers_.find(title);
+    const std::string key = metadata_key(game);
+    auto found = covers_.find(key);
     if (found != covers_.end()) return found->second;
     if (covers_loaded_this_frame_ >= 2) return none;  // spread disk reads over frames
     ++covers_loaded_this_frame_;
-    const auto path = options_.local_root / L"covers" / (widen(title) + L".png");
-    std::error_code error;
-    Texture texture = std::filesystem::is_regular_file(path, error) ? load(path) : Texture{};
-    return covers_.emplace(title, texture).first->second;
+    const auto path = metadata_.find_cover_path(game);
+    Texture texture = !path.empty() ? load(path) : Texture{};
+    if (!texture.texture) metadata_.request_scrape(game);
+    return covers_.emplace(key, texture).first->second;
+}
+
+void Shell::apply_picked_cover(const std::string& image_path) {
+    if (selected_game_ >= games_.size()) return;
+    std::string error;
+    if (metadata_.set_custom_cover(games_[selected_game_], image_path, error)) {
+        clear_cover_cache();
+        notice_ = "Custom cover updated for " + games_[selected_game_].title + ".";
+    } else {
+        notice_ = error;
+    }
+    page_ = Page::GameDetails;
+    page_focus_pending_ = true;
 }
 
 Action Shell::frame(const std::string& status, bool busy) {
@@ -166,7 +249,16 @@ Action Shell::frame(const std::string& status, bool busy) {
     scale_ = std::min(io.DisplaySize.x / kCanvasW, io.DisplaySize.y / kCanvasH);
     origin_ = ImVec2((io.DisplaySize.x - kCanvasW * scale_) * 0.5f, (io.DisplaySize.y - kCanvasH * scale_) * 0.5f);
     covers_loaded_this_frame_ = 0;
-    games_generation_ = library_.snapshot(games_generation_, games_);
+    const uint64_t new_gen = library_.snapshot(games_generation_, games_);
+    if (new_gen != games_generation_) {
+        games_generation_ = new_gen;
+        if (selected_game_ >= games_.size()) selected_game_ = 0;
+    }
+    const uint64_t meta_gen = metadata_.generation();
+    if (meta_gen != metadata_generation_) {
+        metadata_generation_ = meta_gen;
+        clear_cover_cache();
+    }
 
     float t = kIntroEnd;
     if (options_.intro) {
@@ -239,12 +331,14 @@ Action Shell::draw_home(float t, const std::string& status, bool busy) {
     }
     std::string line = status.empty() ? notice_ : status;
     if (library_.scanning()) line = line.empty() ? "Scanning ROM folders..." : line + "  -  Scanning ROM folders...";
+    else if (metadata_.scraping_any()) line = line.empty() ? "Downloading covers & metadata..." : line + "  -  Downloading metadata...";
     if (!line.empty()) {
         draw->AddText(font_, 26.0f * scale_, at(456, 1036), rgba(40, 52, 80, phase(t, kSlideEnd, kIntroEnd)),
                       line.c_str());
     }
-    // The browser handles B itself (one folder up).
-    if (page_ != Page::Games && page_ != Page::Browser && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+    // Browser and GameDetails handle B themselves.
+    if (page_ != Page::Games && page_ != Page::Browser && page_ != Page::GameDetails &&
+        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
         page_ = Page::Games;
         focus_pending_ = true;
     }
@@ -298,8 +392,10 @@ Action Shell::draw_sidebar(float t, bool busy) {
         draw->AddText(font_, 46.0f * scale_, at(105 + shift, top + 6), rgba(255, 255, 255, alpha), item.label);
         if (pressed && !busy && item.enabled) {
             settings_.clear();  // re-read config.json on every page visit
+            editing_description_ = false;
             if (item.action != Action::None) action = item.action;
-            else if (static_cast<Page>(item.page) == Page::Browser) open_browser(item.add_mode);
+            else if (static_cast<Page>(item.page) == Page::Browser)
+                open_browser(item.add_mode ? BrowserMode::AddFolder : BrowserMode::OpenRom);
             else {
                 page_ = static_cast<Page>(item.page);
                 page_focus_pending_ = true;
@@ -311,6 +407,7 @@ Action Shell::draw_sidebar(float t, bool busy) {
 
 Action Shell::draw_games(float t, bool busy) {
     if (page_ == Page::Browser) return draw_browser(busy);
+    if (page_ == Page::GameDetails) return draw_game_details(busy);
     if (page_ != Page::Games) {
         draw_page();
         return Action::None;
@@ -325,10 +422,11 @@ Action Shell::draw_games(float t, bool busy) {
         const char* text = library_.scanning()
                                ? "Looking for games..."
                                : "No games yet.\nChoose Browse to add a ROM folder,\nor Open to pick a single ROM.";
-        draw->AddText(font_, 40.0f * scale_, ImVec2(origin.x + 40 * scale_, origin.y + 260 * scale_),
+        draw->AddText(font_, 40.0f * scale_, ImVec2(origin.x + 40 * scale_, origin.y + 180 * scale_),
                       rgba(40, 52, 80, phase(t, kSlideEnd, kIntroEnd)), text);
     }
     static constexpr int kAccent[4][3] = {{0, 40, 160}, {16, 140, 56}, {232, 32, 24}, {248, 184, 0}};
+    bool any_tile_focused = false;
     for (size_t i = 0; i < games_.size(); ++i) {
         const Game& game = games_[i];
         const int column = static_cast<int>(i % kColumns), row = static_cast<int>(i / kColumns);
@@ -350,7 +448,16 @@ Action Shell::draw_games(float t, bool busy) {
             focus_last_item();
             focus_pending_ = false;
         }
+        if (game_focus_pending_ && t >= kIntroEnd && i == selected_game_) {
+            focus_last_item();
+            game_focus_pending_ = false;
+        }
         const bool focused = ImGui::IsItemFocused() || ImGui::IsItemHovered();
+        if (focused) {
+            selected_game_ = i;
+            any_tile_focused = true;
+            metadata_.request_scrape(game);
+        }
         ImGui::PopID();
         ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
         if (focused) {
@@ -361,7 +468,7 @@ Action Shell::draw_games(float t, bool busy) {
         const float round = 6.0f * scale_;
         draw->AddRectFilled(ImVec2(min.x + 6 * scale_, min.y + 8 * scale_), ImVec2(max.x + 6 * scale_, max.y + 8 * scale_),
                             rgba(0, 0, 0, (focused ? 0.35f : 0.18f) * alpha), round);
-        const Texture& art = cover(game.title);
+        const Texture& art = cover(game);
         if (art.texture) {
             draw->AddImageRounded(texture_id(art.texture), min, max, ImVec2(0, 0), ImVec2(1, 1), rgba(255, 255, 255, alpha), round);
         } else {
@@ -386,9 +493,6 @@ Action Shell::draw_games(float t, bool busy) {
         } else {
             draw->AddRect(min, max, rgba(0, 0, 0, 0.2f * alpha), round, 0, scale_);
         }
-        if (focused && art.texture) {
-            draw->AddText(font_, 28.0f * scale_, ImVec2(min.x, max.y + 6 * scale_), rgba(30, 40, 70, alpha), game.title.c_str());
-        }
         if (pressed && !busy) {
             launch_path_ = game.path;
             action = Action::Launch;
@@ -400,6 +504,279 @@ Action Shell::draw_games(float t, bool busy) {
         ImGui::Dummy(ImVec2(1, kTilePadY * scale_));
     }
     ImGui::EndChild();
+
+    // Game Details Card below the grid.
+    if (!games_.empty() && selected_game_ < games_.size()) {
+        const float card_alpha = phase(t, kSlideEnd + 0.35f, kIntroEnd);
+        draw_details_card(games_[selected_game_], card_alpha);
+        if (!busy && any_tile_focused) {
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false) || ImGui::IsKeyPressed(ImGuiKey_F2, false)) {
+                open_game_details(selected_game_);
+            } else if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false) || ImGui::IsKeyPressed(ImGuiKey_F5, false)) {
+                metadata_.request_scrape(games_[selected_game_], true);
+                notice_ = "Refreshing cover and metadata for " + games_[selected_game_].title + "...";
+            }
+        }
+    }
+    return action;
+}
+
+void Shell::draw_details_card(const Game& game, float alpha) {
+    if (alpha <= 0.0f) return;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 card_min = at(440, 712);
+    const ImVec2 card_max = at(1740, 1016);
+    const float round = 16.0f * scale_;
+    draw->AddRectFilled(ImVec2(card_min.x + 4 * scale_, card_min.y + 6 * scale_),
+                        ImVec2(card_max.x + 4 * scale_, card_max.y + 6 * scale_), rgba(0, 0, 0, 0.14f * alpha), round);
+    draw->AddRectFilled(card_min, card_max, rgba(255, 255, 255, 0.93f * alpha), round);
+    draw->AddRect(card_min, card_max, rgba(40, 52, 80, 0.25f * alpha), round, 0, 2.0f * scale_);
+
+    // Left cover thumbnail.
+    const ImVec2 thumb_min = at(464, 736);
+    const ImVec2 thumb_max = at(684, 888);
+    const Texture& art = cover(game);
+    if (art.texture) {
+        draw->AddImageRounded(texture_id(art.texture), thumb_min, thumb_max, ImVec2(0, 0), ImVec2(1, 1),
+                              rgba(255, 255, 255, alpha), 8.0f * scale_);
+        draw->AddRect(thumb_min, thumb_max, rgba(40, 52, 80, 0.25f * alpha), 8.0f * scale_, 0, scale_);
+    } else {
+        draw->AddRectFilled(thumb_min, thumb_max, rgba(0, 40, 160, 0.85f * alpha), 8.0f * scale_);
+        draw->AddText(font_, 24.0f * scale_, at(478, 796), rgba(255, 255, 255, alpha), game.title.c_str(), nullptr,
+                      192.0f * scale_);
+    }
+
+    const GameMetadata meta = metadata_.get(game);
+    const std::string title = !meta.display_title.empty() ? meta.display_title : clean_game_title(game.title);
+    const std::string shown_title = title.empty() ? game.title : title;
+
+    // Title
+    draw->AddText(font_, 40.0f * scale_, at(708, 728), rgba(40, 52, 80, alpha), shown_title.c_str(), nullptr,
+                  1004.0f * scale_);
+
+    // Metadata pills row: Region/ID, Players, Rating, Scraping status.
+    float pill_x = 708.0f;
+    const float pill_y = 778.0f;
+    auto draw_pill = [&](const std::string& label, int r, int g, int b) {
+        const ImVec2 sz = font_->CalcTextSizeA(25.0f * scale_, FLT_MAX, 0.0f, label.c_str());
+        const float w_canvas = sz.x / scale_ + 22.0f;
+        draw->AddRectFilled(at(pill_x, pill_y), at(pill_x + w_canvas, pill_y + 34.0f), rgba(r, g, b, 0.16f * alpha),
+                            8.0f * scale_);
+        draw->AddRect(at(pill_x, pill_y), at(pill_x + w_canvas, pill_y + 34.0f), rgba(r, g, b, 0.55f * alpha),
+                      8.0f * scale_, 0, 1.5f * scale_);
+        draw->AddText(font_, 25.0f * scale_, at(pill_x + 11.0f, pill_y + 4.0f), rgba(r, g, b, alpha), label.c_str());
+        pill_x += w_canvas + 12.0f;
+    };
+
+    if (!game.region.empty() || !game.cart_id.empty()) {
+        std::string tag = game.region;
+        if (!game.cart_id.empty()) tag += (tag.empty() ? "" : " - ") + game.cart_id;
+        draw_pill(tag, 0, 55, 165);
+    }
+    draw_pill("Players: " + format_players(meta.players), 16, 120, 48);
+    if (meta.rating > 0) draw_pill("Rating: " + format_rating(meta.rating), 196, 128, 0);
+    else draw_pill("Rating: Not rated", 90, 100, 120);
+    if (metadata_.is_scraping(metadata_key(game))) draw_pill("Fetching...", 232, 80, 24);
+
+    // Description (clipped cleanly above the hint row).
+    const std::string desc =
+        meta.description.empty()
+            ? "No description yet. Press Y to edit players, rating, description, or choose a custom cover."
+            : meta.description;
+    draw->PushClipRect(at(708, 822), at(1716, 964), true);
+    draw->AddText(font_, 26.0f * scale_, at(708, 824),
+                  meta.description.empty() ? rgba(40, 52, 80, 0.55f * alpha) : rgba(40, 52, 80, 0.9f * alpha),
+                  desc.c_str(), nullptr, 1004.0f * scale_);
+    draw->PopClipRect();
+
+    // Footer controls hint.
+    draw->AddText(font_, 24.0f * scale_, at(464, 976), rgba(40, 52, 80, 0.65f * alpha),
+                  "A: Play    Y (F2): Details & Custom Cover    X (F5): Refresh Metadata");
+}
+
+void Shell::open_game_details(size_t game_index) {
+    if (game_index >= games_.size()) return;
+    selected_game_ = game_index;
+    const GameMetadata meta = metadata_.get(games_[selected_game_]);
+    std::snprintf(desc_buf_, sizeof(desc_buf_), "%s", meta.description.c_str());
+    editing_description_ = false;
+    page_ = Page::GameDetails;
+    page_focus_pending_ = true;
+}
+
+Action Shell::draw_game_details(bool busy) {
+    if (selected_game_ >= games_.size()) {
+        page_ = Page::Games;
+        focus_pending_ = true;
+        return Action::None;
+    }
+    const Game& game = games_[selected_game_];
+    GameMetadata meta = metadata_.get(game);
+
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(at(456, 180), at(1770, 885), rgba(255, 255, 255, 0.94f), 18.0f * scale_);
+    draw->AddRect(at(456, 180), at(1770, 885), rgba(40, 52, 80, 0.25f), 18.0f * scale_, 0, 2.0f * scale_);
+
+    // Header thumbnail + title + ROM info.
+    const Texture& art = cover(game);
+    const ImVec2 th_min = at(496, 206), th_max = at(676, 330);
+    if (art.texture) {
+        draw->AddImageRounded(texture_id(art.texture), th_min, th_max, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE,
+                              8.0f * scale_);
+        draw->AddRect(th_min, th_max, rgba(40, 52, 80, 0.25f), 8.0f * scale_, 0, scale_);
+    } else {
+        draw->AddRectFilled(th_min, th_max, rgba(0, 40, 160, 0.85f), 8.0f * scale_);
+        draw->AddText(font_, 22.0f * scale_, at(508, 255), IM_COL32_WHITE, "No cover");
+    }
+
+    const std::string title = !meta.display_title.empty() ? meta.display_title : clean_game_title(game.title);
+    draw->AddText(font_, 48.0f * scale_, at(700, 206), rgba(40, 52, 80, 1.0f),
+                  title.empty() ? game.title.c_str() : title.c_str(), nullptr, 1040.0f * scale_);
+    std::string sub = game.title;
+    if (!game.cart_id.empty()) sub += "  |  ID: " + game.cart_id;
+    if (!game.region.empty()) sub += "  |  " + game.region;
+    draw->AddText(font_, 24.0f * scale_, at(700, 268), rgba(40, 52, 80, 0.65f), sub.c_str(), nullptr, 1040.0f * scale_);
+    if (!meta.custom_cover.empty()) {
+        draw->AddText(font_, 24.0f * scale_, at(700, 302), rgba(16, 120, 48, 1.0f),
+                      ("Custom cover: " + meta.custom_cover).c_str());
+    }
+
+    Action action = Action::None;
+
+    if (editing_description_) {
+        draw->AddText(font_, 30.0f * scale_, at(496, 354), rgba(232, 32, 24, 1.0f), "Edit Description");
+        ImGui::SetCursorScreenPos(at(496, 398));
+        ImGui::PushFont(font_, 28.0f * scale_);
+        ImGui::InputTextMultiline("##desc_edit", desc_buf_, sizeof(desc_buf_), ImVec2(1234 * scale_, 320 * scale_));
+        ImGui::PopFont();
+
+        ImGui::SetCursorScreenPos(at(496, 738));
+        ImGui::PushFont(font_, 30.0f * scale_);
+        if (ImGui::Button("Save Description", ImVec2(320 * scale_, 58 * scale_))) {
+            metadata_.set_user_metadata(game, meta.players, meta.rating, desc_buf_);
+            editing_description_ = false;
+            page_focus_pending_ = true;
+            notice_ = "Description saved.";
+        }
+        ImGui::SameLine(0, 24 * scale_);
+        if (ImGui::Button("Cancel", ImVec2(220 * scale_, 58 * scale_))) {
+            std::snprintf(desc_buf_, sizeof(desc_buf_), "%s", meta.description.c_str());
+            editing_description_ = false;
+            page_focus_pending_ = true;
+        }
+        ImGui::PopFont();
+        draw->AddText(font_, 24.0f * scale_, at(496, 844), rgba(40, 52, 80, 0.6f),
+                      "Type or use on-screen keyboard, then select Save Description");
+        return Action::None;
+    }
+
+    ImGui::SetCursorScreenPos(at(480, 352));
+    ImGui::BeginChild("##game_details", ImVec2(1266 * scale_, 470 * scale_), ImGuiChildFlags_NavFlattened,
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+    ImDrawList* list = ImGui::GetWindowDrawList();
+
+    auto draw_row = [&](int id_idx, const char* label, const std::string& value, bool step_enabled, bool enabled,
+                        int& step_out) -> bool {
+        step_out = 0;
+        ImGui::PushID(id_idx);
+        ImGui::BeginDisabled(!enabled);
+        const bool pressed = ImGui::InvisibleButton("##gdrow", ImVec2(1230 * scale_, 60 * scale_), kNav);
+        ImGui::EndDisabled();
+        const ImGuiID id = ImGui::GetItemID();
+        ImGui::PopID();
+        if (page_focus_pending_ && id_idx == 0) {
+            focus_last_item();
+            page_focus_pending_ = false;
+        }
+        const bool focused = enabled && (ImGui::IsItemFocused() || ImGui::IsItemHovered());
+        if (focused && step_enabled) {
+            for (ImGuiKey key : {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickLeft,
+                                 ImGuiKey_GamepadLStickRight, ImGuiKey_LeftArrow, ImGuiKey_RightArrow})
+                ImGui::SetKeyOwner(key, id);
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_LeftArrow, ImGuiInputFlags_Repeat, id))
+                step_out = -1;
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_RightArrow, ImGuiInputFlags_Repeat, id))
+                step_out = 1;
+        }
+        const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+        if (focused) {
+            list->AddRectFilled(min, max, rgba(255, 152, 0, 0.18f), 10.0f * scale_);
+            list->AddRect(min, max, rgba(255, 152, 0, 1.0f), 10.0f * scale_, 0, 3.0f * scale_);
+        }
+        const float ty = min.y + 12 * scale_;
+        list->AddText(font_, 34.0f * scale_, ImVec2(min.x + 24 * scale_, ty),
+                      enabled ? rgba(40, 52, 80, 1.0f) : rgba(40, 52, 80, 0.35f), label);
+        if (!value.empty()) {
+            const float w = font_->CalcTextSizeA(32.0f * scale_, FLT_MAX, 0.0f, value.c_str()).x;
+            list->AddText(font_, 32.0f * scale_, ImVec2(max.x - 24 * scale_ - w, ty + 1 * scale_),
+                          enabled ? rgba(232, 32, 24, 1.0f) : rgba(40, 52, 80, 0.35f), value.c_str());
+        }
+        return pressed && enabled && !busy;
+    };
+
+    int step = 0;
+    // Row 0: Players (0..4)
+    if (draw_row(0, "Players", "<  " + format_players(meta.players) + "  >", true, true, step)) step = 1;
+    if (step != 0 && !busy) {
+        const int next = (meta.players + 5 + step) % 5;
+        metadata_.set_user_metadata(game, next, meta.rating, meta.description);
+        meta.players = next;
+    }
+
+    // Row 1: Rating (0..10 in 0.5 star steps)
+    if (draw_row(1, "Rating", "<  " + format_rating(meta.rating) + "  >", true, true, step)) step = 1;
+    if (step != 0 && !busy) {
+        const int next = (meta.rating + 11 + step) % 11;
+        metadata_.set_user_metadata(game, meta.players, next, meta.description);
+        meta.rating = next;
+    }
+
+    // Row 2: Description
+    std::string desc_preview = meta.description.empty() ? "(empty - press A to add)" : meta.description;
+    if (desc_preview.size() > 42) desc_preview = desc_preview.substr(0, 39) + "...";
+    if (draw_row(2, "Description", desc_preview, false, true, step)) {
+        std::snprintf(desc_buf_, sizeof(desc_buf_), "%s", meta.description.c_str());
+        editing_description_ = true;
+    }
+
+    // Row 3: Choose Custom Cover
+    if (draw_row(3, "Choose Custom Cover...", "Browse PNG / JPG / BMP", false, true, step)) {
+        open_browser(BrowserMode::PickCover);
+    }
+
+    // Row 4: Refresh Metadata & Cover from online
+    if (draw_row(4, "Download / Refresh Metadata & Cover",
+                 metadata_.is_scraping(metadata_key(game)) ? "Fetching..." : "Libretro + Wikipedia", false, true, step)) {
+        metadata_.request_scrape(game, true);
+        notice_ = "Refreshing cover and metadata for " + game.title + "...";
+    }
+
+    // Row 5: Clear Custom Cover
+    if (draw_row(5, "Clear Custom Cover", meta.custom_cover.empty() ? "Using auto cover" : "Revert to auto", false,
+                 !meta.custom_cover.empty(), step)) {
+        metadata_.clear_custom_cover(game);
+        clear_cover_cache();
+        notice_ = "Custom cover cleared.";
+    }
+
+    // Row 6: Play Game
+    if (draw_row(6, "Play Game", "Launch now", false, true, step)) {
+        launch_path_ = game.path;
+        action = Action::Launch;
+    }
+
+    ImGui::EndChild();
+    draw->AddText(font_, 26.0f * scale_, at(500, 848), rgba(40, 52, 80, 0.6f),
+                  "Left/Right or A: change / select    B: back to library");
+
+    if (!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+        page_ = Page::Games;
+        game_focus_pending_ = true;
+    }
     return action;
 }
 
@@ -555,16 +932,18 @@ void Shell::draw_page() {
     }
     case Page::Games:
     case Page::Browser:
+    case Page::GameDetails:
         break;
     }
     draw->AddText(font_, 30.0f * scale_, at(500, 830), rgba(40, 52, 80, 0.7f), "B: back");
 }
 
-void Shell::open_browser(bool add_mode) {
-    browser_add_mode_ = add_mode;
+void Shell::open_browser(BrowserMode mode) {
+    browser_mode_ = mode;
     page_ = Page::Browser;
     std::string last;
-    std::ifstream file(options_.local_root / L"shell-browser.txt");
+    const wchar_t* state_name = mode == BrowserMode::PickCover ? L"shell-cover-browser.txt" : L"shell-browser.txt";
+    std::ifstream file(options_.local_root / state_name);
     std::getline(file, last);
     browse_to(last);
 }
@@ -575,17 +954,24 @@ void Shell::browse_to(const std::string& folder) {
     using Kind = BrowserRow::Kind;
     if (!folder.empty()) {
         bool ok = false;
-        const std::vector<DirEntry> entries = list_directory(folder, ok);
+        const BrowseFilter filter = browser_mode_ == BrowserMode::PickCover ? BrowseFilter::Images : BrowseFilter::Roms;
+        const std::vector<DirEntry> entries = list_directory(folder, ok, filter);
         if (ok) {
             browser_ok_ = true;
             browser_dir_ = folder;
             browser_rows_.push_back({Kind::Parent, "..", ""});
-            if (browser_add_mode_) browser_rows_.push_back({Kind::AddFolder, "Add this folder to the library", folder});
+            if (browser_mode_ == BrowserMode::AddFolder) {
+                browser_rows_.push_back({Kind::AddFolder, "Add this folder to the library", folder});
+            }
             for (const DirEntry& entry : entries) {
-                const Kind kind = entry.kind == DirEntry::Kind::Folder ? Kind::Folder : is_archive(entry.path) ? Kind::Archive : Kind::Rom;
+                Kind kind = Kind::Folder;
+                if (entry.kind == DirEntry::Kind::Image) kind = Kind::Image;
+                else if (entry.kind == DirEntry::Kind::Rom) kind = is_archive(entry.path) ? Kind::Archive : Kind::Rom;
                 browser_rows_.push_back({kind, entry.name, entry.path});
             }
-            std::ofstream(options_.local_root / L"shell-browser.txt", std::ios::trunc) << folder;
+            const wchar_t* state_name =
+                browser_mode_ == BrowserMode::PickCover ? L"shell-cover-browser.txt" : L"shell-browser.txt";
+            std::ofstream(options_.local_root / state_name, std::ios::trunc) << folder;
             return;
         }
         notice_ = "Cannot open " + folder;
@@ -603,11 +989,18 @@ Action Shell::draw_browser(bool busy) {
     ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->AddRectFilled(at(456, 180), at(1770, 885), rgba(255, 255, 255, 0.92f), 18.0f * scale_);
     draw->AddRect(at(456, 180), at(1770, 885), rgba(40, 52, 80, 0.25f), 18.0f * scale_, 0, 2.0f * scale_);
-    const char* title = browser_add_mode_ ? "Browse" : "Open";
+    const char* title = browser_mode_ == BrowserMode::AddFolder   ? "Browse"
+                        : browser_mode_ == BrowserMode::PickCover ? "Choose Cover"
+                                                                  : "Open";
+    std::string subtitle = browser_mode_ == BrowserMode::AddFolder ? "Add a ROM folder to the library"
+                           : browser_mode_ == BrowserMode::PickCover
+                               ? ("Pick PNG / JPG / BMP for " +
+                                  (selected_game_ < games_.size() ? games_[selected_game_].title : std::string("game")))
+                               : "Pick one ROM to play";
     draw->AddText(font_, 60.0f * scale_, at(500, 200), kInk, title);
     const float title_w = font_->CalcTextSizeA(60.0f * scale_, FLT_MAX, 0.0f, title).x;
     draw->AddText(font_, 30.0f * scale_, ImVec2(at(500, 0).x + title_w + 28 * scale_, at(0, 224).y), rgba(40, 52, 80, 0.7f),
-                  browser_add_mode_ ? "Add a ROM folder to the library" : "Pick one ROM to play");
+                  subtitle.c_str());
     draw->AddText(font_, 28.0f * scale_, at(500, 262), rgba(232, 32, 24, 1.0f), browser_dir_.empty() ? "Drives" : browser_dir_.c_str());
 
     ImGui::SetCursorScreenPos(at(480, 305));
@@ -630,7 +1023,7 @@ Action Shell::draw_browser(bool busy) {
             list->AddRectFilled(min, max, rgba(255, 152, 0, 0.18f), 10.0f * scale_);
             list->AddRect(min, max, rgba(255, 152, 0, 1.0f), 10.0f * scale_, 0, 3.0f * scale_);
         }
-        static const char* const kIcon[] = {"go-up", "folder-games", "home", "drive", "folder", "rom", "archive", "computer"};
+        static const char* const kIcon[] = {"go-up", "folder-games", "home", "drive", "folder", "rom", "archive", "rom", "computer"};
         const Texture& icon = tela_[kIcon[static_cast<int>(row.kind)]];
         if (icon.texture) {
             const float size = 52.0f * scale_;
@@ -642,12 +1035,14 @@ Action Shell::draw_browser(bool busy) {
                       action_row ? rgba(232, 32, 24, 1.0f) : kInk, row.name.c_str());
         if (pressed && !busy) chosen = static_cast<int>(i);
     }
-    if (browser_rows_.size() <= 2 && !browser_dir_.empty()) {
+    const size_t min_header_rows = browser_mode_ == BrowserMode::AddFolder ? 2 : 1;
+    if (browser_rows_.size() <= min_header_rows && !browser_dir_.empty()) {
         ImGui::Dummy(ImVec2(1, 8 * scale_));
         ImGui::SetCursorPosX(88 * scale_);
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.16f, 0.2f, 0.31f, 0.6f));
         ImGui::PushFont(font_, 30.0f * scale_);
-        ImGui::TextUnformatted("No folders or ROMs here.");
+        ImGui::TextUnformatted(browser_mode_ == BrowserMode::PickCover ? "No folders or images here."
+                                                                       : "No folders or ROMs here.");
         ImGui::PopFont();
         ImGui::PopStyleColor();
     }
@@ -683,12 +1078,22 @@ Action Shell::draw_browser(bool busy) {
             launch_path_ = row.path;
             action = Action::Launch;
             break;
-        case Kind::Picker: action = Action::OpenRom; break;
+        case Kind::Image:
+            apply_picked_cover(row.path);
+            break;
+        case Kind::Picker:
+            action = browser_mode_ == BrowserMode::PickCover ? Action::PickCover : Action::OpenRom;
+            break;
         }
     } else if (!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
         if (browser_dir_.empty()) {
-            page_ = Page::Games;
-            focus_pending_ = true;
+            if (browser_mode_ == BrowserMode::PickCover) {
+                page_ = Page::GameDetails;
+                page_focus_pending_ = true;
+            } else {
+                page_ = Page::Games;
+                focus_pending_ = true;
+            }
         } else {
             const std::filesystem::path path = widen(browser_dir_);
             browse_to(path == path.root_path() ? std::string() : narrow(path.parent_path().wstring()));

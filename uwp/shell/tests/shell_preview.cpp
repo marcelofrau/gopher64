@@ -93,6 +93,14 @@ SDL_Surface* SDL_LoadPNG(const char* file) {
     if (decoder) decoder->Release();
     return surface;
 }
+SDL_Surface* SDL_CreateSurface(int width, int height, SDL_PixelFormat) {
+    auto* surface = new SDL_Surface{};
+    surface->w = width;
+    surface->h = height;
+    surface->pitch = width * 4;
+    surface->pixels = std::malloc(static_cast<size_t>(width) * height * 4);
+    return surface;
+}
 void SDL_DestroySurface(SDL_Surface* surface) {
     if (!surface) return;
     std::free(surface->pixels);
@@ -252,25 +260,33 @@ int main(int argc, char** argv) {
         options.assets_root = std::filesystem::u8path(argv[2]);
         options.local_root = std::filesystem::u8path(argv[3]);
         options.version = "v0.2528.0.0-uwp";
+        options.enable_network = false;
         g64shell::Shell shell(nullptr, options);
+        // Seed one game's metadata so the details card and Game Details page show populated values.
+        g64shell::Game sample_game;
+        sample_game.title = "Alpha Racer";
+        shell.metadata().set_user_metadata(
+            sample_game, 4, 9,
+            "High-speed futuristic N64 circuit racer featuring split-screen multiplayer and custom tracks.");
         // Let the background library scan finish so the grid is populated at the end.
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        // Boot timeline, then a scripted gamepad session: tile -> sidebar -> Browse -> a drive ->
-        // back -> Settings -> change Resolution -> next row -> back -> sidebar -> Input.
+        // Boot timeline, then a scripted gamepad session: tile -> Y (Game Details) -> B -> sidebar ->
+        // Browse -> a drive -> back -> Settings -> change Resolution -> next row -> back -> sidebar -> Input.
         struct Capture { float t; const char* name; };
         struct Press { float t; ImGuiKey key; };
         const Capture captures[] = {{0.25f, "boot-fade"}, {1.2f, "boot-spin"}, {2.9f, "boot-cross"}, {3.4f, "boot-logo"},
                                     {3.9f, "gui-fade"}, {4.6f, "logo-slide"}, {5.3f, "reveal"}, {6.5f, "home"},
-                                    {7.4f, "browser-root"}, {8.2f, "browser-drive"}, {9.8f, "settings"},
-                                    {10.4f, "settings-changed"}, {11.3f, "input"}};
-        const Press presses[] = {{6.8f, ImGuiKey_GamepadDpadLeft}, {7.0f, ImGuiKey_GamepadFaceDown},
-                                 {7.6f, ImGuiKey_GamepadDpadDown}, {7.8f, ImGuiKey_GamepadFaceDown},
-                                 {8.4f, ImGuiKey_GamepadFaceRight}, {8.6f, ImGuiKey_GamepadFaceRight},
-                                 {8.8f, ImGuiKey_GamepadDpadLeft}, {9.0f, ImGuiKey_GamepadDpadDown},
-                                 {9.2f, ImGuiKey_GamepadDpadDown}, {9.4f, ImGuiKey_GamepadFaceDown},
-                                 {10.0f, ImGuiKey_GamepadDpadRight}, {10.2f, ImGuiKey_GamepadDpadDown},
-                                 {10.6f, ImGuiKey_GamepadFaceRight}, {10.7f, ImGuiKey_GamepadDpadLeft},
-                                 {10.8f, ImGuiKey_GamepadDpadDown}, {10.9f, ImGuiKey_GamepadFaceDown}};
+                                    {6.9f, "game-details"}, {7.8f, "browser-root"}, {8.6f, "browser-drive"},
+                                    {10.2f, "settings"}, {10.8f, "settings-changed"}, {11.7f, "input"}};
+        const Press presses[] = {{6.7f, ImGuiKey_GamepadFaceUp}, {7.0f, ImGuiKey_GamepadFaceRight},
+                                 {7.2f, ImGuiKey_GamepadDpadLeft}, {7.4f, ImGuiKey_GamepadFaceDown},
+                                 {8.0f, ImGuiKey_GamepadDpadDown}, {8.2f, ImGuiKey_GamepadFaceDown},
+                                 {8.8f, ImGuiKey_GamepadFaceRight}, {9.0f, ImGuiKey_GamepadFaceRight},
+                                 {9.2f, ImGuiKey_GamepadDpadLeft}, {9.4f, ImGuiKey_GamepadDpadDown},
+                                 {9.6f, ImGuiKey_GamepadDpadDown}, {9.8f, ImGuiKey_GamepadFaceDown},
+                                 {10.4f, ImGuiKey_GamepadDpadRight}, {10.6f, ImGuiKey_GamepadDpadDown},
+                                 {11.0f, ImGuiKey_GamepadFaceRight}, {11.1f, ImGuiKey_GamepadDpadLeft},
+                                 {11.2f, ImGuiKey_GamepadDpadDown}, {11.3f, ImGuiKey_GamepadFaceDown}};
         Frame frame;
         size_t next = 0, press = 0;
         ImGuiKey held = ImGuiKey_None;

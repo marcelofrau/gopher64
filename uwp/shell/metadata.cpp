@@ -1,0 +1,775 @@
+// Port-owned (P5 shell). See metadata.h.
+#include "metadata.h"
+
+#include <windows.h>
+#include <fileapifromapp.h>
+
+#ifndef G64_SHELL_NO_HTTP
+#ifdef GetCurrentTime
+#undef GetCurrentTime
+#endif
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Web.Http.Headers.h>
+#include <winrt/Windows.Web.Http.h>
+#endif
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <cwctype>
+#include <fstream>
+#include <optional>
+#include <sstream>
+
+namespace g64shell {
+namespace {
+
+constexpr size_t kMaxDownloadBytes = 16u * 1024u * 1024u;
+
+void append_utf8(std::string& out, uint32_t cp) {
+    if (cp <= 0x7F) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FF) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0xFFFF) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0x10FFFF) {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+int hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+// Reads a JSON string starting at `pos` (pointing at the opening '"'), advancing `pos` past '"'.
+bool read_json_string(const std::string& src, size_t& pos, std::string& out) {
+    out.clear();
+    if (pos >= src.size() || src[pos] != '"') return false;
+    ++pos;
+    while (pos < src.size()) {
+        const char c = src[pos++];
+        if (c == '"') return true;
+        if (c != '\\') {
+            out.push_back(c);
+            continue;
+        }
+        if (pos >= src.size()) return false;
+        const char esc = src[pos++];
+        switch (esc) {
+        case '"': out.push_back('"'); break;
+        case '\\': out.push_back('\\'); break;
+        case '/': out.push_back('/'); break;
+        case 'b': out.push_back('\b'); break;
+        case 'f': out.push_back('\f'); break;
+        case 'n': out.push_back('\n'); break;
+        case 'r': out.push_back('\r'); break;
+        case 't': out.push_back('\t'); break;
+        case 'u': {
+            if (pos + 4 > src.size()) return false;
+            uint32_t cp = 0;
+            for (int i = 0; i < 4; ++i) {
+                const int v = hex_val(src[pos + i]);
+                if (v < 0) return false;
+                cp = (cp << 4) | static_cast<uint32_t>(v);
+            }
+            pos += 4;
+            // Handle UTF-16 surrogate pair if present.
+            if (cp >= 0xD800 && cp <= 0xDBFF && pos + 6 <= src.size() && src[pos] == '\\' && src[pos + 1] == 'u') {
+                uint32_t low = 0;
+                bool ok = true;
+                for (int i = 0; i < 4; ++i) {
+                    const int v = hex_val(src[pos + 2 + i]);
+                    if (v < 0) { ok = false; break; }
+                    low = (low << 4) | static_cast<uint32_t>(v);
+                }
+                if (ok && low >= 0xDC00 && low <= 0xDFFF) {
+                    pos += 6;
+                    cp = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
+                }
+            }
+            append_utf8(out, cp);
+            break;
+        }
+        default: out.push_back(esc); break;
+        }
+    }
+    return false;
+}
+
+void skip_ws(const std::string& src, size_t& pos) {
+    while (pos < src.size() && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\n' || src[pos] == '\r')) ++pos;
+}
+
+// Finds `"field": "value"` starting from `start` inside `src`.
+bool find_json_string_field(const std::string& src, const std::string& field, size_t start, std::string& out,
+                            size_t* end_pos = nullptr) {
+    const std::string needle = "\"" + field + "\"";
+    size_t pos = start;
+    while ((pos = src.find(needle, pos)) != std::string::npos) {
+        size_t cur = pos + needle.size();
+        skip_ws(src, cur);
+        if (cur < src.size() && src[cur] == ':') {
+            ++cur;
+            skip_ws(src, cur);
+            if (cur < src.size() && src[cur] == '"' && read_json_string(src, cur, out)) {
+                if (end_pos) *end_pos = cur;
+                return true;
+            }
+        }
+        pos += needle.size();
+    }
+    return false;
+}
+
+bool find_json_int_field(const std::string& src, const std::string& field, size_t start, int& out) {
+    const std::string needle = "\"" + field + "\"";
+    size_t pos = start;
+    while ((pos = src.find(needle, pos)) != std::string::npos) {
+        size_t cur = pos + needle.size();
+        skip_ws(src, cur);
+        if (cur < src.size() && src[cur] == ':') {
+            ++cur;
+            skip_ws(src, cur);
+            if (cur < src.size() && (std::isdigit(static_cast<unsigned char>(src[cur])) || src[cur] == '-')) {
+                char* end = nullptr;
+                const long v = std::strtol(src.c_str() + cur, &end, 10);
+                if (end != src.c_str() + cur) {
+                    out = static_cast<int>(v);
+                    return true;
+                }
+            }
+        }
+        pos += needle.size();
+    }
+    return false;
+}
+
+bool find_json_bool_field(const std::string& src, const std::string& field, size_t start, bool& out) {
+    const std::string needle = "\"" + field + "\"";
+    size_t pos = start;
+    while ((pos = src.find(needle, pos)) != std::string::npos) {
+        size_t cur = pos + needle.size();
+        skip_ws(src, cur);
+        if (cur < src.size() && src[cur] == ':') {
+            ++cur;
+            skip_ws(src, cur);
+            if (src.compare(cur, 4, "true") == 0) { out = true; return true; }
+            if (src.compare(cur, 5, "false") == 0) { out = false; return true; }
+        }
+        pos += needle.size();
+    }
+    return false;
+}
+
+const char* sniff_image_ext(const std::string& bytes) {
+    if (bytes.size() >= 8 && static_cast<uint8_t>(bytes[0]) == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' &&
+        bytes[3] == 'G') {
+        return ".png";
+    }
+    if (bytes.size() >= 3 && static_cast<uint8_t>(bytes[0]) == 0xFF && static_cast<uint8_t>(bytes[1]) == 0xD8 &&
+        static_cast<uint8_t>(bytes[2]) == 0xFF) {
+        return ".jpg";
+    }
+    if (bytes.size() >= 2 && bytes[0] == 'B' && bytes[1] == 'M') {
+        return ".bmp";
+    }
+    return nullptr;
+}
+
+std::string to_lower_ascii(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+#ifndef G64_SHELL_NO_HTTP
+std::optional<std::string> http_get_bytes(winrt::Windows::Web::Http::HttpClient& client, const std::string& url) {
+    try {
+        const std::wstring wide_url = widen(url);
+        const winrt::Windows::Foundation::Uri uri{winrt::hstring(wide_url.c_str())};
+        auto response = client.GetAsync(uri).get();
+        if (!response.IsSuccessStatusCode()) return std::nullopt;
+        auto buffer = response.Content().ReadAsBufferAsync().get();
+        const uint32_t len = buffer.Length();
+        if (len == 0 || len > kMaxDownloadBytes) return std::nullopt;
+        const auto reader = winrt::Windows::Storage::Streams::DataReader::FromBuffer(buffer);
+        std::string bytes(len, '\0');
+        reader.ReadBytes(winrt::array_view<uint8_t>(reinterpret_cast<uint8_t*>(bytes.data()),
+                                                    reinterpret_cast<uint8_t*>(bytes.data() + len)));
+        return bytes;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+#endif
+
+}  // namespace
+
+std::string metadata_key(const Game& game) {
+    if (!game.cart_id.empty()) return game.cart_id;
+    return game.title;
+}
+
+std::string sanitize_filename(const std::string& name) {
+    std::string out;
+    out.reserve(name.size());
+    for (const char ch : name) {
+        if (ch == '<' || ch == '>' || ch == ':' || ch == '"' || ch == '/' || ch == '\\' || ch == '|' || ch == '?' ||
+            ch == '*') {
+            out.push_back('_');
+        } else {
+            out.push_back(ch);
+        }
+    }
+    while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
+    return out.empty() ? std::string("cover") : out;
+}
+
+std::string clean_game_title(const std::string& raw) {
+    std::string stripped;
+    stripped.reserve(raw.size());
+    int paren = 0;
+    int bracket = 0;
+    for (const char ch : raw) {
+        if (ch == '(') ++paren;
+        else if (ch == ')' && paren > 0) --paren;
+        else if (ch == '[') ++bracket;
+        else if (ch == ']' && bracket > 0) --bracket;
+        else if (paren == 0 && bracket == 0) stripped.push_back(ch == '_' ? ' ' : ch);
+    }
+
+    // Collapse whitespace and trim.
+    std::string out;
+    bool prev_space = true;
+    for (const char ch : stripped) {
+        const bool is_space = std::isspace(static_cast<unsigned char>(ch)) != 0;
+        if (is_space) {
+            if (!prev_space) out.push_back(' ');
+            prev_space = true;
+        } else {
+            out.push_back(ch);
+            prev_space = false;
+        }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+
+    // If all letters are uppercase (e.g. N64 internal header "SUPER MARIO 64"), convert to Title Case.
+    bool has_alpha = false;
+    bool has_lower = false;
+    for (const char ch : out) {
+        if (std::isalpha(static_cast<unsigned char>(ch))) {
+            has_alpha = true;
+            if (std::islower(static_cast<unsigned char>(ch))) has_lower = true;
+        }
+    }
+    if (has_alpha && !has_lower) {
+        bool word_start = true;
+        for (char& ch : out) {
+            if (std::isalpha(static_cast<unsigned char>(ch))) {
+                ch = static_cast<char>(word_start ? std::toupper(static_cast<unsigned char>(ch))
+                                                  : std::tolower(static_cast<unsigned char>(ch)));
+                word_start = false;
+            } else {
+                word_start = (ch == ' ' || ch == '-' || ch == ':' || ch == '/');
+            }
+        }
+    }
+    return out;
+}
+
+std::string libretro_sanitize(const std::string& name) {
+    std::string out;
+    out.reserve(name.size());
+    for (const char ch : name) {
+        if (ch == '&' || ch == '*' || ch == '/' || ch == ':' || ch == '`' || ch == '<' || ch == '>' || ch == '?' ||
+            ch == '\\' || ch == '|' || ch == '"') {
+            out.push_back('_');
+        } else {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
+std::string url_encode(const std::string& text) {
+    static const char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(text.size() * 3 / 2);
+    for (const unsigned char c : text) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[c >> 4]);
+            out.push_back(kHex[c & 0x0F]);
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> build_libretro_candidates(const Game& game) {
+    std::vector<std::string> result;
+    auto push_unique = [&](const std::string& candidate) {
+        if (candidate.empty()) return;
+        const std::string s = libretro_sanitize(candidate);
+        if (std::find(result.begin(), result.end(), s) == result.end()) result.push_back(s);
+    };
+
+    // 1. Exact ROM stem if it already looks like a No-Intro name (e.g. "Super Mario 64 (USA)").
+    if (game.title.find('(') != std::string::npos) {
+        // Strip GoodTools "[!]" tags if present, keeping "(USA)" etc.
+        std::string no_brackets;
+        int br = 0;
+        for (char c : game.title) {
+            if (c == '[') ++br;
+            else if (c == ']' && br > 0) --br;
+            else if (br == 0) no_brackets.push_back(c);
+        }
+        while (!no_brackets.empty() && no_brackets.back() == ' ') no_brackets.pop_back();
+        push_unique(no_brackets);
+    }
+
+    const std::string clean = clean_game_title(game.title);
+    if (!clean.empty()) {
+        if (!game.region.empty()) push_unique(clean + " (" + game.region + ")");
+        for (const char* region : {"USA", "Europe", "Japan", "USA, Europe"}) {
+            push_unique(clean + " (" + region + ")");
+        }
+    }
+
+    const std::string internal = clean_game_title(game.internal_name);
+    if (!internal.empty() && _stricmp(internal.c_str(), clean.c_str()) != 0) {
+        if (!game.region.empty()) push_unique(internal + " (" + game.region + ")");
+        push_unique(internal + " (USA)");
+    }
+
+    return result;
+}
+
+int guess_players_from_text(const std::string& text) {
+    if (text.empty()) return 0;
+    const std::string low = to_lower_ascii(text);
+    if (low.find("four players") != std::string::npos || low.find("four-player") != std::string::npos ||
+        low.find("4 players") != std::string::npos || low.find("4-player") != std::string::npos ||
+        low.find("up to four") != std::string::npos) {
+        return 4;
+    }
+    if (low.find("three players") != std::string::npos || low.find("three-player") != std::string::npos ||
+        low.find("3 players") != std::string::npos) {
+        return 3;
+    }
+    if (low.find("two players") != std::string::npos || low.find("two-player") != std::string::npos ||
+        low.find("2 players") != std::string::npos || low.find("2-player") != std::string::npos ||
+        low.find("multiplayer") != std::string::npos) {
+        return 2;
+    }
+    if (low.find("single-player") != std::string::npos || low.find("single player") != std::string::npos) {
+        return 1;
+    }
+    return 0;
+}
+
+std::string json_escape(const std::string& text) {
+    std::string out;
+    out.reserve(text.size() + 8);
+    for (const unsigned char c : text) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20) {
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                out += buf;
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+bool parse_wikipedia_response(const std::string& json, std::string& article_title, std::string& extract,
+                              std::string& thumbnail_url) {
+    article_title.clear();
+    extract.clear();
+    thumbnail_url.clear();
+    const size_t pages = json.find("\"pages\"");
+    if (pages == std::string::npos) return false;
+
+    find_json_string_field(json, "title", pages, article_title);
+    if (const size_t paren = article_title.find(" ("); paren != std::string::npos) {
+        article_title.erase(paren);
+    }
+    find_json_string_field(json, "extract", pages, extract);
+    for (char& ch : extract) {
+        if (ch == '\n' || ch == '\r') ch = ' ';
+    }
+    const size_t thumb = json.find("\"thumbnail\"", pages);
+    if (thumb != std::string::npos) {
+        find_json_string_field(json, "source", thumb, thumbnail_url);
+    }
+    return !article_title.empty() || !extract.empty() || !thumbnail_url.empty();
+}
+
+MetadataStore::MetadataStore(std::filesystem::path local_root, bool enable_network)
+    : local_root_(std::move(local_root)),
+      covers_dir_(local_root_ / L"covers"),
+      store_file_(local_root_ / L"shell-metadata.json"),
+      enable_network_(enable_network) {
+    std::error_code ec;
+    std::filesystem::create_directories(covers_dir_, ec);
+    load_from_disk();
+    if (enable_network_) {
+        worker_ = std::thread([this] { worker_loop(); });
+    }
+}
+
+MetadataStore::~MetadataStore() {
+    stop_ = true;
+    cv_.notify_all();
+    if (worker_.joinable()) worker_.join();
+}
+
+void MetadataStore::load_from_disk() {
+    std::ifstream file(store_file_, std::ios::binary);
+    if (!file) return;
+    std::ostringstream ss;
+    ss << file.rdbuf();
+    const std::string content = ss.str();
+    if (content.empty()) return;
+
+    // Parse array of flat entry objects: {"key":...,"display_title":...,"description":...,"players":...,"rating":...,"custom_cover":...,"scraped":...,"user_edited":...}
+    size_t pos = content.find('[');
+    if (pos == std::string::npos) return;
+    while ((pos = content.find('{', pos)) != std::string::npos) {
+        // Find matching closing '}' outside strings.
+        size_t end = pos + 1;
+        bool in_str = false;
+        while (end < content.size()) {
+            const char c = content[end];
+            if (in_str) {
+                if (c == '\\') ++end;
+                else if (c == '"') in_str = false;
+            } else {
+                if (c == '"') in_str = true;
+                else if (c == '}') break;
+            }
+            ++end;
+        }
+        if (end >= content.size()) break;
+        const std::string obj = content.substr(pos, end - pos + 1);
+        GameMetadata meta;
+        if (find_json_string_field(obj, "key", 0, meta.key) && !meta.key.empty()) {
+            find_json_string_field(obj, "display_title", 0, meta.display_title);
+            find_json_string_field(obj, "description", 0, meta.description);
+            find_json_int_field(obj, "players", 0, meta.players);
+            find_json_int_field(obj, "rating", 0, meta.rating);
+            find_json_string_field(obj, "custom_cover", 0, meta.custom_cover);
+            find_json_bool_field(obj, "scraped", 0, meta.scraped);
+            find_json_bool_field(obj, "user_edited", 0, meta.user_edited);
+            meta.players = std::clamp(meta.players, 0, 4);
+            meta.rating = std::clamp(meta.rating, 0, 10);
+            entries_[meta.key] = std::move(meta);
+        }
+        pos = end + 1;
+    }
+}
+
+void MetadataStore::save_to_disk_locked() const {
+    std::error_code ec;
+    std::filesystem::create_directories(local_root_, ec);
+    const auto tmp = store_file_.wstring() + L".tmp";
+    std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
+    if (!file) return;
+    file << "[\n";
+    bool first = true;
+    for (const auto& [key, m] : entries_) {
+        if (!first) file << ",\n";
+        first = false;
+        file << "  {\"key\":\"" << json_escape(m.key) << "\""
+             << ",\"display_title\":\"" << json_escape(m.display_title) << "\""
+             << ",\"description\":\"" << json_escape(m.description) << "\""
+             << ",\"players\":" << m.players
+             << ",\"rating\":" << m.rating
+             << ",\"custom_cover\":\"" << json_escape(m.custom_cover) << "\""
+             << ",\"scraped\":" << (m.scraped ? "true" : "false")
+             << ",\"user_edited\":" << (m.user_edited ? "true" : "false") << "}";
+    }
+    file << "\n]\n";
+    file.close();
+    MoveFileExW(tmp.c_str(), store_file_.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+GameMetadata MetadataStore::get(const Game& game) const {
+    const std::string key = metadata_key(game);
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = entries_.find(key);
+    if (it != entries_.end()) return it->second;
+    GameMetadata empty;
+    empty.key = key;
+    return empty;
+}
+
+void MetadataStore::set_user_metadata(const Game& game, int players, int rating, const std::string& description) {
+    const std::string key = metadata_key(game);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        GameMetadata& meta = entries_[key];
+        meta.key = key;
+        meta.players = std::clamp(players, 0, 4);
+        meta.rating = std::clamp(rating, 0, 10);
+        meta.description = description;
+        meta.user_edited = true;
+        save_to_disk_locked();
+    }
+    ++generation_;
+}
+
+bool MetadataStore::set_custom_cover(const Game& game, const std::string& source_image_path, std::string& error) {
+    const std::filesystem::path src = widen(source_image_path);
+    std::wstring ext = src.extension().wstring();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    if (ext != L".png" && ext != L".jpg" && ext != L".jpeg" && ext != L".bmp") {
+        error = "Unsupported image format (use PNG, JPG, or BMP).";
+        return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(covers_dir_, ec);
+    const std::string key = metadata_key(game);
+    const std::wstring dest_name = widen(sanitize_filename(key)) + L"_custom" + ext;
+    const std::filesystem::path dest = covers_dir_ / dest_name;
+
+    if (!CopyFileFromAppW(src.c_str(), dest.c_str(), FALSE)) {
+        error = "Cannot copy cover image (Windows error " + std::to_string(GetLastError()) + ").";
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        GameMetadata& meta = entries_[key];
+        meta.key = key;
+        meta.custom_cover = narrow(dest_name);
+        save_to_disk_locked();
+    }
+    ++generation_;
+    return true;
+}
+
+void MetadataStore::clear_custom_cover(const Game& game) {
+    const std::string key = metadata_key(game);
+    std::wstring old_file;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = entries_.find(key);
+        if (it == entries_.end() || it->second.custom_cover.empty()) return;
+        old_file = widen(it->second.custom_cover);
+        it->second.custom_cover.clear();
+        save_to_disk_locked();
+    }
+    if (!old_file.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(covers_dir_ / old_file, ec);
+    }
+    ++generation_;
+}
+
+std::filesystem::path MetadataStore::find_cover_locked(const Game& game) const {
+    const std::string key = metadata_key(game);
+    std::error_code ec;
+
+    auto it = entries_.find(key);
+    if (it != entries_.end() && !it->second.custom_cover.empty()) {
+        const auto p = covers_dir_ / widen(it->second.custom_cover);
+        if (std::filesystem::is_regular_file(p, ec)) return p;
+    }
+
+    static const wchar_t* const kExts[] = {L".png", L".jpg", L".jpeg", L".bmp"};
+    const std::wstring key_stem = widen(sanitize_filename(key));
+    for (const wchar_t* ext : kExts) {
+        const auto p = covers_dir_ / (key_stem + ext);
+        if (std::filesystem::is_regular_file(p, ec)) return p;
+    }
+
+    const std::wstring title_stem = widen(sanitize_filename(game.title));
+    if (title_stem != key_stem) {
+        for (const wchar_t* ext : kExts) {
+            const auto p = covers_dir_ / (title_stem + ext);
+            if (std::filesystem::is_regular_file(p, ec)) return p;
+        }
+    }
+    return {};
+}
+
+std::filesystem::path MetadataStore::find_cover_path(const Game& game) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return find_cover_locked(game);
+}
+
+void MetadataStore::request_scrape(const Game& game, bool force) {
+    if (!enable_network_) return;
+    const std::string key = metadata_key(game);
+    if (key.empty()) return;
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!force) {
+            auto it = entries_.find(key);
+            if (it != entries_.end() && it->second.scraped) return;
+        }
+        if (active_key_ == key || queued_keys_.count(key)) return;
+        queued_keys_.insert(key);
+        queue_.push_back({game, force});
+    }
+    cv_.notify_one();
+}
+
+bool MetadataStore::is_scraping(const std::string& key) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return active_key_ == key || queued_keys_.count(key) != 0;
+}
+
+bool MetadataStore::scraping_any() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !active_key_.empty() || !queue_.empty();
+}
+
+void MetadataStore::worker_loop() {
+#ifndef G64_SHELL_NO_HTTP
+    try {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    } catch (...) {
+    }
+#endif
+    while (!stop_.load()) {
+        ScrapeJob job;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            cv_.wait(lock, [this] { return stop_.load() || !queue_.empty(); });
+            if (stop_.load()) break;
+            // LIFO: most recently focused game downloads first.
+            job = std::move(queue_.back());
+            queue_.pop_back();
+            const std::string key = metadata_key(job.game);
+            queued_keys_.erase(key);
+            active_key_ = key;
+        }
+        scrape_one(job);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            active_key_.clear();
+        }
+    }
+}
+
+void MetadataStore::scrape_one(const ScrapeJob& job) {
+#ifdef G64_SHELL_NO_HTTP
+    (void)job;
+#else
+    const std::string key = metadata_key(job.game);
+    bool has_cover = false;
+    bool user_edited = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        has_cover = !find_cover_locked(job.game).empty();
+        auto it = entries_.find(key);
+        if (it != entries_.end()) user_edited = it->second.user_edited;
+    }
+
+    winrt::Windows::Web::Http::HttpClient client;
+    client.DefaultRequestHeaders().UserAgent().TryParseAdd(L"Gopher64-Xbox/0.1 (UWP)");
+
+    bool changed = false;
+
+    // 1. Cover from Libretro Thumbnails CDN (keyless).
+    if (!has_cover || job.force) {
+        const auto candidates = build_libretro_candidates(job.game);
+        for (const std::string& cand : candidates) {
+            if (stop_.load()) return;
+            const std::string url =
+                "https://thumbnails.libretro.com/Nintendo%20-%20Nintendo%2064/Named_Boxarts/" + url_encode(cand) + ".png";
+            const auto bytes = http_get_bytes(client, url);
+            if (!bytes) continue;
+            if (const char* ext = sniff_image_ext(*bytes)) {
+                const auto dest = covers_dir_ / (widen(sanitize_filename(key)) + widen(ext));
+                std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+                if (out) {
+                    out.write(bytes->data(), static_cast<std::streamsize>(bytes->size()));
+                    out.close();
+                    has_cover = true;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (stop_.load()) return;
+
+    // 2. Description (+ fallback thumbnail + player count hint) from Wikipedia API (keyless).
+    std::string wiki_title, wiki_extract, wiki_thumb;
+    const std::string query_title = clean_game_title(job.game.title);
+    if (!query_title.empty()) {
+        const std::string url =
+            "https://en.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrsearch=" +
+            url_encode(query_title + " Nintendo 64 video game") +
+            "&gsrlimit=1&prop=extracts|pageimages&exintro=1&explaintext=1&exchars=520&piprop=thumbnail&pithumbsize=512";
+        if (const auto body = http_get_bytes(client, url)) {
+            parse_wikipedia_response(*body, wiki_title, wiki_extract, wiki_thumb);
+        }
+    }
+
+    // Fallback cover from Wikipedia thumbnail if Libretro missed.
+    if ((!has_cover || job.force) && !wiki_thumb.empty() && !stop_.load()) {
+        if (const auto bytes = http_get_bytes(client, wiki_thumb)) {
+            if (const char* ext = sniff_image_ext(*bytes)) {
+                const auto dest = covers_dir_ / (widen(sanitize_filename(key)) + widen(ext));
+                std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+                if (out) {
+                    out.write(bytes->data(), static_cast<std::streamsize>(bytes->size()));
+                    out.close();
+                    has_cover = true;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        GameMetadata& meta = entries_[key];
+        meta.key = key;
+        if (!wiki_title.empty() && meta.display_title.empty()) meta.display_title = wiki_title;
+        if (!user_edited || job.force) {
+            if (!wiki_extract.empty()) meta.description = wiki_extract;
+            if (meta.players == 0) {
+                const int guessed = guess_players_from_text(wiki_extract);
+                if (guessed > 0) meta.players = guessed;
+            }
+        }
+        meta.scraped = true;
+        save_to_disk_locked();
+        changed = true;
+    }
+
+    if (changed) ++generation_;
+#endif
+}
+
+}  // namespace g64shell
