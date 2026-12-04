@@ -33,6 +33,8 @@ public:
     Library& operator=(const Library&) = delete;
 
     void add_folder(const std::string& folder);
+    void remove_folder(const std::string& folder);
+    std::vector<std::string> folders() const { return folders_; }
     void rescan();
     bool scanning() const { return scanning_.load(); }
     // Copies the game list when it changed since `generation`; returns the current generation.
@@ -51,15 +53,15 @@ private:
 };
 
 struct DirEntry {
-    enum class Kind { Drive, Folder, Rom, Image };
+    enum class Kind { Drive, Folder, Rom, Image, File };
     Kind kind;
     std::string name;  // UTF-8, as shown
     std::string path;  // absolute, UTF-8
 };
-enum class BrowseFilter { Roms, Images };
+enum class BrowseFilter { Roms, Images, GameBoyRom, GameBoySave };
 // Drives the app can enumerate (A: to Z:), e.g. "E:\".
 std::vector<DirEntry> list_drives();
-// Sub-folders, then matching files (ROMs or cover images), each sorted by name. Sets ok to false
+// Sub-folders, then matching files (ROMs, cover images, or Game Boy files), each sorted by name. Sets ok to false
 // when the folder cannot be opened (missing broadFileSystemAccess, unplugged drive...).
 std::vector<DirEntry> list_directory(const std::string& folder, bool& ok, BrowseFilter filter = BrowseFilter::Roms);
 bool is_archive(const std::string& path);
@@ -68,6 +70,9 @@ bool is_image(const std::string& path);
 // Copies `source` next to the staging ROM, keeping its extension (the core picks the zip/7z
 // loader from the extension). Returns the staged path, or an empty string and sets `error`.
 std::string stage_rom(const std::filesystem::path& local_root, const std::string& source, std::string& error);
+// Copies a Game Boy ROM or save into LocalState\transfer-pak\ so the Rust core can open it on UWP.
+std::string stage_transfer_pak_file(const std::filesystem::path& local_root, int player, bool is_ram,
+                                    const std::string& source, std::string& error);
 
 std::wstring widen(const std::string& text);
 std::string narrow(const std::wstring& text);

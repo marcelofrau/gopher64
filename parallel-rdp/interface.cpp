@@ -395,13 +395,52 @@ static ImageHandle create_message_image(Vulkan::Device &device, int width,
 
   SDL_Color fg = {255, 255, 255, 255};
 // UWP-PORT: dark pill backdrop so in-game toasts stay legible over bright N64 scenes (D-12)
+// UWP-PORT: compact Ymir-style floating rounded toast card (top-left, alpha-blended) (D-12)
 #ifdef GOPHER64_UWP
-  SDL_Color bg = {16, 20, 34, 255};
+  const int wrap_w = std::max(240, std::min<int>(width - 96, 860));
+  SDL_Surface *text =
+      TTF_RenderText_Blended_Wrapped(font, message, 0, fg, wrap_w);
+  if (!text)
+    return ImageHandle();
+  const int pad_l = 26, pad_r = 22, pad_y = 14, radius = 10;
+  const int tw = text->w + pad_l + pad_r;
+  const int th = text->h + pad_y * 2;
+  SDL_Surface *surface = SDL_CreateSurface(tw, th, SDL_PIXELFORMAT_ARGB8888);
+  if (!surface) {
+    SDL_DestroySurface(text);
+    return ImageHandle();
+  }
+  uint32_t *px = static_cast<uint32_t *>(surface->pixels);
+  const int stride = surface->pitch / 4;
+  for (int y = 0; y < th; ++y) {
+    for (int x = 0; x < tw; ++x) {
+      int dx = 0, dy = 0;
+      if (x < radius) dx = radius - x;
+      else if (x >= tw - radius) dx = x - (tw - radius - 1);
+      if (y < radius) dy = radius - y;
+      else if (y >= th - radius) dy = y - (th - radius - 1);
+      const int d2 = dx * dx + dy * dy;
+      if (d2 > radius * radius) {
+        px[y * stride + x] = 0x00000000u;
+      } else if (x < 7) {
+        px[y * stride + x] = 0xF5F8B800u; // N64 gold left accent bar (ARGB)
+      } else if (x == 0 || x == tw - 1 || y == 0 || y == th - 1 ||
+                 d2 >= (radius - 1) * (radius - 1)) {
+        px[y * stride + x] = 0x48FFFFFFu; // subtle translucent rim
+      } else {
+        px[y * stride + x] = 0xE6141D2Cu; // dark translucent navy pill (ARGB)
+      }
+    }
+  }
+  SDL_Rect dst = {pad_l, pad_y, text->w, text->h};
+  SDL_SetSurfaceBlendMode(text, SDL_BLENDMODE_BLEND);
+  SDL_BlitSurface(text, nullptr, surface, &dst);
+  SDL_DestroySurface(text);
 #else
   SDL_Color bg = {0, 0, 0, 0};
-#endif
   SDL_Surface *surface =
       TTF_RenderText_LCD_Wrapped(font, message, 0, fg, bg, width);
+#endif
   ImageCreateInfo info = ImageCreateInfo::immutable_2d_image(
       surface->w, surface->h, VK_FORMAT_B8G8R8A8_UNORM, false);
   ImageInitialData initial_data = {};
@@ -563,13 +602,16 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
   achievement_progress_indicator_image = Vulkan::ImageHandle();
   fps_image = Vulkan::ImageHandle();
   display_fps = false;
-// UWP-PORT: shortcut: FPS OSD always on (Xbox pad has no F1) + startup hotkey toast (D-07, D-12)
+// UWP-PORT: FPS OSD toggle via G64_SHOW_FPS (default on) + startup hotkey toast (D-07, D-12)
 #ifdef GOPHER64_UWP
-  display_fps = true;
+  {
+    const char *show_fps = std::getenv("G64_SHOW_FPS");
+    display_fps = !(show_fps && show_fps[0] == '0');
+  }
   {
     const char *title = std::getenv("G64_GAME_TITLE");
     std::string hint = (title && *title) ? (std::string(title) + "\n") : std::string();
-    hint += "View + Menu: Exit to Gopher64  |  View + LB/RB: Save/Load";
+    hint += "View: Menu  |  View + LB/RB: Save / Load";
     messages.push(Message{hint, static_cast<uint64_t>(MESSAGE_LONG), Vulkan::ImageHandle()});
   }
 #endif
@@ -805,6 +847,19 @@ static void render_frame(Vulkan::Device &device) {
       }
       cmd->set_texture(0, 0, message->image->get_view(),
                        Vulkan::StockSampler::NearestClamp);
+// UWP-PORT: top-left floating Ymir-style toast with alpha blending (D-12)
+#ifdef GOPHER64_UWP
+      vp.x = floor(vp.x + 28.0f);
+      vp.y = floor(vp.y + 24.0f);
+      vp.height = message->image->get_height();
+      vp.width = message->image->get_width();
+      cmd->set_viewport(vp);
+      cmd->set_blend_enable(true);
+      cmd->set_blend_factors(VK_BLEND_FACTOR_SRC_ALPHA,
+                             VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+      cmd->draw(3);
+      cmd->set_opaque_state();
+#else
       vp.x = floor(vp.x + (vp.width - message->image->get_width()) / 2);
       vp.y = vp.y + vp.height - message->image->get_height();
       vp.height = message->image->get_height();
@@ -812,6 +867,7 @@ static void render_frame(Vulkan::Device &device) {
       cmd->set_viewport(vp);
 
       cmd->draw(3);
+#endif
     } else if (achievement_progress_indicator_image) {
       draw_indicator(cmd, achievement_progress_indicator_image, vp);
     } else if (achievement_challenge_indicator_image &&

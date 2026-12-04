@@ -50,6 +50,22 @@ bool is_image_ext(const std::wstring& name) {
     return ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".bmp";
 }
 
+bool is_gb_rom_ext(const std::wstring& name) {
+    const auto dot = name.find_last_of(L'.');
+    if (dot == std::wstring::npos) return false;
+    std::wstring ext = name.substr(dot);
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    return ext == L".gb" || ext == L".gbc";
+}
+
+bool is_gb_save_ext(const std::wstring& name) {
+    const auto dot = name.find_last_of(L'.');
+    if (dot == std::wstring::npos) return false;
+    std::wstring ext = name.substr(dot);
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    return ext == L".sav" || ext == L".ram";
+}
+
 bool is_raw_n64_rom(const std::wstring& name) {
     const auto dot = name.find_last_of(L'.');
     if (dot == std::wstring::npos) return false;
@@ -211,6 +227,15 @@ void Library::add_folder(const std::string& folder) {
     rescan();
 }
 
+void Library::remove_folder(const std::string& folder) {
+    auto it = std::find(folders_.begin(), folders_.end(), folder);
+    if (it == folders_.end()) return;
+    folders_.erase(it);
+    std::ofstream file(folders_file_, std::ios::trunc);
+    for (const auto& entry : folders_) file << entry << '\n';
+    rescan();
+}
+
 void Library::rescan() {
     join();
     scanning_ = true;
@@ -285,6 +310,8 @@ std::vector<DirEntry> list_directory(const std::string& folder, bool& ok, Browse
         if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) folders.push_back({DirEntry::Kind::Folder, narrow(name), path});
         else if (filter == BrowseFilter::Roms && is_rom(name)) files.push_back({DirEntry::Kind::Rom, narrow(name), path});
         else if (filter == BrowseFilter::Images && is_image_ext(name)) files.push_back({DirEntry::Kind::Image, narrow(name), path});
+        else if (filter == BrowseFilter::GameBoyRom && is_gb_rom_ext(name)) files.push_back({DirEntry::Kind::File, narrow(name), path});
+        else if (filter == BrowseFilter::GameBoySave && is_gb_save_ext(name)) files.push_back({DirEntry::Kind::File, narrow(name), path});
     } while (FindNextFileW(find, &data));
     FindClose(find);
     auto by_name = [](const DirEntry& a, const DirEntry& b) { return _stricmp(a.name.c_str(), b.name.c_str()) < 0; };
@@ -305,6 +332,25 @@ std::string stage_rom(const std::filesystem::path& local_root, const std::string
     SetFileAttributesW(destination.c_str(), FILE_ATTRIBUTE_NORMAL);
     if (!CopyFileFromAppW(source_path.c_str(), destination.c_str(), FALSE)) {
         error = "Cannot copy the ROM (Windows error " + std::to_string(GetLastError()) + ").";
+        return {};
+    }
+    SetFileAttributesW(destination.c_str(), FILE_ATTRIBUTE_NORMAL);
+    return narrow(destination.wstring());
+}
+
+std::string stage_transfer_pak_file(const std::filesystem::path& local_root, int player, bool is_ram,
+                                    const std::string& source, std::string& error) {
+    const std::filesystem::path source_path = widen(source);
+    const auto folder = local_root / L"transfer-pak";
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    const std::wstring ext = source_path.extension().wstring();
+    const std::wstring name =
+        L"p" + std::to_wstring(player + 1) + (is_ram ? L"_save" : L"_rom") + (ext.empty() ? (is_ram ? L".sav" : L".gb") : ext);
+    const auto destination = folder / name;
+    SetFileAttributesW(destination.c_str(), FILE_ATTRIBUTE_NORMAL);
+    if (!CopyFileFromAppW(source_path.c_str(), destination.c_str(), FALSE)) {
+        error = "Cannot copy Transfer Pak file (Windows error " + std::to_string(GetLastError()) + ").";
         return {};
     }
     SetFileAttributesW(destination.c_str(), FILE_ATTRIBUTE_NORMAL);

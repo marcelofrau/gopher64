@@ -320,6 +320,104 @@ pub unsafe extern "C" fn gopher64_uwp_config_set_int(pointer: *const c_char, val
     true
 }
 
+/// Read a string setting by JSON pointer, e.g. "/input/gb_rom_path/0". Caller frees with
+/// `gopher64_uwp_string_free`. Returns null if the pointer does not resolve to a string.
+///
+/// # Safety
+/// `pointer` must be a valid NUL-terminated C string or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gopher64_uwp_config_get_str(pointer: *const c_char) -> *mut c_char {
+    if pointer.is_null() {
+        set_last_error("config_get_str: null pointer".to_string());
+        return std::ptr::null_mut();
+    }
+    let pointer = unsafe { CStr::from_ptr(pointer) }.to_string_lossy();
+    let Some(value) = config_value()
+        .pointer(&pointer)
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+    else {
+        set_last_error(format!("config_get_str: no string setting at {pointer}"));
+        return std::ptr::null_mut();
+    };
+    match CString::new(value) {
+        Ok(cstring) => cstring.into_raw(),
+        Err(err) => {
+            set_last_error(format!("config_get_str: {err}"));
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Write a string setting by JSON pointer (validated by deserializing `Config`).
+///
+/// # Safety
+/// `pointer` and `value` must be valid NUL-terminated C strings or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gopher64_uwp_config_set_str(
+    pointer: *const c_char,
+    value: *const c_char,
+) -> bool {
+    if pointer.is_null() || value.is_null() {
+        set_last_error("config_set_str: null argument".to_string());
+        return false;
+    }
+    let pointer = unsafe { CStr::from_ptr(pointer) }.to_string_lossy();
+    let value = unsafe { CStr::from_ptr(value) }
+        .to_string_lossy()
+        .into_owned();
+    let mut root = config_value();
+    let Some(slot) = root.pointer_mut(&pointer) else {
+        set_last_error(format!("config_set_str: no setting at {pointer}"));
+        return false;
+    };
+    if !slot.is_string() {
+        set_last_error(format!(
+            "config_set_str: setting at {pointer} is not a string"
+        ));
+        return false;
+    }
+    *slot = serde_json::Value::String(value);
+    let config = match serde_json::from_value::<crate::ui::config::Config>(root) {
+        Ok(config) => config,
+        Err(err) => {
+            set_last_error(format!("config_set_str: {err}"));
+            return false;
+        }
+    };
+    let text = match serde_json::to_string_pretty(&config) {
+        Ok(text) => text,
+        Err(err) => {
+            set_last_error(format!("config_set_str: {err}"));
+            return false;
+        }
+    };
+    let dir = crate::ui::get_dirs().config_dir;
+    let temp = dir.join("config.json.tmp");
+    if let Err(err) = std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::write(&temp, text))
+        .and_then(|_| std::fs::rename(&temp, dir.join("config.json")))
+    {
+        set_last_error(format!("config_set_str: {err}"));
+        return false;
+    }
+    true
+}
+
+/// Reset emulator settings to upstream defaults by removing `config.json`.
+#[unsafe(no_mangle)]
+pub extern "C" fn gopher64_uwp_config_reset() -> bool {
+    let path = crate::ui::get_dirs().config_dir.join("config.json");
+    match std::fs::remove_file(&path) {
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+        Err(err) => {
+            set_last_error(format!("config_reset: {err}"));
+            false
+        }
+    }
+}
+
 // --- Cheats C ABI for the gamepad shell (P5) ---------------------------------
 
 fn cheats_db() -> &'static crate::cheats::Cheat {
@@ -561,5 +659,40 @@ pub unsafe extern "C" fn gopher64_uwp_cheats_clear(crc: *const c_char) -> bool {
             cheats.cheats.remove(crc_str.as_ref());
         }
     }
+    true
+}
+
+// --- RetroAchievements ROM helper C ABI for the gamepad shell (P5) -----------
+
+pub type RomBytesCallback = unsafe extern "C" fn(*const u8, usize, *mut std::ffi::c_void);
+
+/// Load and byte-swap a local ROM file (.z64/.v64/.n64/.bin/.zip/.7z) to big-endian .z64 bytes
+/// via `device::get_rom_contents` and pass the buffer to `callback` so the shell can compute
+/// the RetroAchievements MD5 hash for compressed archives.
+///
+/// # Safety
+/// `path` must be a valid NUL-terminated UTF-8 C string or null; `callback` must tolerate
+/// receiving `userdata`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gopher64_uwp_with_rom_bytes(
+    path: *const c_char,
+    callback: Option<RomBytesCallback>,
+    userdata: *mut std::ffi::c_void,
+) -> bool {
+    if path.is_null() {
+        set_last_error("with_rom_bytes: null path".to_string());
+        return false;
+    }
+    let Some(callback) = callback else {
+        set_last_error("with_rom_bytes: null callback".to_string());
+        return false;
+    };
+    let path_str = unsafe { CStr::from_ptr(path) }.to_string_lossy();
+    let file_path = std::path::PathBuf::from(path_str.as_ref());
+    let Some(contents) = crate::device::get_rom_contents(&file_path) else {
+        set_last_error("with_rom_bytes: could not extract ROM contents".to_string());
+        return false;
+    };
+    unsafe { callback(contents.as_ptr(), contents.len(), userdata) };
     true
 }

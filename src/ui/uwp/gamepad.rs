@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::ui;
 
 static START_PRESSED: AtomicBool = AtomicBool::new(false);
+static VIEW_HELD: AtomicBool = AtomicBool::new(false);
+static VIEW_COMBO_USED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn configure_hints() {
     unsafe {
@@ -51,6 +53,8 @@ pub(crate) fn auto_bind_player_one(ui: &mut ui::Ui, id: sdl3_sys::joystick::SDL_
 
 pub(crate) fn initialize(ui: &mut ui::Ui) {
     START_PRESSED.store(false, Ordering::Relaxed);
+    VIEW_HELD.store(false, Ordering::Relaxed);
+    VIEW_COMBO_USED.store(false, Ordering::Relaxed);
     let joysticks = ui::input::get_joysticks();
     let gamepads = joysticks
         .iter()
@@ -68,6 +72,8 @@ pub(crate) fn initialize(ui: &mut ui::Ui) {
 pub(crate) fn disconnected(channel: usize) {
     if channel == 0 {
         START_PRESSED.store(false, Ordering::Relaxed);
+        VIEW_HELD.store(false, Ordering::Relaxed);
+        VIEW_COMBO_USED.store(false, Ordering::Relaxed);
         super::entry::log("input: player 1 gamepad disconnected");
     }
 }
@@ -94,5 +100,29 @@ pub(crate) fn trace_start(
         ));
     } else if !pressed {
         START_PRESSED.store(false, Ordering::Relaxed);
+    }
+
+    // N64 has no Select/View button: tapping View alone exits back to the Gopher64 menu,
+    // while holding View + LB/RB/etc. still triggers save/load state combos without exiting.
+    let view_pressed = !controller.is_null()
+        && unsafe {
+            sdl3_sys::gamepad::SDL_GetGamepadButton(
+                controller,
+                sdl3_sys::gamepad::SDL_GAMEPAD_BUTTON_BACK,
+            )
+        };
+    if view_pressed {
+        VIEW_HELD.store(true, Ordering::Relaxed);
+        if (keys & 0xFFFF) != 0 {
+            VIEW_COMBO_USED.store(true, Ordering::Relaxed);
+        }
+    } else if VIEW_HELD.swap(false, Ordering::Relaxed) {
+        let combo = VIEW_COMBO_USED.swap(false, Ordering::Relaxed);
+        if !combo {
+            let mut event: sdl3_sys::events::SDL_Event = Default::default();
+            event.user.r#type = u32::from(sdl3_sys::events::SDL_EVENT_USER);
+            event.user.code = 3; // exit game
+            unsafe { sdl3_sys::events::SDL_PushEvent(&mut event) };
+        }
     }
 }

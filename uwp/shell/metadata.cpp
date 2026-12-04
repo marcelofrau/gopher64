@@ -600,6 +600,34 @@ void MetadataStore::clear_custom_cover(const Game& game) {
     ++generation_;
 }
 
+void MetadataStore::clear_auto_cache() {
+    std::set<std::wstring> keep_custom;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        queue_.clear();
+        queued_keys_.clear();
+        attempted_keys_.clear();
+        for (auto it = entries_.begin(); it != entries_.end();) {
+            if (!it->second.custom_cover.empty()) keep_custom.insert(widen(it->second.custom_cover));
+            if (it->second.user_edited || !it->second.custom_cover.empty()) {
+                it->second.scraped = false;
+                ++it;
+            } else {
+                it = entries_.erase(it);
+            }
+        }
+        save_to_disk_locked();
+    }
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(covers_dir_, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        if (keep_custom.count(entry.path().filename().wstring()) == 0) {
+            std::filesystem::remove(entry.path(), ec);
+        }
+    }
+    ++generation_;
+}
+
 std::filesystem::path MetadataStore::find_cover_locked(const Game& game) const {
     const std::string key = metadata_key(game);
     std::error_code ec;

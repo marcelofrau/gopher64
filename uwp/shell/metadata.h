@@ -55,6 +55,8 @@ public:
     // Copies `source_image_path` into LocalState/covers/ so it persists if a USB drive is removed.
     bool set_custom_cover(const Game& game, const std::string& source_image_path, std::string& error);
     void clear_custom_cover(const Game& game);
+    // Clears auto-downloaded covers & scraped flags (preserves user custom covers & user-edited metadata).
+    void clear_auto_cache();
 
     // Resolves the best available cover image on disk (custom > key > title), or empty if none.
     std::filesystem::path find_cover_path(const Game& game) const;
