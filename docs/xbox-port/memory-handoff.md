@@ -884,3 +884,77 @@ below. Never delete history.
 - **Next (user):** same as the previous entry (Dozen DLLs -> `build-host.ps1` -> F5 PC, then Xbox);
   on Xbox check that E:\ (USB) shows in Browse and lists folders. If no drive is listed on PC, allow
   Gopher64 in Settings > Privacy & security > File system.
+
+## 2026-12-04 - YODA: accurate 48-quad 3D N64 "N" emblem geometry and face colours
+
+- **Intent:** replace the first-slice `uwp/shell/logo3d.cpp` prism approximation (which placed the
+  slanted bar beside the pillar top/bottom, creating wide L-shaped yellow shelves, internal faces,
+  and all-red slanted faces) with the canonical 48-quad N64 3D emblem topology and colours from the
+  user's reference FBX (`docs/assets/3dmodels/n64-logo`, kept untracked) and Zurich Extra Black
+  stem proportions (`docs/assets/fonts/zurich-extra-black-opentype_ufonts.com.otf`, 718x720 bounds,
+  227-unit stems = 31.6% width).
+- **Changes (`uwp/shell/logo3d.cpp`, `uwp/shell/tests/logo3d_preview.cpp`, port-owned):**
+  - Exact 4-fold symmetric 48-quad watertight exterior shell (`kOuter = 1.0`, `kInner = 0.35793`,
+    `kThick = 0.64207`, `kHalfH = 1.05164`): four square yellow pillar caps on top and bottom,
+    diagonal bars joining the inner pillar walls from `[0, +kHalfH]` to `[-kHalfH, 0]` with no
+    horizontal shelf on top, and canonical asymmetric slant colours (Red top / Blue bottom on Green
+    sides; Green top / Red bottom on Blue sides). Verified 48/48 exact quad+material set equality
+    against `Cube.007` in the reference FBX.
+  - Painter's-sort fix for `ImDrawList` (no Z-buffer): outer bounding-box faces (`hull = true`) sort
+    after interior notch faces (guaranteed unoccluded by convexity), with `6x3` face subdivision;
+    `pixels = size / 3.5f` keeps the taller emblem strictly within `size` so the bottom-right corner
+    spinner (`1822, 1000`, `150 px`) no longer clips at `y = 1080`.
+- **Tests on YODA:**
+  - `logo3d_preview.exe`: PASS (all 6 frames + bounding-box self-check).
+  - Scratch 36-angle (`0..360 deg`) pixel comparison against an exact per-pixel Z-buffer: PASS
+    (`0 px` interior mismatch across all 36 angles).
+  - UWP MSBuild `ClCompile` of `uwp/shell/logo3d.cpp` (`Release|x64`): verified below.
+  - Full `shell-preview.ps1` ran cleanly before concurrent unstaged `MetadataStore` edits in the
+    working tree; live UWP app on PC/Xbox remains untested in this step.
+- **Remaining:** finish any in-progress shell metadata work in the working tree, run `build-host.ps1`,
+  and verify the boot/corner/watermark 3D N on PC and Xbox.
+
+## 2026-12-04 - YODA: P5 shell auto-scraped covers/metadata, Game Details card & custom cover picker
+
+- **Intent:** add Ymir-style automatic cover and metadata downloading to the P5 UWP shell, plus a
+  Game Details space on the main screen (players, rating, description) and per-game editing /
+  custom cover browsing, without touching `logo3d.*` (concurrent agent work) or any upstream files.
+- **Prior-art check (`../Ymir`):** Ymir uses keyless Libretro Thumbnails CDN + Wikipedia API over
+  WinRT `Windows::Web::Http::HttpClient` on a dedicated background LIFO thread (not TheGamesDB,
+  which requires an API key and monthly quota). Reapplied the same keyless pattern for N64.
+- **Changes (all port-owned, 0 upstream files touched):**
+  - `uwp/shell/library.{h,cpp}`: added `parse_n64_header()` for `.z64`/`.v64`/`.n64` 64-byte headers
+    during background scan (`cart_id`, `region`, `internal_name`); added `BrowseFilter::Images` and
+    `is_image()` (`.png`/`.jpg`/`.jpeg`/`.bmp`) to `list_directory()`.
+  - `uwp/shell/metadata.{h,cpp}`: new `MetadataStore` backed by `LocalState\shell-metadata.json`
+    (zero external JSON/TOML deps) and `LocalState\covers\`. Background LIFO worker queries
+    Libretro `Nintendo - Nintendo 64/Named_Boxarts/` (exact No-Intro stem -> cleaned title +
+    header region -> USA/Europe/Japan fallbacks) and Wikipedia API (extract, thumbnail fallback,
+    player-count heuristic). Supports user overrides (`players`, `rating`, `description`) and
+    per-game custom covers copied into `LocalState\covers\` via `CopyFileFromAppW`.
+  - `uwp/shell/shell.{h,cpp}`: added WIC image fallback (`load_surface_wic`) so JPG/BMP/PNG covers
+    load alongside PNG; adjusted grid height (`kGridY=158, kGridH=505`) for two clean rows above a
+    new Game Details Card (`Players`, `Rating`, `Region/ID`, wrapped `Description`, control hints);
+    added `Page::GameDetails` (opened with `Y`/`F2`, refresh with `X`/`F5`) for editing Players
+    (1-4), Rating (0.5-5.0), Description (inline multiline editor), browsing/picking a custom cover
+    (`BrowserMode::PickCover`), refreshing metadata, clearing custom cover, or launching; added
+    `Action::PickCover` fallback.
+  - `uwp/host/main.cpp`: wired `Action::PickCover` to WinRT `FileOpenPicker` (`.png`/`.jpg`/`.jpeg`/`.bmp`)
+    copying into staging and calling `shell->apply_picked_cover()`.
+  - `uwp/gopher64-uwp.vcxproj`: added `shell\metadata.cpp`, `windowscodecs.lib;ole32.lib`, and
+    `NOMINMAX;_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS`.
+  - `uwp/shell/tests/metadata_test.cpp`, `uwp/shell/tests/shell_preview.cpp`, `scripts/uwp/shell-preview.ps1`:
+    added unit tests and preview captures (`shell-07-home.png`, `shell-08-game-details.png`).
+- **Tests on YODA:**
+  - `metadata_test.exe`: PASS (all assertions: `.z64`/`.v64`/`.n64` header parsing, title cleaning,
+    Libretro candidates, Wikipedia JSON parsing, player-count heuristic, JSON round-trip, custom
+    cover set/find/clear).
+  - `scripts/uwp/shell-preview.ps1`: PASS (14 PNGs rendered; visually verified `shell-07-home.png`
+    and `shell-08-game-details.png` for layout and zero logo overlap).
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipRust`: PASS (0 errors; MSIX
+    `gopher64-uwp_0.2529.974.18390_x64.msix`, SHA-256 `F9614E87...`).
+  - `g64-fidelity`: PASS (0 upstream files modified).
+- **Untested:** live HTTP downloads (Libretro CDN + Wikipedia API), inline Xbox virtual keyboard
+  for description editing, and WinRT `FileOpenPicker` cover fallback on PC/Xbox runtime.
+- **Remaining:** user F5 test on PC and Xbox (`F:\workspace\gopher64\Gopher64UWP.slnx`, Release|x64)
+  to verify live cover/metadata fetching, `Y` details editing, and custom cover browsing.

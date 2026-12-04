@@ -81,10 +81,24 @@ int main(int argc, char** argv) {
     ImDrawList* draw_list = ImGui::GetForegroundDrawList();
     for (int i = 0; i < kFrames; ++i) {
         const float yaw = g64shell::kLogoFrontYaw + i * (3.14159265f / 2.0f / kFrames) * 2.0f;
-        g64shell::draw_n_logo(draw_list, ImVec2(kCell * (i + 0.5f), kCell * 0.5f), kCell * 0.8f, yaw,
-                              g64shell::kLogoFrontPitch);
+        const ImVec2 top_center(kCell * (i + 0.5f), kCell * 0.5f);
+        const float logo_size = kCell * 0.8f;
+        const int before = draw_list->VtxBuffer.Size;
+        g64shell::draw_n_logo(draw_list, top_center, logo_size, yaw, g64shell::kLogoFrontPitch);
+        if (draw_list->VtxBuffer.Size == before) {
+            std::fprintf(stderr, "frame %d emitted no vertices\n", i);
+            return 1;
+        }
+        for (int v = before; v < draw_list->VtxBuffer.Size; ++v) {
+            const ImVec2 p = draw_list->VtxBuffer[v].pos;
+            if (std::fabs(p.x - top_center.x) > logo_size * 0.5f + 1.0f ||
+                std::fabs(p.y - top_center.y) > logo_size * 0.5f + 1.0f) {
+                std::fprintf(stderr, "frame %d vertex (%.1f, %.1f) exceeds size %.1f\n", i, p.x, p.y, logo_size);
+                return 1;
+            }
+        }
         // Second row: the watermark tint and a half fade to black.
-        g64shell::draw_n_logo(draw_list, ImVec2(kCell * (i + 0.5f), kCell * 1.5f), kCell * 0.8f, yaw,
+        g64shell::draw_n_logo(draw_list, ImVec2(kCell * (i + 0.5f), kCell * 1.5f), logo_size, yaw,
                               g64shell::kLogoFrontPitch, i % 2 ? IM_COL32(255, 255, 255, 255) : IM_COL32(0, 0, 0, 255),
                               i % 2 ? 0.9f : 0.5f);
     }
