@@ -83,6 +83,7 @@
     <Image Include="$(Gopher64Root)docs\assets\exported\**\*.png"><DeploymentContent>true</DeploymentContent><Link>shell\%(RecursiveDir)%(Filename)%(Extension)</Link></Image>
     <Image Include="$(Gopher64Root)docs\assets\tela\*.png"><DeploymentContent>true</DeploymentContent><Link>shell\browser\%(Filename)%(Extension)</Link></Image>
     <None Include="$(Gopher64Root)docs\assets\fonts\ChiKareGo2.ttf"><DeploymentContent>true</DeploymentContent><Link>shell\fonts\ChiKareGo2.ttf</Link></None>
+    <None Include="$(Gopher64Root)docs\assets\fonts\contm.ttf"><DeploymentContent>true</DeploymentContent><Link>shell\fonts\contm.ttf</Link></None>
     <None Include="$(Gopher64Root)out\uwp-deps\bin\SDL3.dll"><DeploymentContent>true</DeploymentContent></None>
     <None Include="$(Gopher64Root)out\uwp-deps\bin\SDL3_ttf.dll"><DeploymentContent>true</DeploymentContent></None>
     <None Include="$(Gopher64DozenDir)\vulkan_dzn.dll"><DeploymentContent>true</DeploymentContent></None>

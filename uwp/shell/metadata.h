@@ -66,6 +66,8 @@ public:
 
     // Incremented whenever metadata or cover files change.
     uint64_t generation() const { return generation_.load(); }
+    // Drains keys whose covers changed since last call (so Shell only reloads those textures).
+    std::vector<std::string> take_updated_cover_keys();
 
 private:
     struct ScrapeJob {
@@ -88,6 +90,8 @@ private:
     std::map<std::string, GameMetadata> entries_;
     std::vector<ScrapeJob> queue_;  // LIFO stack
     std::set<std::string> queued_keys_;
+    std::set<std::string> attempted_keys_;  // per-session guard so missing covers retry on next launch
+    std::vector<std::string> updated_cover_keys_;
     std::string active_key_;
     std::condition_variable cv_;
     std::thread worker_;

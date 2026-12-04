@@ -20,7 +20,25 @@ bool is_rom(const std::wstring& name) {
     if (dot == std::wstring::npos) return false;
     std::wstring ext = name.substr(dot);
     std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
-    return ext == L".z64" || ext == L".n64" || ext == L".v64" || ext == L".zip" || ext == L".7z";
+    return ext == L".z64" || ext == L".n64" || ext == L".v64" || ext == L".bin" || ext == L".zip" || ext == L".7z";
+}
+
+std::string region_from_filename(const std::string& title) {
+    if (title.find("(USA") != std::string::npos || title.find("(U)") != std::string::npos ||
+        title.find(", USA)") != std::string::npos) {
+        return "USA";
+    }
+    if (title.find("(Europe") != std::string::npos || title.find("(E)") != std::string::npos ||
+        title.find(", Europe)") != std::string::npos) {
+        return "Europe";
+    }
+    if (title.find("(Japan") != std::string::npos || title.find("(J)") != std::string::npos) {
+        return "Japan";
+    }
+    if (title.find("(Australia") != std::string::npos) {
+        return "Australia";
+    }
+    return {};
 }
 
 bool is_image_ext(const std::wstring& name) {
@@ -67,6 +85,7 @@ void scan(const std::wstring& folder, int depth, const std::atomic<bool>& stop, 
             game.title = narrow(name.substr(0, name.find_last_of(L'.')));
             game.path = narrow(path);
             if (is_raw_n64_rom(name)) read_rom_header(path, game);
+            if (game.region.empty()) game.region = region_from_filename(game.title);
             out.push_back(std::move(game));
         }
     } while (!stop.load() && FindNextFileW(find, &data));

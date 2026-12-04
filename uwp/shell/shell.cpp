@@ -61,12 +61,108 @@ constexpr MenuItem kMenu[] = {
 };
 constexpr int kMenuCount = static_cast<int>(sizeof(kMenu) / sizeof(kMenu[0]));
 
-// Grid geometry of the concept, canvas pixels (bottom strip reserved for the Game Details card).
-constexpr float kGridX = 440, kGridY = 158, kGridW = 1350, kGridH = 505;
-constexpr float kTileW = 300, kTileH = 207, kStepX = 335, kStepY = 245, kTilePadX = 16, kTilePadY = 20;
+// Grid geometry of the concept, canvas pixels (bottom strip reserved for the Game Details card;
+// generous top/bottom padding keeps the 22px yellow focus ring unclipped at row 0 and bottom row).
+constexpr float kGridX = 434, kGridY = 140, kGridW = 1364, kGridH = 516;
+constexpr float kTileW = 300, kTileH = 207, kStepX = 335, kStepY = 250, kTilePadX = 22, kTilePadY = 26;
 constexpr int kColumns = 4;
 // InvisibleButton opts out of gamepad/keyboard navigation unless asked (ImGui 1.92+).
 constexpr ImGuiButtonFlags kNav = ImGuiButtonFlags_EnableNav;
+
+enum class PadBtn { A, B, X, Y, DPad, LeftRight };
+
+struct ButtonHint {
+    PadBtn button;
+    const char* label;
+};
+
+// Procedural Xbox controller button glyphs (mirrors Ymir's glossy disc/d-pad legend style).
+float draw_pad_btn(ImDrawList* draw, ImFont* font, ImVec2 pos, float h, PadBtn btn, float alpha) {
+    const ImU32 dark_rim = IM_COL32(28, 34, 52, static_cast<int>(240 * alpha));
+    const ImU32 shine = IM_COL32(255, 255, 255, static_cast<int>(95 * alpha));
+    const ImU32 white = IM_COL32(255, 255, 255, static_cast<int>(255 * alpha));
+    const ImU32 dark_ink = IM_COL32(40, 30, 0, static_cast<int>(255 * alpha));
+
+    if (btn == PadBtn::DPad || btn == PadBtn::LeftRight) {
+        const float w = h;
+        const ImVec2 c(pos.x + w * 0.5f, pos.y + h * 0.5f);
+        const float arm = h * 0.44f;
+        const float thick = h * 0.17f;
+        const ImU32 body = IM_COL32(55, 64, 86, static_cast<int>(255 * alpha));
+        const ImU32 hi = IM_COL32(248, 184, 0, static_cast<int>(255 * alpha));
+        draw->AddRectFilled(ImVec2(c.x - arm, c.y - thick), ImVec2(c.x + arm, c.y + thick),
+                            btn == PadBtn::LeftRight ? hi : body, thick * 0.45f);
+        draw->AddRectFilled(ImVec2(c.x - thick, c.y - arm), ImVec2(c.x + thick, c.y + arm), body, thick * 0.45f);
+        draw->AddRect(ImVec2(c.x - arm, c.y - thick), ImVec2(c.x + arm, c.y + thick), dark_rim, thick * 0.45f, 0, 1.5f);
+        draw->AddRect(ImVec2(c.x - thick, c.y - arm), ImVec2(c.x + thick, c.y + arm), dark_rim, thick * 0.45f, 0, 1.5f);
+        draw->AddCircleFilled(c, thick * 0.55f, IM_COL32(34, 40, 56, static_cast<int>(255 * alpha)));
+        return w;
+    }
+
+    const float r = h * 0.48f;
+    const ImVec2 c(pos.x + r, pos.y + h * 0.5f);
+    ImU32 fill = IM_COL32(60, 178, 72, static_cast<int>(255 * alpha));
+    ImU32 text_col = white;
+    const char* letter = "A";
+    switch (btn) {
+    case PadBtn::A: fill = IM_COL32(52, 168, 64, static_cast<int>(255 * alpha)); letter = "A"; break;
+    case PadBtn::B: fill = IM_COL32(220, 48, 42, static_cast<int>(255 * alpha)); letter = "B"; break;
+    case PadBtn::X: fill = IM_COL32(38, 118, 224, static_cast<int>(255 * alpha)); letter = "X"; break;
+    case PadBtn::Y: fill = IM_COL32(246, 190, 18, static_cast<int>(255 * alpha)); letter = "Y"; text_col = dark_ink; break;
+    default: break;
+    }
+    draw->AddCircleFilled(ImVec2(c.x, c.y + 1.5f), r, IM_COL32(0, 0, 0, static_cast<int>(60 * alpha)));
+    draw->AddCircleFilled(c, r, fill);
+    draw->AddCircleFilled(ImVec2(c.x, c.y - r * 0.28f), r * 0.62f, shine);
+    draw->AddCircle(c, r, dark_rim, 0, 1.6f);
+    const float fsz = h * 0.68f;
+    const ImVec2 tsz = font->CalcTextSizeA(fsz, FLT_MAX, 0.0f, letter);
+    draw->AddText(font, fsz, ImVec2(c.x - tsz.x * 0.5f, c.y - tsz.y * 0.52f), text_col, letter);
+    return r * 2.0f;
+}
+
+void draw_hint_bar(ImDrawList* draw, ImFont* font, ImVec2 pos, float scale, float alpha,
+                   std::initializer_list<ButtonHint> hints) {
+    float x = pos.x;
+    const float btn_h = 28.0f * scale;
+    const float fsz = 25.0f * scale;
+    const ImU32 text_col = IM_COL32(40, 52, 80, static_cast<int>(215 * alpha));
+    for (const ButtonHint& h : hints) {
+        const float bw = draw_pad_btn(draw, font, ImVec2(x, pos.y), btn_h, h.button, alpha);
+        x += bw + 8.0f * scale;
+        const ImVec2 tsz = font->CalcTextSizeA(fsz, FLT_MAX, 0.0f, h.label);
+        draw->AddText(font, fsz, ImVec2(x, pos.y + (btn_h - tsz.y) * 0.5f), text_col, h.label);
+        x += tsz.x + 26.0f * scale;
+    }
+}
+
+void draw_cover_art(ImDrawList* draw, SDL_Texture* tex, float tw, float th, ImVec2 min, ImVec2 max, float round,
+                    ImU32 tint) {
+    const float bw = max.x - min.x;
+    const float bh = max.y - min.y;
+    if (tw <= 0.0f || th <= 0.0f || bw <= 0.0f || bh <= 0.0f) {
+        draw->AddImageRounded(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(tex)), min, max, ImVec2(0, 0),
+                              ImVec2(1, 1), tint, round);
+        return;
+    }
+    const float src_aspect = tw / th;
+    const float dst_aspect = bw / bh;
+    // If aspect ratio is close (standard landscape N64 boxart), fill edge-to-edge cleanly.
+    if (src_aspect >= dst_aspect * 0.85f && src_aspect <= dst_aspect * 1.18f) {
+        draw->AddImageRounded(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(tex)), min, max, ImVec2(0, 0),
+                              ImVec2(1, 1), tint, round);
+        return;
+    }
+    // Portrait / unusual boxart: letterbox inside a dark rounded frame so it never stretches.
+    const int alpha = static_cast<int>((tint >> 24) & 0xFF);
+    draw->AddRectFilled(min, max, IM_COL32(22, 28, 44, alpha), round);
+    const float k = std::min(bw / tw, bh / th);
+    const float w = tw * k, h = th * k;
+    const ImVec2 p0(min.x + (bw - w) * 0.5f, min.y + (bh - h) * 0.5f);
+    const ImVec2 p1(p0.x + w, p0.y + h);
+    draw->AddImageRounded(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(tex)), p0, p1, ImVec2(0, 0),
+                          ImVec2(1, 1), tint, std::min(round, 4.0f));
+}
 
 std::string format_players(int players) {
     if (players <= 0) return "Not set";
@@ -169,16 +265,22 @@ Shell::Shell(SDL_Renderer* renderer, ShellOptions options)
     for (const char* name : {"folder", "folder-games", "home", "drive", "rom", "archive", "computer", "go-up"})
         tela_[name] = load(root / L"browser" / (widen(name) + L".png"));
 
-    size_t size = 0;
-    if (void* data = SDL_LoadFile(narrow((root / L"fonts" / L"ChiKareGo2.ttf").wstring()).c_str(), &size)) {
-        void* owned = IM_ALLOC(size);  // the atlas frees it
-        std::memcpy(owned, data, size);
-        SDL_free(data);
-        ImFontConfig config;
-        config.FontDataOwnedByAtlas = true;
-        font_ = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(owned, static_cast<int>(size), 32.0f, &config);
-    }
+    auto load_font = [](const std::filesystem::path& path, float size_px) -> ImFont* {
+        size_t size = 0;
+        if (void* data = SDL_LoadFile(narrow(path.wstring()).c_str(), &size)) {
+            void* owned = IM_ALLOC(size);  // the atlas frees it
+            std::memcpy(owned, data, size);
+            SDL_free(data);
+            ImFontConfig config;
+            config.FontDataOwnedByAtlas = true;
+            return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(owned, static_cast<int>(size), size_px, &config);
+        }
+        return nullptr;
+    };
+    font_ = load_font(root / L"fonts" / L"ChiKareGo2.ttf", 32.0f);
     if (!font_) font_ = ImGui::GetIO().Fonts->AddFontDefault();
+    ui_font_ = load_font(root / L"fonts" / L"contm.ttf", 36.0f);
+    if (!ui_font_) ui_font_ = font_;
     ImGui::GetStyle().Colors[ImGuiCol_NavCursor] = ImVec4(0, 0, 0, 0);  // widgets draw their own focus
 }
 
@@ -253,11 +355,21 @@ Action Shell::frame(const std::string& status, bool busy) {
     if (new_gen != games_generation_) {
         games_generation_ = new_gen;
         if (selected_game_ >= games_.size()) selected_game_ = 0;
+        // Autofetch covers & metadata ASAP in visual order (reverse-push onto LIFO stack).
+        for (size_t i = games_.size(); i > 0; --i) {
+            metadata_.request_scrape(games_[i - 1]);
+        }
     }
     const uint64_t meta_gen = metadata_.generation();
     if (meta_gen != metadata_generation_) {
         metadata_generation_ = meta_gen;
-        clear_cover_cache();
+        for (const std::string& key : metadata_.take_updated_cover_keys()) {
+            auto it = covers_.find(key);
+            if (it != covers_.end()) {
+                if (it->second.texture) SDL_DestroyTexture(it->second.texture);
+                covers_.erase(it);
+            }
+        }
     }
 
     float t = kIntroEnd;
@@ -388,8 +500,8 @@ Action Shell::draw_sidebar(float t, bool busy) {
                            ImVec2(0, 0), ImVec2(1, 1), rgba(255, 255, 255, alpha));
         }
         const float shift = focused && item.enabled ? 6.0f : 0.0f;
-        draw->AddText(font_, 46.0f * scale_, at(107 + shift, top + 9), rgba(110, 24, 30, 0.8f * alpha), item.label);
-        draw->AddText(font_, 46.0f * scale_, at(105 + shift, top + 6), rgba(255, 255, 255, alpha), item.label);
+        draw->AddText(ui_font_, 42.0f * scale_, at(107 + shift, top + 9), rgba(110, 24, 30, 0.8f * alpha), item.label);
+        draw->AddText(ui_font_, 42.0f * scale_, at(105 + shift, top + 6), rgba(255, 255, 255, alpha), item.label);
         if (pressed && !busy && item.enabled) {
             settings_.clear();  // re-read config.json on every page visit
             editing_description_ = false;
@@ -470,7 +582,7 @@ Action Shell::draw_games(float t, bool busy) {
                             rgba(0, 0, 0, (focused ? 0.35f : 0.18f) * alpha), round);
         const Texture& art = cover(game);
         if (art.texture) {
-            draw->AddImageRounded(texture_id(art.texture), min, max, ImVec2(0, 0), ImVec2(1, 1), rgba(255, 255, 255, alpha), round);
+            draw_cover_art(draw, art.texture, art.width, art.height, min, max, round, rgba(255, 255, 255, alpha));
         } else {
             const int* c = kAccent[std::hash<std::string>{}(game.title) % 4];
             const bool light = c[0] > 200 && c[1] > 150;
@@ -481,7 +593,7 @@ Action Shell::draw_games(float t, bool busy) {
                 draw_n_logo(draw, ImVec2(max.x - 40 * scale_, min.y + 40 * scale_), 52.0f * scale_, kLogoFrontYaw,
                             kLogoFrontPitch);
             }
-            draw->AddText(font_, 34.0f * scale_, ImVec2(min.x + 18 * scale_, min.y + 80 * scale_),
+            draw->AddText(ui_font_, 30.0f * scale_, ImVec2(min.x + 18 * scale_, min.y + 80 * scale_),
                           light ? rgba(40, 30, 0, alpha) : rgba(255, 255, 255, alpha), game.title.c_str(), nullptr,
                           (max.x - min.x) - 36 * scale_);
         }
@@ -498,10 +610,10 @@ Action Shell::draw_games(float t, bool busy) {
             action = Action::Launch;
         }
     }
-    if (!games_.empty()) {  // bottom padding so the last row can scroll fully into view
+    if (!games_.empty()) {  // bottom padding so the last row + yellow focus border can scroll fully into view
         const size_t rows = (games_.size() + kColumns - 1) / kColumns;
         ImGui::SetCursorPos(ImVec2(0, (kTilePadY + rows * kStepY) * scale_));
-        ImGui::Dummy(ImVec2(1, kTilePadY * scale_));
+        ImGui::Dummy(ImVec2(1, (kTilePadY + 12.0f) * scale_));
     }
     ImGui::EndChild();
 
@@ -537,12 +649,12 @@ void Shell::draw_details_card(const Game& game, float alpha) {
     const ImVec2 thumb_max = at(684, 888);
     const Texture& art = cover(game);
     if (art.texture) {
-        draw->AddImageRounded(texture_id(art.texture), thumb_min, thumb_max, ImVec2(0, 0), ImVec2(1, 1),
-                              rgba(255, 255, 255, alpha), 8.0f * scale_);
+        draw_cover_art(draw, art.texture, art.width, art.height, thumb_min, thumb_max, 8.0f * scale_,
+                       rgba(255, 255, 255, alpha));
         draw->AddRect(thumb_min, thumb_max, rgba(40, 52, 80, 0.25f * alpha), 8.0f * scale_, 0, scale_);
     } else {
         draw->AddRectFilled(thumb_min, thumb_max, rgba(0, 40, 160, 0.85f * alpha), 8.0f * scale_);
-        draw->AddText(font_, 24.0f * scale_, at(478, 796), rgba(255, 255, 255, alpha), game.title.c_str(), nullptr,
+        draw->AddText(ui_font_, 22.0f * scale_, at(478, 796), rgba(255, 255, 255, alpha), game.title.c_str(), nullptr,
                       192.0f * scale_);
     }
 
@@ -550,8 +662,8 @@ void Shell::draw_details_card(const Game& game, float alpha) {
     const std::string title = !meta.display_title.empty() ? meta.display_title : clean_game_title(game.title);
     const std::string shown_title = title.empty() ? game.title : title;
 
-    // Title
-    draw->AddText(font_, 40.0f * scale_, at(708, 728), rgba(40, 52, 80, alpha), shown_title.c_str(), nullptr,
+    // Title (contm UI font)
+    draw->AddText(ui_font_, 38.0f * scale_, at(708, 728), rgba(40, 52, 80, alpha), shown_title.c_str(), nullptr,
                   1004.0f * scale_);
 
     // Metadata pills row: Region/ID, Players, Rating, Scraping status.
@@ -589,9 +701,9 @@ void Shell::draw_details_card(const Game& game, float alpha) {
                   desc.c_str(), nullptr, 1004.0f * scale_);
     draw->PopClipRect();
 
-    // Footer controls hint.
-    draw->AddText(font_, 24.0f * scale_, at(464, 976), rgba(40, 52, 80, 0.65f * alpha),
-                  "A: Play    Y (F2): Details & Custom Cover    X (F5): Refresh Metadata");
+    // Footer controls hint with Xbox button glyphs.
+    draw_hint_bar(draw, font_, at(464, 974), scale_, alpha,
+                  {{PadBtn::A, "Play"}, {PadBtn::Y, "Details & Cover"}, {PadBtn::X, "Refresh Metadata"}});
 }
 
 void Shell::open_game_details(size_t game_index) {
@@ -621,16 +733,15 @@ Action Shell::draw_game_details(bool busy) {
     const Texture& art = cover(game);
     const ImVec2 th_min = at(496, 206), th_max = at(676, 330);
     if (art.texture) {
-        draw->AddImageRounded(texture_id(art.texture), th_min, th_max, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE,
-                              8.0f * scale_);
+        draw_cover_art(draw, art.texture, art.width, art.height, th_min, th_max, 8.0f * scale_, IM_COL32_WHITE);
         draw->AddRect(th_min, th_max, rgba(40, 52, 80, 0.25f), 8.0f * scale_, 0, scale_);
     } else {
         draw->AddRectFilled(th_min, th_max, rgba(0, 40, 160, 0.85f), 8.0f * scale_);
-        draw->AddText(font_, 22.0f * scale_, at(508, 255), IM_COL32_WHITE, "No cover");
+        draw->AddText(ui_font_, 22.0f * scale_, at(508, 255), IM_COL32_WHITE, "No cover");
     }
 
     const std::string title = !meta.display_title.empty() ? meta.display_title : clean_game_title(game.title);
-    draw->AddText(font_, 48.0f * scale_, at(700, 206), rgba(40, 52, 80, 1.0f),
+    draw->AddText(ui_font_, 44.0f * scale_, at(700, 206), rgba(40, 52, 80, 1.0f),
                   title.empty() ? game.title.c_str() : title.c_str(), nullptr, 1040.0f * scale_);
     std::string sub = game.title;
     if (!game.cart_id.empty()) sub += "  |  ID: " + game.cart_id;
@@ -708,11 +819,11 @@ Action Shell::draw_game_details(bool busy) {
             list->AddRect(min, max, rgba(255, 152, 0, 1.0f), 10.0f * scale_, 0, 3.0f * scale_);
         }
         const float ty = min.y + 12 * scale_;
-        list->AddText(font_, 34.0f * scale_, ImVec2(min.x + 24 * scale_, ty),
+        list->AddText(ui_font_, 32.0f * scale_, ImVec2(min.x + 24 * scale_, ty),
                       enabled ? rgba(40, 52, 80, 1.0f) : rgba(40, 52, 80, 0.35f), label);
         if (!value.empty()) {
-            const float w = font_->CalcTextSizeA(32.0f * scale_, FLT_MAX, 0.0f, value.c_str()).x;
-            list->AddText(font_, 32.0f * scale_, ImVec2(max.x - 24 * scale_ - w, ty + 1 * scale_),
+            const float w = font_->CalcTextSizeA(30.0f * scale_, FLT_MAX, 0.0f, value.c_str()).x;
+            list->AddText(font_, 30.0f * scale_, ImVec2(max.x - 24 * scale_ - w, ty + 2 * scale_),
                           enabled ? rgba(232, 32, 24, 1.0f) : rgba(40, 52, 80, 0.35f), value.c_str());
         }
         return pressed && enabled && !busy;
@@ -770,8 +881,8 @@ Action Shell::draw_game_details(bool busy) {
     }
 
     ImGui::EndChild();
-    draw->AddText(font_, 26.0f * scale_, at(500, 848), rgba(40, 52, 80, 0.6f),
-                  "Left/Right or A: change / select    B: back to library");
+    draw_hint_bar(draw, font_, at(500, 844), scale_, 1.0f,
+                  {{PadBtn::LeftRight, "Change"}, {PadBtn::A, "Select"}, {PadBtn::B, "Back"}});
 
     if (!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
         page_ = Page::Games;
@@ -844,7 +955,7 @@ void Shell::draw_options(const OptionRow* rows, size_t count, bool busy) {
         if (!section || std::strcmp(section, row.section) != 0) {
             section = row.section;
             const ImVec2 pos = ImGui::GetCursorScreenPos();
-            draw->AddText(font_, 36.0f * scale_, ImVec2(pos.x + 8 * scale_, pos.y + 10 * scale_), rgba(232, 32, 24, 1.0f), section);
+            draw->AddText(ui_font_, 34.0f * scale_, ImVec2(pos.x + 8 * scale_, pos.y + 10 * scale_), rgba(232, 32, 24, 1.0f), section);
             ImGui::Dummy(ImVec2(1, 58 * scale_));
         }
         ImGui::PushID(static_cast<int>(i));
@@ -880,10 +991,10 @@ void Shell::draw_options(const OptionRow* rows, size_t count, bool busy) {
         while (value && index < row.values.size() && row.values[index].first != *value) ++index;
         const bool known = value && index < row.values.size();
         const float text_y = min.y + 12 * scale_;
-        draw->AddText(font_, 34.0f * scale_, ImVec2(min.x + 24 * scale_, text_y), kInk, row.label);
+        draw->AddText(ui_font_, 32.0f * scale_, ImVec2(min.x + 24 * scale_, text_y), kInk, row.label);
         const std::string shown = !value ? "n/a" : known ? std::string("<  ") + row.values[index].second + "  >" : std::to_string(*value);
-        const float width = font_->CalcTextSizeA(34.0f * scale_, FLT_MAX, 0.0f, shown.c_str()).x;
-        draw->AddText(font_, 34.0f * scale_, ImVec2(max.x - 24 * scale_ - width, text_y),
+        const float width = font_->CalcTextSizeA(32.0f * scale_, FLT_MAX, 0.0f, shown.c_str()).x;
+        draw->AddText(font_, 32.0f * scale_, ImVec2(max.x - 24 * scale_ - width, text_y + 1 * scale_),
                       known ? rgba(232, 32, 24, 1.0f) : rgba(40, 52, 80, 0.5f), shown.c_str());
         if (step != 0 && value && !busy) {
             const size_t n = row.values.size();
@@ -899,35 +1010,97 @@ void Shell::draw_options(const OptionRow* rows, size_t count, bool busy) {
     ImGui::Dummy(ImVec2(1, 12 * scale_));
     ImGui::EndChild();
     ImDrawList* page = ImGui::GetWindowDrawList();
-    if (help) page->AddText(font_, 28.0f * scale_, at(500, 812), rgba(40, 52, 80, 0.85f), help, nullptr, 1220.0f * scale_);
-    page->AddText(font_, 26.0f * scale_, at(500, 852), rgba(40, 52, 80, 0.6f),
-                  "Left/Right or A: change    B: back    Applies to the next game");
+    if (help) page->AddText(font_, 26.0f * scale_, at(500, 808), rgba(40, 52, 80, 0.85f), help, nullptr, 1220.0f * scale_);
+    draw_hint_bar(page, font_, at(500, 846), scale_, 1.0f,
+                  {{PadBtn::LeftRight, "Change"}, {PadBtn::A, "Toggle"}, {PadBtn::B, "Back"}});
 }
 
 void Shell::draw_page() {
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(at(456, 180), at(1770, 885), rgba(255, 255, 255, 0.92f), 18.0f * scale_);
+    draw->AddRectFilled(at(456, 180), at(1770, 885), rgba(255, 255, 255, 0.93f), 18.0f * scale_);
     draw->AddRect(at(456, 180), at(1770, 885), rgba(40, 52, 80, 0.25f), 18.0f * scale_, 0, 2.0f * scale_);
     const bool busy = false;
     switch (page_) {
     case Page::Settings:
-        draw->AddText(font_, 60.0f * scale_, at(500, 200), kInk, "Settings");
+        draw->AddText(ui_font_, 54.0f * scale_, at(500, 200), kInk, "Settings");
         draw_options(kSettingsRows, sizeof(kSettingsRows) / sizeof(kSettingsRows[0]), busy);
         return;
     case Page::Input:
-        draw->AddText(font_, 60.0f * scale_, at(500, 200), kInk, "Input");
+        draw->AddText(ui_font_, 54.0f * scale_, at(500, 200), kInk, "Input");
         draw_options(kInputRows, sizeof(kInputRows) / sizeof(kInputRows[0]), busy);
         return;
     case Page::Cheats:
-        draw->AddText(font_, 60.0f * scale_, at(500, 200), kInk, "Cheats");
-        draw->AddText(font_, 34.0f * scale_, at(500, 300), kInk, "Coming soon.");
+        draw->AddText(ui_font_, 54.0f * scale_, at(500, 200), kInk, "Cheats");
+        draw->AddText(font_, 32.0f * scale_, at(500, 300), kInk, "Coming soon.");
         break;
     case Page::About: {
-        draw->AddText(font_, 60.0f * scale_, at(500, 200), kInk, "About");
-        const std::string body = "Gopher64 for Xbox " + options_.version +
-                                 "\n\nThe gopher64 Nintendo 64 emulator (github.com/gopher64/gopher64),\nported to Xbox Series in Dev Mode."
-                                 "\n\nFile browser icons: Tela icon theme by vinceliuice (GPL-3.0).";
-        draw->AddText(font_, 34.0f * scale_, at(500, 300), kInk, body.c_str(), nullptr, 1220.0f * scale_);
+        // N64 4-color accent bar across the top of the card.
+        static constexpr int kBar[4][3] = {{0, 40, 160}, {16, 140, 56}, {232, 32, 24}, {248, 184, 0}};
+        const float seg_w = (1770.0f - 456.0f) * 0.25f;
+        for (int s = 0; s < 4; ++s) {
+            draw->AddRectFilled(at(456.0f + s * seg_w, 180.0f), at(456.0f + (s + 1) * seg_w, 192.0f),
+                                rgba(kBar[s][0], kBar[s][1], kBar[s][2], 0.95f));
+        }
+
+        // Hero banner: mascot + crisp navy title + version pill on left, live spinning 3D N64 emblem on right.
+        if (mascot_.texture) {
+            draw->AddImage(texture_id(mascot_.texture), at(498, 214), at(606, 334));
+        }
+        draw->AddText(ui_font_, 54.0f * scale_, at(627, 223), rgba(232, 32, 24, 0.35f), "GOPHER 64");
+        draw->AddText(ui_font_, 54.0f * scale_, at(624, 220), kInk, "GOPHER 64");
+        draw->AddText(ui_font_, 28.0f * scale_, at(626, 286), rgba(40, 52, 80, 0.85f),
+                      "Nintendo 64 Emulator for Xbox Series (Dev Mode / UWP)");
+        // Version pill
+        const std::string ver_label = "Build " + options_.version + "  |  GPL-3.0";
+        const float vw = font_->CalcTextSizeA(24.0f * scale_, FLT_MAX, 0.0f, ver_label.c_str()).x / scale_ + 24.0f;
+        draw->AddRectFilled(at(626, 326), at(626 + vw, 358), rgba(0, 40, 160, 0.12f), 8.0f * scale_);
+        draw->AddRect(at(626, 326), at(626 + vw, 358), rgba(0, 40, 160, 0.45f), 8.0f * scale_, 0, 1.5f * scale_);
+        draw->AddText(font_, 24.0f * scale_, at(638, 330), rgba(0, 40, 160, 1.0f), ver_label.c_str());
+
+        // Subtle pulsing radial halo + live rotating 3D N64 emblem on the right of the hero banner.
+        const float secs = SDL_GetTicks() / 1000.0f;
+        const float pulse = 0.5f + 0.5f * std::sin(secs * 2.2f);
+        draw->AddCircleFilled(at(1635, 284), (72.0f + 8.0f * pulse) * scale_, rgba(248, 184, 0, 0.10f + 0.06f * pulse));
+        draw->AddCircle(at(1635, 284), (76.0f + 6.0f * pulse) * scale_, rgba(0, 40, 160, 0.18f), 0, 2.0f * scale_);
+        draw_n_logo(draw, at(1635, 284), 130.0f * scale_, kLogoFrontYaw + secs * 1.15f,
+                    kLogoFrontPitch + 0.10f * std::sin(secs * 1.4f));
+
+        // Divider
+        draw->AddLine(at(496, 378), at(1730, 378), rgba(40, 52, 80, 0.16f), 2.0f * scale_);
+
+        // Left card: Credits (Original author + Xbox/UWP port author)
+        draw->AddRectFilled(at(496, 398), at(1098, 814), rgba(244, 247, 254, 0.95f), 14.0f * scale_);
+        draw->AddRect(at(496, 398), at(1098, 814), rgba(40, 52, 80, 0.16f), 14.0f * scale_, 0, 1.5f * scale_);
+        draw->AddText(ui_font_, 32.0f * scale_, at(520, 414), rgba(232, 32, 24, 1.0f), "Credits");
+
+        draw->AddText(ui_font_, 26.0f * scale_, at(520, 464), kInk, "Original Emulator (gopher64)");
+        draw->AddText(font_, 24.0f * scale_, at(520, 498), rgba(40, 52, 80, 0.85f),
+                      "Created by Logan McNaughton (loganmc10)\nand upstream contributors.\ngithub.com/gopher64/gopher64",
+                      nullptr, 554.0f * scale_);
+
+        draw->AddText(ui_font_, 26.0f * scale_, at(520, 600), kInk, "Xbox Series / UWP Port");
+        draw->AddText(font_, 24.0f * scale_, at(520, 634), rgba(40, 52, 80, 0.85f),
+                      "Ported and maintained by Marcelo Frau\n(marcelofrau): UWP runtime, Mesa Dozen\nXbox fixes, XAudio2 backend & P5 shell.",
+                      nullptr, 554.0f * scale_);
+
+        draw->AddText(font_, 22.0f * scale_, at(520, 748), rgba(40, 52, 80, 0.62f),
+                      "Licensed under GNU GPL v3.0.\nNintendo 64 is a trademark of Nintendo Co., Ltd.", nullptr,
+                      554.0f * scale_);
+
+        // Right card: Engine & Technology
+        draw->AddRectFilled(at(1122, 398), at(1730, 814), rgba(244, 247, 254, 0.95f), 14.0f * scale_);
+        draw->AddRect(at(1122, 398), at(1730, 814), rgba(40, 52, 80, 0.16f), 14.0f * scale_, 0, 1.5f * scale_);
+        draw->AddText(ui_font_, 32.0f * scale_, at(1146, 414), rgba(0, 55, 165, 1.0f), "Engine & Third-Party");
+
+        const char* tech_body =
+            "Renderer: paraLLEl-RDP & Granite (Themaister)\n"
+            "  running on Mesa Dozen (Vulkan over D3D12)\n\n"
+            "Platform: Rust core, SDL3, XAudio2, Dear ImGui\n\n"
+            "Box Art & Info: Libretro Thumbnails (N64\n"
+            "  Named_Boxarts) & Wikipedia API\n\n"
+            "Browser Icons: Tela icon theme (vinceliuice,\n"
+            "  GPL-3.0)";
+        draw->AddText(font_, 24.0f * scale_, at(1146, 466), rgba(40, 52, 80, 0.88f), tech_body, nullptr, 560.0f * scale_);
         break;
     }
     case Page::Games:
@@ -935,7 +1108,7 @@ void Shell::draw_page() {
     case Page::GameDetails:
         break;
     }
-    draw->AddText(font_, 30.0f * scale_, at(500, 830), rgba(40, 52, 80, 0.7f), "B: back");
+    draw_hint_bar(draw, font_, at(500, 836), scale_, 1.0f, {{PadBtn::B, "Back"}});
 }
 
 void Shell::open_browser(BrowserMode mode) {
@@ -997,9 +1170,9 @@ Action Shell::draw_browser(bool busy) {
                                ? ("Pick PNG / JPG / BMP for " +
                                   (selected_game_ < games_.size() ? games_[selected_game_].title : std::string("game")))
                                : "Pick one ROM to play";
-    draw->AddText(font_, 60.0f * scale_, at(500, 200), kInk, title);
-    const float title_w = font_->CalcTextSizeA(60.0f * scale_, FLT_MAX, 0.0f, title).x;
-    draw->AddText(font_, 30.0f * scale_, ImVec2(at(500, 0).x + title_w + 28 * scale_, at(0, 224).y), rgba(40, 52, 80, 0.7f),
+    draw->AddText(ui_font_, 54.0f * scale_, at(500, 200), kInk, title);
+    const float title_w = ui_font_->CalcTextSizeA(54.0f * scale_, FLT_MAX, 0.0f, title).x;
+    draw->AddText(font_, 28.0f * scale_, ImVec2(at(500, 0).x + title_w + 28 * scale_, at(0, 224).y), rgba(40, 52, 80, 0.7f),
                   subtitle.c_str());
     draw->AddText(font_, 28.0f * scale_, at(500, 262), rgba(232, 32, 24, 1.0f), browser_dir_.empty() ? "Drives" : browser_dir_.c_str());
 
@@ -1031,7 +1204,7 @@ Action Shell::draw_browser(bool busy) {
             list->AddImage(texture_id(icon.texture), p, ImVec2(p.x + size, p.y + size));
         }
         const bool action_row = row.kind == Kind::AddFolder || row.kind == Kind::Picker;
-        list->AddText(font_, 34.0f * scale_, ImVec2(min.x + 88 * scale_, min.y + 15 * scale_),
+        list->AddText(ui_font_, 32.0f * scale_, ImVec2(min.x + 88 * scale_, min.y + 15 * scale_),
                       action_row ? rgba(232, 32, 24, 1.0f) : kInk, row.name.c_str());
         if (pressed && !busy) chosen = static_cast<int>(i);
     }
@@ -1053,7 +1226,8 @@ Action Shell::draw_browser(bool busy) {
                       "No drive could be listed. On a PC, allow Gopher64 in Settings > Privacy & security > File system.",
                       nullptr, 1220.0f * scale_);
     }
-    draw->AddText(font_, 26.0f * scale_, at(500, 852), rgba(40, 52, 80, 0.6f), "A: open    B: up / back");
+    draw_hint_bar(draw, font_, at(500, 844), scale_, 1.0f,
+                  {{PadBtn::A, "Open"}, {PadBtn::B, "Up / Back"}});
 
     Action action = Action::None;
     if (chosen >= 0) {

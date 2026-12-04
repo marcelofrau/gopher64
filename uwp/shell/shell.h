@@ -89,7 +89,8 @@ private:
     size_t selected_game_ = 0;
     bool game_focus_pending_ = false;
     std::string launch_path_;
-    ImFont* font_ = nullptr;
+    ImFont* font_ = nullptr;     // ChiKareGo2: descriptions, details card, hints
+    ImFont* ui_font_ = nullptr;  // contm: sidebar menu, page titles, headers, row labels
     Texture background_, sidebar_, mascot_, wordmark_;
     std::vector<Texture> icons_;
     std::map<std::string, Texture> tela_;  // Tela icon theme (orange), file browser icons

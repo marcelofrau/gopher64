@@ -566,6 +566,7 @@ bool MetadataStore::set_custom_cover(const Game& game, const std::string& source
         GameMetadata& meta = entries_[key];
         meta.key = key;
         meta.custom_cover = narrow(dest_name);
+        updated_cover_keys_.push_back(key);
         save_to_disk_locked();
     }
     ++generation_;
@@ -581,6 +582,7 @@ void MetadataStore::clear_custom_cover(const Game& game) {
         if (it == entries_.end() || it->second.custom_cover.empty()) return;
         old_file = widen(it->second.custom_cover);
         it->second.custom_cover.clear();
+        updated_cover_keys_.push_back(key);
         save_to_disk_locked();
     }
     if (!old_file.empty()) {
@@ -629,11 +631,26 @@ void MetadataStore::request_scrape(const Game& game, bool force) {
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        const bool has_cover = !find_cover_locked(game).empty();
         if (!force) {
             auto it = entries_.find(key);
-            if (it != entries_.end() && it->second.scraped) return;
+            const bool already_scraped = it != entries_.end() && it->second.scraped;
+            // Skip only if we already have BOTH metadata and a cover, or already tried this session.
+            if (already_scraped && (has_cover || attempted_keys_.count(key))) return;
         }
-        if (active_key_ == key || queued_keys_.count(key)) return;
+        if (active_key_ == key) return;
+        if (queued_keys_.count(key)) {
+            // Bump to the top of the LIFO stack so the focused game fetches next.
+            auto it = std::find_if(queue_.begin(), queue_.end(),
+                                   [&](const ScrapeJob& j) { return metadata_key(j.game) == key; });
+            if (it != queue_.end()) {
+                ScrapeJob bumped = std::move(*it);
+                bumped.force = bumped.force || force;
+                queue_.erase(it);
+                queue_.push_back(std::move(bumped));
+            }
+            return;
+        }
         queued_keys_.insert(key);
         queue_.push_back({game, force});
     }
@@ -648,6 +665,13 @@ bool MetadataStore::is_scraping(const std::string& key) const {
 bool MetadataStore::scraping_any() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return !active_key_.empty() || !queue_.empty();
+}
+
+std::vector<std::string> MetadataStore::take_updated_cover_keys() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> out;
+    out.swap(updated_cover_keys_);
+    return out;
 }
 
 void MetadataStore::worker_loop() {
@@ -697,13 +721,14 @@ void MetadataStore::scrape_one(const ScrapeJob& job) {
 
     bool changed = false;
 
-    // 1. Cover from Libretro Thumbnails CDN (keyless).
+    // 1. Boxart strictly from Libretro Thumbnails GitHub (Named_Boxarts — never logos/marquees).
     if (!has_cover || job.force) {
         const auto candidates = build_libretro_candidates(job.game);
         for (const std::string& cand : candidates) {
             if (stop_.load()) return;
             const std::string url =
-                "https://thumbnails.libretro.com/Nintendo%20-%20Nintendo%2064/Named_Boxarts/" + url_encode(cand) + ".png";
+                "https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Nintendo_64/master/Named_Boxarts/" +
+                url_encode(cand) + ".png";
             const auto bytes = http_get_bytes(client, url);
             if (!bytes) continue;
             if (const char* ext = sniff_image_ext(*bytes)) {
@@ -722,37 +747,31 @@ void MetadataStore::scrape_one(const ScrapeJob& job) {
 
     if (stop_.load()) return;
 
-    // 2. Description (+ fallback thumbnail + player count hint) from Wikipedia API (keyless).
-    std::string wiki_title, wiki_extract, wiki_thumb;
-    const std::string query_title = clean_game_title(job.game.title);
-    if (!query_title.empty()) {
-        const std::string url =
-            "https://en.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrsearch=" +
-            url_encode(query_title + " Nintendo 64 video game") +
-            "&gsrlimit=1&prop=extracts|pageimages&exintro=1&explaintext=1&exchars=520&piprop=thumbnail&pithumbsize=512";
-        if (const auto body = http_get_bytes(client, url)) {
-            parse_wikipedia_response(*body, wiki_title, wiki_extract, wiki_thumb);
-        }
+    // 2. Description (+ player count hint) from Wikipedia API (keyless; only when needed or forced).
+    bool need_wiki = job.force;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = entries_.find(key);
+        if (it == entries_.end() || (!it->second.scraped && it->second.description.empty())) need_wiki = true;
     }
-
-    // Fallback cover from Wikipedia thumbnail if Libretro missed.
-    if ((!has_cover || job.force) && !wiki_thumb.empty() && !stop_.load()) {
-        if (const auto bytes = http_get_bytes(client, wiki_thumb)) {
-            if (const char* ext = sniff_image_ext(*bytes)) {
-                const auto dest = covers_dir_ / (widen(sanitize_filename(key)) + widen(ext));
-                std::ofstream out(dest, std::ios::binary | std::ios::trunc);
-                if (out) {
-                    out.write(bytes->data(), static_cast<std::streamsize>(bytes->size()));
-                    out.close();
-                    has_cover = true;
-                    changed = true;
-                }
+    std::string wiki_title, wiki_extract, wiki_thumb;
+    if (need_wiki) {
+        const std::string query_title = clean_game_title(job.game.title);
+        if (!query_title.empty()) {
+            const std::string url =
+                "https://en.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrsearch=" +
+                url_encode(query_title + " Nintendo 64 video game") +
+                "&gsrlimit=1&prop=extracts&exintro=1&explaintext=1&exchars=520";
+            if (const auto body = http_get_bytes(client, url)) {
+                parse_wikipedia_response(*body, wiki_title, wiki_extract, wiki_thumb);
             }
         }
     }
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        attempted_keys_.insert(key);
+        if (has_cover) updated_cover_keys_.push_back(key);
         GameMetadata& meta = entries_[key];
         meta.key = key;
         if (!wiki_title.empty() && meta.display_title.empty()) meta.display_title = wiki_title;
