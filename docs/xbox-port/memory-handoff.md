@@ -812,3 +812,41 @@ below. Never delete history.
     drawn inside Vulkan (07 section 3). Xbox pitfalls: `SDL_SetCursor` throws (use
     `ImGuiConfigFlags_NoMouseCursorChange`), picker `SuggestedStartLocation` throws, set
     `SDL_SetRenderVSync`.
+
+## 2026-12-04 - W11-4NSYSB4: P5 shell first slice (concept layout, spinning N boot) - built, not run on PC/Xbox
+
+- **User decisions (this session, recorded in doc 20 section 8a):** layout = `docs/assets/concept-design.png`
+  (different from Ymir on purpose); real N64 "N" logo spinning (user accepted the trademark risk);
+  Netplay item kept but disabled; covers from `LocalState\covers\<rom name>.png` else a procedural tile;
+  boot = fade in, N spins, cross-fade to the big gopher logo, GUI fades in, mascot + wordmark slide
+  into the sidebar, then menu and tiles appear.
+- **Code (all port-owned):** `uwp/shell/{logo3d,library,shell}.{h,cpp}`; `uwp/host/main.cpp` now runs
+  the shell instead of the status window (Browse = FolderPicker, Open = existing FileOpenPicker, tile =
+  `CopyFileFromAppW` into staging, Quit exits; `NoMouseCursorChange`, `SDL_SetRenderVSync`); the
+  vcxproj deploys `docs/assets/exported/**` + `ChiKareGo2.ttf` under `shell\` via `Link` (verified in
+  the generated `.build.appxrecipe`). The picker's staged copy now keeps the ROM extension: the core
+  chooses the zip/7z loader by extension (`src/device.rs:244`), so `.zip`/`.7z` picks never loaded before.
+- **Fixed:** `prepare-host.ps1` found the dev certificate through `cmake --system-information`, which
+  test-compiles and fails inside the UWP MSBuild env (`RoInitialize` unresolved); now uses `cmake -P`.
+- **Checks on this machine:** `build-deps.ps1` PASS (after restoring `../SDL3-uwp/CLAUDE.md`, user
+  approved); `scripts/uwp/build.ps1 -SkipDependencies` (Rust UWP staticlib) PASS; MSBuild
+  `/t:Build /p:GenerateAppxPackageOnBuild=false` with a dummy Dozen dir links `gopher64-uwp.exe`
+  (no MSIX made; dummy recipe deleted). `scripts/uwp/shell-preview.ps1` renders the real shell on a CPU
+  rasteriser with a simulated clock: boot frames and the final grid match the concept; initial gamepad
+  focus lands on the first tile (yellow ring).
+  - `ImGui::SetKeyboardFocusHere` must not be used for nav focus here: it submits a tabbing request
+    with `ImGuiNavMoveFlags_Activate`, i.e. it can press the item (launch a game). The shell uses
+    `SetFocusID` on the item instead.
+  - Desktop SDL3 from `../SDL3-uwp` does not build for Win32 (`#endif without #if` in
+    `src/thread/windows/SDL_sysmutex.c` and `SDL_syssem.c`); the preview therefore fakes the 9 SDL
+    calls the shell uses and decodes PNGs with WIC.
+- **Not done / untested:** no PC or Xbox run of the shell yet (needs the real Dozen DLLs in
+  `out/uwp-dozen/` here, or build on YODA). Settings/Input/Cheats are placeholder pages. Library is
+  rescanned every time the shell starts (no cache). Reading ROM folders on E:\ through
+  `FindFirstFileExFromAppW` is unproven on the console (Ymir has not proven it either); the fallback is
+  Open (picker copy). Font licence of `ChiKareGo2.ttf` not checked. The legacy `uwp/CMakeLists.txt`
+  was not updated with the shell sources.
+- **Next (user):** copy `vulkan_dzn.dll` `282DC5F2...` + `dxil.dll` from YODA into `out/uwp-dozen/`
+  (or pull on YODA), `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies`, F5 on PC
+  then Xbox; check the boot animation, Browse on a USB folder, launching from a tile, and the return to
+  the shell after a game (shell -> game -> shell on Xbox is still unrecorded).
