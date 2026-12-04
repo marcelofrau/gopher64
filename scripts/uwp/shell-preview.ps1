@@ -40,6 +40,8 @@ $assets = Join-Path $out 'assets'
 New-Item -ItemType Directory -Force -Path "$assets/fonts" | Out-Null
 Copy-Item (Join-Path $root 'docs/assets/exported/*') $assets -Recurse -Force
 Copy-Item (Join-Path $root 'docs/assets/fonts/ChiKareGo2.ttf') "$assets/fonts" -Force
+New-Item -ItemType Directory -Force -Path "$assets/browser" | Out-Null
+Copy-Item (Join-Path $root 'docs/assets/tela/*.png') "$assets/browser" -Force
 $local = Join-Path $out 'local'
 $roms = Join-Path $out 'roms'
 New-Item -ItemType Directory -Force -Path $local, $roms | Out-Null

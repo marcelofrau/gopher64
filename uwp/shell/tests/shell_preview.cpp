@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -105,6 +106,27 @@ SDL_Texture* SDL_CreateTextureFromSurface(SDL_Renderer*, SDL_Surface* surface) {
     return &texture->base;
 }
 void SDL_DestroyTexture(SDL_Texture* texture) { delete reinterpret_cast<FakeTexture*>(texture); }
+
+// In-memory stand-in for the Rust config ABI (src/ui/uwp/entry.rs), seeded with gopher64 defaults.
+static std::map<std::string, int64_t> fake_config = {
+    {"/video/upscale", 1}, {"/video/ssaa", 0}, {"/video/integer_scaling", 0}, {"/video/widescreen", 0},
+    {"/video/vsync", 1}, {"/video/crt", 0}, {"/emulation/overclock", 0}, {"/emulation/disable_expansion_pak", 0},
+    {"/emulation/rewind", 0}, {"/emulation/usb", 0}, {"/input/controller_enabled/0", 1},
+    {"/input/controller_enabled/1", 0}, {"/input/controller_enabled/2", 0}, {"/input/controller_enabled/3", 0},
+    {"/input/transfer_pak/0", 0}, {"/input/transfer_pak/1", 0}, {"/input/transfer_pak/2", 0},
+    {"/input/transfer_pak/3", 0}, {"/input/emulate_vru", 0}};
+bool gopher64_uwp_config_get_int(const char* pointer, int64_t* out) {
+    auto found = fake_config.find(pointer);
+    if (found == fake_config.end()) return false;
+    *out = found->second;
+    return true;
+}
+bool gopher64_uwp_config_set_int(const char* pointer, int64_t value) {
+    if (!fake_config.count(pointer)) return false;
+    fake_config[pointer] = value;
+    return true;
+}
+const char* gopher64_uwp_last_error() { return "fake"; }
 }
 
 // ---- CPU rasteriser for ImGui draw data ---------------------------------------------------------
@@ -221,7 +243,7 @@ int main(int argc, char** argv) {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(kW, kH);
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
-    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_HasGamepad;
     io.IniFilename = nullptr;
     io.DeltaTime = 1.0f / 60.0f;
     int failures = 0;
@@ -233,25 +255,49 @@ int main(int argc, char** argv) {
         g64shell::Shell shell(nullptr, options);
         // Let the background library scan finish so the grid is populated at the end.
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        const float captures[] = {0.25f, 1.2f, 2.9f, 3.4f, 3.9f, 4.6f, 5.3f, 6.5f};
+        // Boot timeline, then a scripted gamepad session: tile -> sidebar -> Browse -> a drive ->
+        // back -> Settings -> change Resolution -> next row -> back -> sidebar -> Input.
+        struct Capture { float t; const char* name; };
+        struct Press { float t; ImGuiKey key; };
+        const Capture captures[] = {{0.25f, "boot-fade"}, {1.2f, "boot-spin"}, {2.9f, "boot-cross"}, {3.4f, "boot-logo"},
+                                    {3.9f, "gui-fade"}, {4.6f, "logo-slide"}, {5.3f, "reveal"}, {6.5f, "home"},
+                                    {7.4f, "browser-root"}, {8.2f, "browser-drive"}, {9.8f, "settings"},
+                                    {10.4f, "settings-changed"}, {11.3f, "input"}};
+        const Press presses[] = {{6.8f, ImGuiKey_GamepadDpadLeft}, {7.0f, ImGuiKey_GamepadFaceDown},
+                                 {7.6f, ImGuiKey_GamepadDpadDown}, {7.8f, ImGuiKey_GamepadFaceDown},
+                                 {8.4f, ImGuiKey_GamepadFaceRight}, {8.6f, ImGuiKey_GamepadFaceRight},
+                                 {8.8f, ImGuiKey_GamepadDpadLeft}, {9.0f, ImGuiKey_GamepadDpadDown},
+                                 {9.2f, ImGuiKey_GamepadDpadDown}, {9.4f, ImGuiKey_GamepadFaceDown},
+                                 {10.0f, ImGuiKey_GamepadDpadRight}, {10.2f, ImGuiKey_GamepadDpadDown},
+                                 {10.6f, ImGuiKey_GamepadFaceRight}, {10.7f, ImGuiKey_GamepadDpadLeft},
+                                 {10.8f, ImGuiKey_GamepadDpadDown}, {10.9f, ImGuiKey_GamepadFaceDown}};
         Frame frame;
-        size_t next = 0;
+        size_t next = 0, press = 0;
+        ImGuiKey held = ImGuiKey_None;
         for (int step = 0; next < sizeof(captures) / sizeof(captures[0]); ++step) {
             fake_ticks = static_cast<uint64_t>(step * 1000 / 60);
+            const float now = fake_ticks / 1000.0f;
+            if (held != ImGuiKey_None) {
+                io.AddKeyEvent(held, false);
+                held = ImGuiKey_None;
+            } else if (press < sizeof(presses) / sizeof(presses[0]) && now >= presses[press].t) {
+                held = presses[press++].key;
+                io.AddKeyEvent(held, true);
+            }
             ImGui::NewFrame();
-            shell.frame("", false);
+            const g64shell::Action action = shell.frame("", false);
+            if (action != g64shell::Action::None) std::printf("action %d at t=%.2f\n", static_cast<int>(action), now);
             ImGui::Render();
             update_textures();
-            if (fake_ticks / 1000.0f >= captures[next]) {
+            if (now >= captures[next].t) {
                 frame.draw(ImGui::GetDrawData());
-                char name[64];
-                std::snprintf(name, sizeof(name), "/shell-%02zu-t%.2f.bmp", next, captures[next]);
+                char name[96];
+                std::snprintf(name, sizeof(name), "/shell-%02zu-%s.bmp", next, captures[next].name);
                 if (!frame.save_bmp(argv[1] + std::string(name))) ++failures;
                 std::printf("%s%s\n", argv[1], name);
                 ++next;
             }
         }
-    }
-    ImGui::DestroyContext();
+    }    ImGui::DestroyContext();
     return failures ? 1 : 0;
 }

@@ -4,11 +4,18 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cfloat>
+#include <fstream>
 #include <functional>
 
 #include <imgui_internal.h>  // SetFocusID: SetKeyboardFocusHere would also activate the item
 
 #include "logo3d.h"
+
+// Port-owned Rust C ABI (src/ui/uwp/entry.rs).
+extern "C" bool gopher64_uwp_config_get_int(const char* pointer, int64_t* out);
+extern "C" bool gopher64_uwp_config_set_int(const char* pointer, int64_t value);
+extern "C" const char* gopher64_uwp_last_error();
 
 namespace g64shell {
 namespace {
@@ -32,17 +39,18 @@ struct MenuItem {
     Action action;
     int page;  // Shell::Page, when action is None
     bool enabled;
+    bool add_mode;  // Browser page: add a folder to the library (Browse) or open one ROM (Open)
 };
 // Order and icons from docs/assets/concept-design.png.
 constexpr MenuItem kMenu[] = {
-    {"Browse", "browse", Action::AddFolder, 0, true},
-    {"Open", "open", Action::OpenRom, 0, true},
-    {"Settings", "settings", Action::None, 1, true},
-    {"Input", "input", Action::None, 2, true},
-    {"Cheats", "cheats", Action::None, 3, true},
-    {"Netplay", "netplay", Action::None, 0, false},  // shown disabled: netplay is a stub on UWP
-    {"About", "about", Action::None, 4, true},
-    {"Quit", "quit", Action::Quit, 0, true},
+    {"Browse", "browse", Action::None, 1, true, true},
+    {"Open", "open", Action::None, 1, true, false},
+    {"Settings", "settings", Action::None, 2, true, false},
+    {"Input", "input", Action::None, 3, true, false},
+    {"Cheats", "cheats", Action::None, 4, true, false},
+    {"Netplay", "netplay", Action::None, 0, false, false},  // shown disabled: netplay is a stub on UWP
+    {"About", "about", Action::None, 5, true, false},
+    {"Quit", "quit", Action::Quit, 0, true, false},
 };
 constexpr int kMenuCount = static_cast<int>(sizeof(kMenu) / sizeof(kMenu[0]));
 
@@ -50,6 +58,8 @@ constexpr int kMenuCount = static_cast<int>(sizeof(kMenu) / sizeof(kMenu[0]));
 constexpr float kGridX = 440, kGridY = 160, kGridW = 1350, kGridH = 745;
 constexpr float kTileW = 300, kTileH = 207, kStepX = 335, kStepY = 245, kTilePadX = 16, kTilePadY = 20;
 constexpr int kColumns = 4;
+// InvisibleButton opts out of gamepad/keyboard navigation unless asked (ImGui 1.92+).
+constexpr ImGuiButtonFlags kNav = ImGuiButtonFlags_EnableNav;
 
 struct Rect {
     float x, y, w, h;
@@ -72,7 +82,11 @@ float ease_out(float u) { return 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u); }
 float ease_in_out(float u) { return u < 0.5f ? 4.0f * u * u * u : 1.0f - std::pow(-2.0f * u + 2.0f, 3.0f) * 0.5f; }
 ImU32 rgba(int r, int g, int b, float a) { return IM_COL32(r, g, b, static_cast<int>(255.0f * clamp01(a))); }
 // Gives gamepad focus to the item just submitted, without pressing it.
-void focus_last_item() { ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow()->RootWindowForNav); }
+// The cursor is made visible too: while hidden, ImGui spends the first d-pad press only revealing it.
+void focus_last_item() {
+    ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+    ImGui::SetNavCursorVisible(true);
+}
 ImTextureID texture_id(SDL_Texture* texture) { return static_cast<ImTextureID>(reinterpret_cast<intptr_t>(texture)); }
 
 bool skip_pressed() {
@@ -91,6 +105,8 @@ Shell::Shell(SDL_Renderer* renderer, ShellOptions options)
     mascot_ = load(root / L"gopher-mascot.png");
     wordmark_ = load(root / L"gopher-text.png");
     for (const MenuItem& item : kMenu) icons_.push_back(load(root / L"icons" / (widen(item.icon) + L".png")));
+    for (const char* name : {"folder", "folder-games", "home", "drive", "rom", "archive", "computer", "go-up"})
+        tela_[name] = load(root / L"browser" / (widen(name) + L".png"));
 
     size_t size = 0;
     if (void* data = SDL_LoadFile(narrow((root / L"fonts" / L"ChiKareGo2.ttf").wstring()).c_str(), &size)) {
@@ -114,6 +130,7 @@ Shell::~Shell() {
     destroy(sidebar_);
     destroy(mascot_);
     destroy(wordmark_);
+    for (auto& entry : tela_) destroy(entry.second);
     for (auto& icon : icons_) destroy(icon);
     for (auto& entry : covers_) destroy(entry.second);
 }
@@ -220,13 +237,14 @@ Action Shell::draw_home(float t, const std::string& status, bool busy) {
         draw_n_logo(draw, at(1822, 1000), 150.0f * scale_, kLogoFrontYaw + spin, kLogoFrontPitch, IM_COL32_WHITE,
                     1.0f - corner);
     }
-    std::string line = status;
+    std::string line = status.empty() ? notice_ : status;
     if (library_.scanning()) line = line.empty() ? "Scanning ROM folders..." : line + "  -  Scanning ROM folders...";
     if (!line.empty()) {
         draw->AddText(font_, 26.0f * scale_, at(456, 1036), rgba(40, 52, 80, phase(t, kSlideEnd, kIntroEnd)),
                       line.c_str());
     }
-    if (page_ != Page::Games && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+    // The browser handles B itself (one folder up).
+    if (page_ != Page::Games && page_ != Page::Browser && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
         page_ = Page::Games;
         focus_pending_ = true;
     }
@@ -252,14 +270,19 @@ Action Shell::draw_sidebar(float t, bool busy) {
         ImGui::SetCursorScreenPos(at(22, top));
         ImGui::PushID(i);
         ImGui::BeginDisabled(!item.enabled);
-        const bool pressed = ImGui::InvisibleButton("##menu", ImVec2(270 * scale_, 58 * scale_));
+        const bool pressed = ImGui::InvisibleButton("##menu", ImVec2(270 * scale_, 58 * scale_), kNav);
         ImGui::EndDisabled();
         if (focus_pending_ && t >= kIntroEnd && i == 0 && (page_ != Page::Games || games_.empty())) {
             focus_last_item();
             focus_pending_ = false;
         }
+        if (menu_focus_pending_ && i == menu_focus_) {
+            focus_last_item();
+            menu_focus_pending_ = false;
+        }
         const bool focused = ImGui::IsItemFocused() || ImGui::IsItemHovered();
         ImGui::PopID();
+        if (ImGui::IsItemFocused() && item.enabled) menu_focus_ = i;
         if (focused && item.enabled) {
             draw->AddRectFilled(at(22, top), at(292, top + 58), rgba(255, 255, 255, 0.28f * alpha), 10.0f * scale_);
             draw->AddRect(at(22, top), at(292, top + 58), rgba(255, 255, 255, 0.85f * alpha), 10.0f * scale_, 0, 3.0f * scale_);
@@ -274,15 +297,20 @@ Action Shell::draw_sidebar(float t, bool busy) {
         draw->AddText(font_, 46.0f * scale_, at(107 + shift, top + 9), rgba(110, 24, 30, 0.8f * alpha), item.label);
         draw->AddText(font_, 46.0f * scale_, at(105 + shift, top + 6), rgba(255, 255, 255, alpha), item.label);
         if (pressed && !busy && item.enabled) {
+            settings_.clear();  // re-read config.json on every page visit
             if (item.action != Action::None) action = item.action;
-            else page_ = static_cast<Page>(item.page);
-            if (item.action == Action::AddFolder || item.action == Action::OpenRom) page_ = Page::Games;
+            else if (static_cast<Page>(item.page) == Page::Browser) open_browser(item.add_mode);
+            else {
+                page_ = static_cast<Page>(item.page);
+                page_focus_pending_ = true;
+            }
         }
     }
     return action;
 }
 
 Action Shell::draw_games(float t, bool busy) {
+    if (page_ == Page::Browser) return draw_browser(busy);
     if (page_ != Page::Games) {
         draw_page();
         return Action::None;
@@ -308,7 +336,16 @@ Action Shell::draw_games(float t, bool busy) {
         const float alpha = phase(t, kSlideEnd + 0.2f + order * 0.05f, kSlideEnd + 0.5f + order * 0.05f);
         ImGui::SetCursorPos(ImVec2((kTilePadX + column * kStepX) * scale_, (kTilePadY + row * kStepY) * scale_));
         ImGui::PushID(static_cast<int>(i));
-        const bool pressed = ImGui::InvisibleButton("##tile", ImVec2(kTileW * scale_, kTileH * scale_));
+        const bool pressed = ImGui::InvisibleButton("##tile", ImVec2(kTileW * scale_, kTileH * scale_), kNav);
+        if (column == 0 && ImGui::IsItemFocused()) {
+            // ImGui scores Left by quadrant; from the top row the sidebar items read as "below".
+            const ImGuiID id = ImGui::GetItemID();
+            for (ImGuiKey key : {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft, ImGuiKey_LeftArrow}) ImGui::SetKeyOwner(key, id);
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_LeftArrow, ImGuiInputFlags_Repeat, id))
+                menu_focus_pending_ = true;
+        }
         if (focus_pending_ && t >= kIntroEnd && i == 0) {
             focus_last_item();
             focus_pending_ = false;
@@ -366,36 +403,297 @@ Action Shell::draw_games(float t, bool busy) {
     return action;
 }
 
+// Settings rows: labels follow upstream's desktop GUI (src/ui/gui/settings_page.slint and
+// controller_page.slint); values are written straight to config.json through the Rust C ABI.
+struct OptionRow {
+    const char* section;  // a heading is drawn whenever it changes
+    const char* label;
+    const char* pointer;  // JSON pointer into config.json
+    std::vector<std::pair<int64_t, const char*>> values;
+    const char* help;
+};
+
+namespace {
+const std::vector<std::pair<int64_t, const char*>> kOnOff = {{0, "Off"}, {1, "On"}};
+const OptionRow kSettingsRows[] = {
+    {"Video", "Resolution", "/video/upscale", {{1, "1x"}, {2, "2x"}, {4, "4x"}, {8, "8x"}},
+     "Internal rendering resolution. 4x and 8x are heavy, especially on Xbox Series S."},
+    {"Video", "SSAA downscaling", "/video/ssaa", kOnOff, "Render at the upscaled resolution and scale it down: smoother edges."},
+    {"Video", "Integer Scaling", "/video/integer_scaling", kOnOff, "Scale the picture by whole numbers only: sharp pixels, black borders."},
+    {"Video", "Widescreen (stretch)", "/video/widescreen", kOnOff, "Stretch the 4:3 picture to 16:9."},
+    {"Video", "VSync", "/video/vsync", kOnOff, "Present in step with the TV refresh."},
+    {"Video", "Apply CRT shader", "/video/crt", kOnOff, "CRT-style scanlines on the game picture."},
+    {"Emulation", "Overclock N64 CPU", "/emulation/overclock", kOnOff, "Smoother frame rates in some games. May cause bugs."},
+    {"Emulation", "Disable Expansion Pak", "/emulation/disable_expansion_pak", kOnOff, "Run with 4 MB of RAM, like a console without the Expansion Pak."},
+    {"Emulation", "Enable Rewind", "/emulation/rewind", kOnOff, "Keep a rewind history while playing. Uses more memory."},
+    {"Emulation", "Emulate UNFLoader", "/emulation/usb", kOnOff, "USB debug channel for homebrew (UNFLoader). Leave off for retail games."},
+};
+const char* const kPortHelp = "Connect a controller to this N64 port. Player 1 gets the first Xbox controller.";
+const char* const kPakHelp = "Insert a Transfer Pak. Game Boy ROM and save paths cannot be chosen on Xbox yet.";
+const OptionRow kInputRows[] = {
+    {"Controllers", "Player 1 enabled", "/input/controller_enabled/0", kOnOff, kPortHelp},
+    {"Controllers", "Player 2 enabled", "/input/controller_enabled/1", kOnOff, kPortHelp},
+    {"Controllers", "Player 3 enabled", "/input/controller_enabled/2", kOnOff, kPortHelp},
+    {"Controllers", "Player 4 enabled", "/input/controller_enabled/3", kOnOff, kPortHelp},
+    {"Transfer Pak", "Player 1 Transfer Pak", "/input/transfer_pak/0", kOnOff, kPakHelp},
+    {"Transfer Pak", "Player 2 Transfer Pak", "/input/transfer_pak/1", kOnOff, kPakHelp},
+    {"Transfer Pak", "Player 3 Transfer Pak", "/input/transfer_pak/2", kOnOff, kPakHelp},
+    {"Transfer Pak", "Player 4 Transfer Pak", "/input/transfer_pak/3", kOnOff, kPakHelp},
+    {"Accessories", "Emulate VRU", "/input/emulate_vru", kOnOff, "Voice Recognition Unit on port 4. Needs a microphone."},
+};
+constexpr ImGuiKey kStepKeys[] = {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickLeft,
+                                  ImGuiKey_GamepadLStickRight, ImGuiKey_LeftArrow, ImGuiKey_RightArrow};
+constexpr ImU32 kInk = IM_COL32(40, 52, 80, 255);
+}  // namespace
+
+std::optional<int64_t> Shell::setting(const std::string& pointer) {
+    auto found = settings_.find(pointer);
+    if (found != settings_.end()) return found->second;
+    int64_t value = 0;
+    std::optional<int64_t> result;
+    if (gopher64_uwp_config_get_int(pointer.c_str(), &value)) result = value;
+    return settings_[pointer] = result;
+}
+
+void Shell::draw_options(const OptionRow* rows, size_t count, bool busy) {
+    ImGui::SetCursorScreenPos(at(480, 280));
+    ImGui::BeginChild("##options", ImVec2(1266 * scale_, 520 * scale_), ImGuiChildFlags_NavFlattened,
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const char* help = nullptr;
+    const char* section = nullptr;
+    for (size_t i = 0; i < count; ++i) {
+        const OptionRow& row = rows[i];
+        if (!section || std::strcmp(section, row.section) != 0) {
+            section = row.section;
+            const ImVec2 pos = ImGui::GetCursorScreenPos();
+            draw->AddText(font_, 36.0f * scale_, ImVec2(pos.x + 8 * scale_, pos.y + 10 * scale_), rgba(232, 32, 24, 1.0f), section);
+            ImGui::Dummy(ImVec2(1, 58 * scale_));
+        }
+        ImGui::PushID(static_cast<int>(i));
+        const bool pressed = ImGui::InvisibleButton("##row", ImVec2(1230 * scale_, 60 * scale_), kNav);
+        const ImGuiID id = ImGui::GetItemID();
+        ImGui::PopID();
+        if (page_focus_pending_ && i == 0) {
+            focus_last_item();
+            page_focus_pending_ = false;
+        }
+        const bool focused = ImGui::IsItemFocused() || ImGui::IsItemHovered();
+        int step = pressed ? 1 : 0;
+        if (focused) {
+            help = row.help;
+            // Left/Right change the value instead of moving gamepad focus to the sidebar.
+            for (ImGuiKey key : kStepKeys) ImGui::SetKeyOwner(key, id);
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_LeftArrow, ImGuiInputFlags_Repeat, id))
+                step = -1;
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_RightArrow, ImGuiInputFlags_Repeat, id))
+                step = 1;
+        }
+        const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+        if (focused) {
+            draw->AddRectFilled(min, max, rgba(255, 152, 0, 0.18f), 10.0f * scale_);
+            draw->AddRect(min, max, rgba(255, 152, 0, 1.0f), 10.0f * scale_, 0, 3.0f * scale_);
+        }
+        const std::optional<int64_t> value = setting(row.pointer);
+        size_t index = 0;
+        while (value && index < row.values.size() && row.values[index].first != *value) ++index;
+        const bool known = value && index < row.values.size();
+        const float text_y = min.y + 12 * scale_;
+        draw->AddText(font_, 34.0f * scale_, ImVec2(min.x + 24 * scale_, text_y), kInk, row.label);
+        const std::string shown = !value ? "n/a" : known ? std::string("<  ") + row.values[index].second + "  >" : std::to_string(*value);
+        const float width = font_->CalcTextSizeA(34.0f * scale_, FLT_MAX, 0.0f, shown.c_str()).x;
+        draw->AddText(font_, 34.0f * scale_, ImVec2(max.x - 24 * scale_ - width, text_y),
+                      known ? rgba(232, 32, 24, 1.0f) : rgba(40, 52, 80, 0.5f), shown.c_str());
+        if (step != 0 && value && !busy) {
+            const size_t n = row.values.size();
+            const size_t next = known ? (index + n + static_cast<size_t>(step + static_cast<int>(n))) % n : 0;
+            if (gopher64_uwp_config_set_int(row.pointer, row.values[next].first)) {
+                settings_[row.pointer] = row.values[next].first;
+                notice_.clear();
+            } else {
+                notice_ = std::string("Cannot save ") + row.label + ": " + gopher64_uwp_last_error();
+            }
+        }
+    }
+    ImGui::Dummy(ImVec2(1, 12 * scale_));
+    ImGui::EndChild();
+    ImDrawList* page = ImGui::GetWindowDrawList();
+    if (help) page->AddText(font_, 28.0f * scale_, at(500, 812), rgba(40, 52, 80, 0.85f), help, nullptr, 1220.0f * scale_);
+    page->AddText(font_, 26.0f * scale_, at(500, 852), rgba(40, 52, 80, 0.6f),
+                  "Left/Right or A: change    B: back    Applies to the next game");
+}
+
 void Shell::draw_page() {
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(at(456, 180), at(1770, 885), rgba(255, 255, 255, 0.9f), 18.0f * scale_);
+    draw->AddRectFilled(at(456, 180), at(1770, 885), rgba(255, 255, 255, 0.92f), 18.0f * scale_);
     draw->AddRect(at(456, 180), at(1770, 885), rgba(40, 52, 80, 0.25f), 18.0f * scale_, 0, 2.0f * scale_);
-    const char* title = "";
-    std::string body;
+    const bool busy = false;
     switch (page_) {
     case Page::Settings:
-        title = "Settings";
-        body = "Coming soon: upscaling, CRT filter, widescreen, overclock and Expansion Pak.";
-        break;
+        draw->AddText(font_, 60.0f * scale_, at(500, 200), kInk, "Settings");
+        draw_options(kSettingsRows, sizeof(kSettingsRows) / sizeof(kSettingsRows[0]), busy);
+        return;
     case Page::Input:
-        title = "Input";
-        body = "Coming soon. Player 1 uses the first Xbox controller automatically.";
-        break;
+        draw->AddText(font_, 60.0f * scale_, at(500, 200), kInk, "Input");
+        draw_options(kInputRows, sizeof(kInputRows) / sizeof(kInputRows[0]), busy);
+        return;
     case Page::Cheats:
-        title = "Cheats";
-        body = "Coming soon.";
+        draw->AddText(font_, 60.0f * scale_, at(500, 200), kInk, "Cheats");
+        draw->AddText(font_, 34.0f * scale_, at(500, 300), kInk, "Coming soon.");
         break;
-    case Page::About:
-        title = "About";
-        body = "Gopher64 for Xbox " + options_.version +
-               "\n\nThe gopher64 Nintendo 64 emulator (github.com/gopher64/gopher64),\nported to Xbox Series in Dev Mode.";
-        break;
-    case Page::Games:
+    case Page::About: {
+        draw->AddText(font_, 60.0f * scale_, at(500, 200), kInk, "About");
+        const std::string body = "Gopher64 for Xbox " + options_.version +
+                                 "\n\nThe gopher64 Nintendo 64 emulator (github.com/gopher64/gopher64),\nported to Xbox Series in Dev Mode."
+                                 "\n\nFile browser icons: Tela icon theme by vinceliuice (GPL-3.0).";
+        draw->AddText(font_, 34.0f * scale_, at(500, 300), kInk, body.c_str(), nullptr, 1220.0f * scale_);
         break;
     }
-    draw->AddText(font_, 64.0f * scale_, at(500, 215), rgba(40, 52, 80, 1.0f), title);
-    draw->AddText(font_, 34.0f * scale_, at(500, 320), rgba(40, 52, 80, 1.0f), body.c_str(), nullptr, 1220.0f * scale_);
+    case Page::Games:
+    case Page::Browser:
+        break;
+    }
     draw->AddText(font_, 30.0f * scale_, at(500, 830), rgba(40, 52, 80, 0.7f), "B: back");
 }
 
+void Shell::open_browser(bool add_mode) {
+    browser_add_mode_ = add_mode;
+    page_ = Page::Browser;
+    std::string last;
+    std::ifstream file(options_.local_root / L"shell-browser.txt");
+    std::getline(file, last);
+    browse_to(last);
+}
+
+void Shell::browse_to(const std::string& folder) {
+    browser_rows_.clear();
+    page_focus_pending_ = true;
+    using Kind = BrowserRow::Kind;
+    if (!folder.empty()) {
+        bool ok = false;
+        const std::vector<DirEntry> entries = list_directory(folder, ok);
+        if (ok) {
+            browser_ok_ = true;
+            browser_dir_ = folder;
+            browser_rows_.push_back({Kind::Parent, "..", ""});
+            if (browser_add_mode_) browser_rows_.push_back({Kind::AddFolder, "Add this folder to the library", folder});
+            for (const DirEntry& entry : entries) {
+                const Kind kind = entry.kind == DirEntry::Kind::Folder ? Kind::Folder : is_archive(entry.path) ? Kind::Archive : Kind::Rom;
+                browser_rows_.push_back({kind, entry.name, entry.path});
+            }
+            std::ofstream(options_.local_root / L"shell-browser.txt", std::ios::trunc) << folder;
+            return;
+        }
+        notice_ = "Cannot open " + folder;
+    }
+    browser_dir_.clear();
+    browser_rows_.push_back({Kind::Home, "App storage (LocalState)", narrow(options_.local_root.wstring())});
+    const std::vector<DirEntry> drives = list_drives();
+    browser_ok_ = !drives.empty();
+    for (const DirEntry& drive : drives) browser_rows_.push_back({Kind::Drive, drive.name, drive.path});
+    browser_rows_.push_back({Kind::Picker, "Windows file picker...", ""});
+}
+
+Action Shell::draw_browser(bool busy) {
+    using Kind = BrowserRow::Kind;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(at(456, 180), at(1770, 885), rgba(255, 255, 255, 0.92f), 18.0f * scale_);
+    draw->AddRect(at(456, 180), at(1770, 885), rgba(40, 52, 80, 0.25f), 18.0f * scale_, 0, 2.0f * scale_);
+    const char* title = browser_add_mode_ ? "Browse" : "Open";
+    draw->AddText(font_, 60.0f * scale_, at(500, 200), kInk, title);
+    const float title_w = font_->CalcTextSizeA(60.0f * scale_, FLT_MAX, 0.0f, title).x;
+    draw->AddText(font_, 30.0f * scale_, ImVec2(at(500, 0).x + title_w + 28 * scale_, at(0, 224).y), rgba(40, 52, 80, 0.7f),
+                  browser_add_mode_ ? "Add a ROM folder to the library" : "Pick one ROM to play");
+    draw->AddText(font_, 28.0f * scale_, at(500, 262), rgba(232, 32, 24, 1.0f), browser_dir_.empty() ? "Drives" : browser_dir_.c_str());
+
+    ImGui::SetCursorScreenPos(at(480, 305));
+    ImGui::BeginChild("##browser", ImVec2(1266 * scale_, 495 * scale_), ImGuiChildFlags_NavFlattened,
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+    ImDrawList* list = ImGui::GetWindowDrawList();
+    int chosen = -1;
+    for (size_t i = 0; i < browser_rows_.size(); ++i) {
+        const BrowserRow& row = browser_rows_[i];
+        ImGui::PushID(static_cast<int>(i));
+        const bool pressed = ImGui::InvisibleButton("##entry", ImVec2(1230 * scale_, 68 * scale_), kNav);
+        ImGui::PopID();
+        if (page_focus_pending_ && i == 0) {
+            focus_last_item();
+            page_focus_pending_ = false;
+        }
+        const bool focused = ImGui::IsItemFocused() || ImGui::IsItemHovered();
+        const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+        if (focused) {
+            list->AddRectFilled(min, max, rgba(255, 152, 0, 0.18f), 10.0f * scale_);
+            list->AddRect(min, max, rgba(255, 152, 0, 1.0f), 10.0f * scale_, 0, 3.0f * scale_);
+        }
+        static const char* const kIcon[] = {"go-up", "folder-games", "home", "drive", "folder", "rom", "archive", "computer"};
+        const Texture& icon = tela_[kIcon[static_cast<int>(row.kind)]];
+        if (icon.texture) {
+            const float size = 52.0f * scale_;
+            const ImVec2 p(min.x + 16 * scale_, min.y + 8 * scale_);
+            list->AddImage(texture_id(icon.texture), p, ImVec2(p.x + size, p.y + size));
+        }
+        const bool action_row = row.kind == Kind::AddFolder || row.kind == Kind::Picker;
+        list->AddText(font_, 34.0f * scale_, ImVec2(min.x + 88 * scale_, min.y + 15 * scale_),
+                      action_row ? rgba(232, 32, 24, 1.0f) : kInk, row.name.c_str());
+        if (pressed && !busy) chosen = static_cast<int>(i);
+    }
+    if (browser_rows_.size() <= 2 && !browser_dir_.empty()) {
+        ImGui::Dummy(ImVec2(1, 8 * scale_));
+        ImGui::SetCursorPosX(88 * scale_);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.16f, 0.2f, 0.31f, 0.6f));
+        ImGui::PushFont(font_, 30.0f * scale_);
+        ImGui::TextUnformatted("No folders or ROMs here.");
+        ImGui::PopFont();
+        ImGui::PopStyleColor();
+    }
+    ImGui::Dummy(ImVec2(1, 12 * scale_));
+    ImGui::EndChild();
+    if (browser_dir_.empty() && !browser_ok_) {
+        draw->AddText(font_, 26.0f * scale_, at(500, 806), rgba(232, 32, 24, 1.0f),
+                      "No drive could be listed. On a PC, allow Gopher64 in Settings > Privacy & security > File system.",
+                      nullptr, 1220.0f * scale_);
+    }
+    draw->AddText(font_, 26.0f * scale_, at(500, 852), rgba(40, 52, 80, 0.6f), "A: open    B: up / back");
+
+    Action action = Action::None;
+    if (chosen >= 0) {
+        const BrowserRow row = browser_rows_[static_cast<size_t>(chosen)];  // copy: browse_to rebuilds the list
+        switch (row.kind) {
+        case Kind::Parent: {
+            const std::filesystem::path path = widen(browser_dir_);
+            browse_to(path == path.root_path() ? std::string() : narrow(path.parent_path().wstring()));
+            break;
+        }
+        case Kind::AddFolder:
+            library_.add_folder(row.path);
+            notice_ = "Added " + row.path + " to the library.";
+            page_ = Page::Games;
+            focus_pending_ = true;
+            break;
+        case Kind::Home:
+        case Kind::Drive:
+        case Kind::Folder: browse_to(row.path); break;
+        case Kind::Rom:
+        case Kind::Archive:
+            launch_path_ = row.path;
+            action = Action::Launch;
+            break;
+        case Kind::Picker: action = Action::OpenRom; break;
+        }
+    } else if (!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+        if (browser_dir_.empty()) {
+            page_ = Page::Games;
+            focus_pending_ = true;
+        } else {
+            const std::filesystem::path path = widen(browser_dir_);
+            browse_to(path == path.root_path() ? std::string() : narrow(path.parent_path().wstring()));
+        }
+    }
+    return action;
+}
 }  // namespace g64shell

@@ -75,39 +75,6 @@ struct PickerState {
     std::string progress;
 };
 
-void choose_folder(const std::shared_ptr<PickerState>& state) {
-    {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        if (state->pending) return;
-        state->pending = true;
-        state->done = false;
-        state->path.clear();
-        state->error.clear();
-    }
-    auto finish = [state](std::string path, std::string error) {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        state->path = std::move(path);
-        state->error = std::move(error);
-        state->pending = false;
-        state->done = true;
-    };
-    try {
-        auto picker = ref new Windows::Storage::Pickers::FolderPicker();
-        picker->FileTypeFilter->Append(L"*");
-        concurrency::create_task(picker->PickSingleFolderAsync()).then(
-            [finish](concurrency::task<Windows::Storage::StorageFolder^> result) {
-                try {
-                    auto folder = result.get();
-                    finish(folder ? utf8(std::wstring(folder->Path->Data(), folder->Path->Length())) : std::string(), {});
-                } catch (Platform::Exception^ exception) {
-                    finish({}, utf8(std::wstring(exception->Message->Data(), exception->Message->Length())));
-                }
-            }, concurrency::task_continuation_context::use_current());
-    } catch (Platform::Exception^ exception) {
-        finish({}, utf8(std::wstring(exception->Message->Data(), exception->Message->Length())));
-    }
-}
-
 void choose_rom(const std::shared_ptr<PickerState>& state) {
     {
         std::lock_guard<std::mutex> lock(state->mutex);
@@ -407,7 +374,6 @@ int main(int, char**) {
         std::error_code test_error;
         const bool auto_close_test = after_game && std::filesystem::is_regular_file(root_path / L"p2-rom-test.txt", test_error);
         const auto picker = std::make_shared<PickerState>();
-        const auto folder_picker = std::make_shared<PickerState>();
         bool open_picker = false;
         std::string pending_launch;
         int launch_delay = 0; // frames to present the "Loading" status before the blocking copy
@@ -456,28 +422,10 @@ int main(int, char**) {
                     log(status);
                 }
             }
-            bool folder_pending;
-            {
-                std::lock_guard<std::mutex> lock(folder_picker->mutex);
-                folder_pending = folder_picker->pending;
-                if (folder_picker->done) {
-                    folder_picker->done = false;
-                    if (!folder_picker->error.empty()) status = "Folder picker failed: " + folder_picker->error;
-                    else if (folder_picker->path.empty()) status.clear();
-                    else {
-                        shell->library().add_folder(folder_picker->path);
-                        status = "Added ROM folder " + folder_picker->path;
-                    }
-                    log(status);
-                }
-            }
-            const bool busy = picker_pending || folder_pending || autoboot || !pending_launch.empty();
+            const bool busy = picker_pending || autoboot || !pending_launch.empty();
             switch (shell->frame(status, busy)) {
             case g64shell::Action::OpenRom: open_picker = true; break;
-            case g64shell::Action::AddFolder:
-                log("Opening ROM folder picker");
-                choose_folder(folder_picker);
-                break;
+
             case g64shell::Action::Launch:
                 pending_launch = shell->launch_path();
                 launch_delay = 2;

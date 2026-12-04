@@ -42,6 +42,19 @@ private:
     std::atomic<bool> stop_{false};
 };
 
+struct DirEntry {
+    enum class Kind { Drive, Folder, Rom };
+    Kind kind;
+    std::string name;  // UTF-8, as shown
+    std::string path;  // absolute, UTF-8
+};
+// Drives the app can enumerate (A: to Z:), e.g. "E:\".
+std::vector<DirEntry> list_drives();
+// Sub-folders, then ROM files (.z64 .n64 .v64 .zip .7z), each sorted by name. Sets ok to false
+// when the folder cannot be opened (missing broadFileSystemAccess, unplugged drive...).
+std::vector<DirEntry> list_directory(const std::string& folder, bool& ok);
+bool is_archive(const std::string& path);
+
 // Copies `source` next to the staging ROM, keeping its extension (the core picks the zip/7z
 // loader from the extension). Returns the staged path, or an empty string and sets `error`.
 std::string stage_rom(const std::filesystem::path& local_root, const std::string& source, std::string& error);

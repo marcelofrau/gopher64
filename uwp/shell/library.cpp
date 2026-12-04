@@ -5,6 +5,7 @@
 #include <fileapifromapp.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cwctype>
 #include <fstream>
 
@@ -105,6 +106,56 @@ uint64_t Library::snapshot(uint64_t generation, std::vector<Game>& games) const 
     std::lock_guard<std::mutex> lock(mutex_);
     if (generation != generation_) games = games_;
     return generation_;
+}
+
+bool is_archive(const std::string& path) {
+    const auto dot = path.find_last_of('.');
+    if (dot == std::string::npos) return false;
+    std::string ext = path.substr(dot);
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext == ".zip" || ext == ".7z";
+}
+
+std::vector<DirEntry> list_drives() {
+    std::vector<DirEntry> drives;
+    const DWORD mask = GetLogicalDrives();
+    for (int i = 0; i < 26; ++i) {
+        if (!(mask & (1u << i))) continue;
+        const std::wstring root = std::wstring(1, static_cast<wchar_t>(L'A' + i)) + L":\\";
+        // Probe: on UWP a drive is only useful if the brokered API can list it.
+        WIN32_FIND_DATAW data;
+        HANDLE find = FindFirstFileExFromAppW((root + L"*").c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
+        if (find == INVALID_HANDLE_VALUE) continue;
+        FindClose(find);
+        drives.push_back({DirEntry::Kind::Drive, narrow(root), narrow(root)});
+    }
+    return drives;
+}
+
+std::vector<DirEntry> list_directory(const std::string& folder, bool& ok) {
+    // shortcut: lists synchronously on the UI thread; move to a worker (like Library) if huge
+    // folders on slow USB drives stall the shell.
+    std::vector<DirEntry> folders, roms;
+    std::wstring base = widen(folder);
+    if (!base.empty() && base.back() == L'\\') base.pop_back();
+    WIN32_FIND_DATAW data;
+    HANDLE find = FindFirstFileExFromAppW((base + L"\\*").c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr,
+                                          FIND_FIRST_EX_LARGE_FETCH);
+    ok = find != INVALID_HANDLE_VALUE;
+    if (!ok) return {};
+    do {
+        const std::wstring name = data.cFileName;
+        if (name == L"." || name == L".." || (data.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) continue;
+        const std::string path = narrow(base + L"\\" + name);
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) folders.push_back({DirEntry::Kind::Folder, narrow(name), path});
+        else if (is_rom(name)) roms.push_back({DirEntry::Kind::Rom, narrow(name), path});
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    auto by_name = [](const DirEntry& a, const DirEntry& b) { return _stricmp(a.name.c_str(), b.name.c_str()) < 0; };
+    std::sort(folders.begin(), folders.end(), by_name);
+    std::sort(roms.begin(), roms.end(), by_name);
+    folders.insert(folders.end(), roms.begin(), roms.end());
+    return folders;
 }
 
 std::string stage_rom(const std::filesystem::path& local_root, const std::string& source, std::string& error) {

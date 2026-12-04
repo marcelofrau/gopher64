@@ -171,8 +171,21 @@ authority from now on; it differs from Ymir's sphere/cockpit shell on purpose):
   in the background with `FindFirstFileExFromAppW` (4 levels, `.z64 .n64 .v64 .zip .7z`). Launching
   copies the ROM into `LocalState\gopher64-staging\` with `CopyFileFromAppW`, keeping its extension
   (the core picks the zip/7z loader by extension; the old picker's `.rom` name broke archives).
-- Settings, Input and Cheats are placeholder pages in this first slice; About shows the version.
-- Desktop check without a console: `scripts/uwp/shell-preview.ps1` renders the boot timeline to
+- **In-app file browser (2026-12-04, second slice; user asked to stop depending on the UWP picker):**
+  Browse (add a folder to the library) and Open (play one ROM) both open it. Root = App storage
+  (LocalState), every drive `FindFirstFileExFromAppW` can list, and "Windows file picker..." as the
+  fallback. Icons: [Tela icon theme](https://github.com/vinceliuice/Tela-icon-theme), orange
+  variant, GPL-3.0 (`docs/assets/tela/README.md`). A opens, B goes one folder up; the last folder is
+  remembered in `LocalState\shell-browser.txt`.
+- **Settings and Input pages** expose every config.json option of the desktop GUI that applies on
+  Xbox, with upstream's labels: Video (Resolution 1x/2x/4x/8x, SSAA downscaling, Integer Scaling,
+  Widescreen (stretch), VSync, Apply CRT shader), Emulation (Overclock N64 CPU, Disable Expansion Pak,
+  Enable Rewind, Emulate UNFLoader), Input (Player 1-4 enabled, Player 1-4 Transfer Pak, Emulate VRU).
+  Left/Right or A change a value; it is written at once through `gopher64_uwp_config_set_int` (JSON
+  pointer, validated by deserialising `Config`) and applies to the next game. Not exposed: Fullscreen
+  (always full screen on Xbox), UI theme (desktop only), Transfer Pak Game Boy ROM/save paths and
+  input profile remapping (need a string ABI and an in-process remap flow). Cheats is still a
+  placeholder.- Desktop check without a console: `scripts/uwp/shell-preview.ps1` renders the boot timeline to
   `out/shell-preview/shell-*.png` with the real shell code on an SDL software renderer.
 
 ## 9. Explicitly deferred / open questions

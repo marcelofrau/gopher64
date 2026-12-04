@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,9 @@
 
 namespace g64shell {
 
-enum class Action { None, OpenRom, AddFolder, Launch, Quit };
+// OpenRom = the Windows file picker, kept as a fallback when the in-app browser cannot list a drive.
+enum class Action { None, OpenRom, Launch, Quit };
+struct OptionRow;  // one config.json setting on the Settings/Input pages (shell.cpp)
 
 struct ShellOptions {
     std::filesystem::path local_root;   // LocalState: library list, covers/, staging
@@ -46,7 +49,11 @@ private:
         SDL_Texture* texture = nullptr;
         float width = 0, height = 0;
     };
-    enum class Page { Games, Settings, Input, Cheats, About };
+    enum class Page { Games, Browser, Settings, Input, Cheats, About };
+    struct BrowserRow {
+        enum class Kind { Parent, AddFolder, Home, Drive, Folder, Rom, Archive, Picker } kind;
+        std::string name, path;
+    };
 
     Texture load(const std::filesystem::path& path);
     const Texture& cover(const std::string& title);
@@ -55,6 +62,11 @@ private:
     Action draw_sidebar(float reveal_t, bool busy);
     Action draw_games(float reveal_t, bool busy);
     void draw_page();
+    void open_browser(bool add_mode);
+    void browse_to(const std::string& folder);
+    Action draw_browser(bool busy);
+    void draw_options(const OptionRow* rows, size_t count, bool busy);
+    std::optional<int64_t> setting(const std::string& pointer);
 
     SDL_Renderer* renderer_;
     ShellOptions options_;
@@ -65,6 +77,16 @@ private:
     ImFont* font_ = nullptr;
     Texture background_, sidebar_, mascot_, wordmark_;
     std::vector<Texture> icons_;
+    std::map<std::string, Texture> tela_;  // Tela icon theme (orange), file browser icons
+    std::map<std::string, std::optional<int64_t>> settings_;  // config.json values, read once per page visit
+    std::string notice_;  // shell-side status line (folder added, setting failed...)
+    bool browser_add_mode_ = false;
+    bool browser_ok_ = true;
+    bool page_focus_pending_ = false;  // focus the first row of the page just opened
+    int menu_focus_ = 0;               // last focused sidebar item
+    bool menu_focus_pending_ = false;  // Left from the first grid column returns to it
+    std::string browser_dir_;  // empty = the drive list
+    std::vector<BrowserRow> browser_rows_;
     std::map<std::string, Texture> covers_;
     int covers_loaded_this_frame_ = 0;
     uint64_t start_ticks_;
