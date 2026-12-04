@@ -278,7 +278,7 @@ int main(int argc, char** argv) {
                                     {3.9f, "gui-fade"}, {4.6f, "logo-slide"}, {5.3f, "reveal"}, {6.5f, "home"},
                                     {6.9f, "game-details"}, {7.8f, "browser-root"}, {8.6f, "browser-drive"},
                                     {10.2f, "settings"}, {10.8f, "settings-changed"}, {11.7f, "input"},
-                                    {12.9f, "about"}};
+                                    {12.9f, "about"}, {14.2f, "home-scrolled"}};
         const Press presses[] = {{6.7f, ImGuiKey_GamepadFaceUp}, {7.0f, ImGuiKey_GamepadFaceRight},
                                  {7.2f, ImGuiKey_GamepadDpadLeft}, {7.4f, ImGuiKey_GamepadFaceDown},
                                  {8.0f, ImGuiKey_GamepadDpadDown}, {8.2f, ImGuiKey_GamepadFaceDown},
@@ -290,7 +290,9 @@ int main(int argc, char** argv) {
                                  {11.2f, ImGuiKey_GamepadDpadDown}, {11.3f, ImGuiKey_GamepadFaceDown},
                                  {11.9f, ImGuiKey_GamepadFaceRight}, {12.1f, ImGuiKey_GamepadDpadLeft},
                                  {12.3f, ImGuiKey_GamepadDpadDown}, {12.5f, ImGuiKey_GamepadDpadDown},
-                                 {12.7f, ImGuiKey_GamepadFaceDown}};
+                                 {12.7f, ImGuiKey_GamepadFaceDown}, {13.1f, ImGuiKey_GamepadFaceRight},
+                                 {13.3f, ImGuiKey_GamepadFaceRight}, {13.5f, ImGuiKey_GamepadDpadDown},
+                                 {13.7f, ImGuiKey_GamepadDpadDown}};
         Frame frame;
         size_t next = 0, press = 0;
         ImGuiKey held = ImGuiKey_None;

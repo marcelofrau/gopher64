@@ -960,6 +960,67 @@ below. Never delete history.
 - **Remaining:** user F5 test on PC and Xbox (`F:\workspace\gopher64\Gopher64UWP.slnx`, Release|x64)
   to verify live cover/metadata fetching, `Y` details editing, and custom cover browsing.
 
+## 2026-12-04 - YODA: P5 shell boxart URL fix, autofetch ASAP, contm font, Xbox button glyphs, About screen & focus border fix
+
+- **Root cause of missing/marquee covers (verified empirically):**
+  - `thumbnails.libretro.com/Nintendo%20-%20Nintendo%2064/Named_Boxarts/` returned HTTP 404 on every
+    request, causing `MetadataStore` to fall back to Wikipedia thumbnails (often logos/marquees,
+    only 2 covers downloaded out of ~40 games in `LocalState`).
+  - `raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Nintendo_64/master/Named_Boxarts/`
+    verified HTTP 200 OK (`image/png`, full N64 boxarts) for both raw and percent-encoded names.
+- **Changes (all port-owned, 0 upstream files modified, `logo3d.*` untouched):**
+  - `uwp/shell/metadata.{h,cpp}`: switched Libretro base URL to `raw.githubusercontent.com/.../Named_Boxarts/`;
+    removed Wikipedia thumbnail fallback so only real boxarts (or user custom covers) are saved;
+    added per-session `attempted_keys_` so previously scraped entries with missing covers auto-retry;
+    added LIFO focus bump and per-key `take_updated_cover_keys()` eviction (zero texture flicker).
+  - `uwp/shell/library.cpp`: added `.bin` to `is_rom()` (matching upstream's exact 6 extensions:
+    `.z64 .n64 .v64 .bin .zip .7z`, case-insensitive; `.zip`/`.7z` already supported by `src/device.rs`
+    and `stage_rom`); added filename region inference (`USA`, `Europe`, `Japan`, `Australia`) for
+    archives without raw 64-byte headers at offset 0.
+  - `docs/assets/fonts/contm.ttf`, `uwp/gopher64-uwp.vcxproj`, `scripts/uwp/shell-preview.ps1`:
+    packaged `contm.ttf` alongside `ChiKareGo2.ttf`.
+  - `uwp/shell/shell.{h,cpp}`: dual fonts (`ui_font_` = `contm.ttf` for sidebar menu, page titles,
+    section headers, game titles, row labels; `font_` = `ChiKareGo2.ttf` for descriptions, card
+    pills, About prose, hints); autofetch all library games ASAP on `Library::snapshot()` in visual
+    order; aspect-ratio-safe `draw_cover_art()`; unclipped yellow focus ring (`kGridY=140, kGridH=516,
+    kTilePadX=22, kTilePadY=26, kStepY=250`); procedural glossy Xbox controller button glyphs
+    (`A`, `B`, `X`, `Y`, `DPad`, mirroring Ymir) replacing text hints on all screens; redesigned
+    About screen with N64 4-color accent bar, mascot, crisp title, version/GPL pill, live spinning
+    3D N64 emblem with pulsing halo, Credits card (Logan McNaughton `loganmc10` + Marcelo Frau
+    `marcelofrau`), and Engine & Third-Party card.
+  - `uwp/shell/tests/shell_preview.cpp`: added `shell-14-about.png` capture.
+- **Tests on YODA:**
+  - `metadata_test.exe`: PASS.
+  - `scripts/uwp/shell-preview.ps1`: PASS (15 PNGs; visually verified `shell-07-home.png`,
+    `shell-08-game-details.png`, `shell-14-about.png`).
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipRust`: PASS (0 errors).
+- **Untested:** live HTTPS boxart download from `raw.githubusercontent.com` inside the UWP runtime
+  on PC and Xbox, and launching `.zip`/`.7z` ROMs from `nointro.n64` on Xbox.
+- **Remaining:** user F5 test on PC and Xbox (`F:\workspace\gopher64\Gopher64UWP.slnx`, Release|x64).
+
+## 2026-12-04 - YODA: live cover pop-in (4-worker pool) & fix ReadOnly staging `Windows error 5`
+
+- **Root cause of `Cannot copy the ROM (Windows error 5)` (`ERROR_ACCESS_DENIED`) in `FAV`:**
+  - Inspected `LocalState\gopher64-staging\gopher64-staged.v64` and `E:\Nintendo 64\FAV`:
+    `Conker's Bad Fur Day (U) [!].v64` has the `ReadOnly` attribute, which `CopyFileFromAppW`
+    preserved onto `gopher64-staged.v64`, causing every subsequent `.v64` launch (e.g. `Re-Volt`)
+    to fail with `ERROR_ACCESS_DENIED` (5) when overwriting the staged file.
+- **Changes (port-owned, 0 upstream files modified):**
+  - `uwp/shell/library.cpp` (`stage_rom`) & `uwp/shell/metadata.cpp` (`set_custom_cover`): clear
+    `FILE_ATTRIBUTE_READONLY` via `SetFileAttributesW(..., FILE_ATTRIBUTE_NORMAL)` before and after
+    `CopyFileFromAppW`.
+  - `uwp/shell/metadata.{h,cpp}` & `uwp/shell/shell.cpp`: upgraded scraper from 1 worker to a
+    4-thread pool with one persistent WinRT `HttpClient` per worker; write downloaded boxarts
+    atomically (`.tmp` + `MoveFileExW`) and notify `updated_cover_keys_` + `++generation_`
+    immediately upon cover download (before Wikipedia fetch) so covers pop into the grid live;
+    raised per-frame cover texture load cap to 4 and added live `(N remaining)` status progress.
+- **Tests on YODA:**
+  - `metadata_test.exe`: PASS.
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipRust`: PASS (0 errors; MSIX
+    `gopher64-uwp_0.2529.1002.22662_x64.msix`, SHA-256 `2DB59F8D...`).
+- **Untested:** live F5 run launching `Conker's Bad Fur Day` followed by `Re-Volt` and watching
+  covers pop in live on PC and Xbox.
+
 ## 2026-12-04 - YODA: nudge bottom-right spinning N up and right (`1834, 982`)
 
 - **Intent:** give the bottom-right corner spinning N (`uwp/shell/shell.cpp` `draw_home`) clean
@@ -970,3 +1031,42 @@ below. Never delete history.
 - **Tests on YODA:** `scripts/uwp/shell-preview.ps1` PASS (`shell-07-home.png` verified visually);
   `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies -SkipRust` PASS. Live PC/Xbox
   F5 remains for the user.
+
+## 2026-12-04 - YODA: P5 shell game grid uncropped focus corners, 2.5-row layout & bottom fade gradient
+
+- **Root causes of cropped game selection corners on the main Games grid:**
+  1. In Dear ImGui 1.92.8+, `ImDrawList::AddRect` defaults to `ImDrawFlags_StrokeInside`, so the
+     `7.0f` yellow focus stroke at `[min - 4, max + 4]` stroked inward to `min + 3` (cropping 3 px
+     off all four edges and corners of the cover art) while leaving a 2 px white gap inside the
+     outer dark `AddRect` at `[min - 8, max + 8]`.
+  2. ImGui's default `ScrollToRectEx` only kept the un-grown `InvisibleButton` (`300x207` + 4 px
+     `ItemSpacing.y`) inside `BeginChild("##games")`, so scrolling down or back up clipped ~15 px
+     of the expanded tile + focus border at the child window's top/bottom edges.
+- **Changes (all port-owned, 0 upstream files modified):**
+  - `uwp/shell/shell.{h,cpp}`:
+    - Replaced `AddRect` focus strokes with concentric back-to-front `AddRectFilled` rounded layers
+      (soft drop shadow -> 2 px dark navy contrast rim -> 6 px N64-yellow frame -> 1 px dark inner
+      backing -> full uncropped `[min, max]` cover/placeholder at `round = 8 * scale_`), plus
+      scaled inner rounding in `draw_cover_art`.
+    - Adjusted grid geometry (`kGridX=432, kGridY=68, kGridW=1372, kGridH=597, kStepY=236,
+      kTilePadX=24, kTilePadY=22`) so 2.5 rows are visible above the Game Details card (2 full
+      rows + 50% of the 3rd row peeking in).
+    - Added row-aware smooth scrolling (`grid_top_row_`, `grid_scroll_y_` via `SetNextWindowScroll`
+      plus PC mouse-wheel row stepping) so the focused row and its full outer frame/shadow always
+      stay unclipped and above the bottom fade zone, returning cleanly to `scroll_y = 0` on row 0.
+    - Added an 8-band smoothstep fade gradient (`kGridFadeH = 109`, drawn inside the child draw list
+      before `EndChild`) that melts the peeking 0.5 row seamlessly into the page background and
+      dissolves automatically on the final row or when `<= 2` rows exist.
+  - `uwp/shell/tests/shell_preview.cpp`: added `shell-15-home-scrolled.png` capture exercising
+    gamepad D-pad Down scrolling to row 2.
+- **Tests on YODA:**
+  - `scripts/uwp/shell-preview.ps1`: PASS (16 PNGs; visually verified `shell-07-home.png` and
+    `shell-15-home-scrolled.png` for uncropped focus corners, 2.5-row peek, smooth bottom fade,
+    and scrolled row alignment).
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies -SkipRust`: PASS
+    (`0 Error(s)`, import audit passed, MSIX `gopher64-uwp_0.2529.1025.13831_x64.msix`, SHA-256
+    `4B9A04BE...`).
+  - Fidelity check: PASS (0 upstream files modified, submodules untouched, no new absolute paths).
+- **Untested:** live F5 run on PC and Xbox (`Gopher64UWP.slnx`, `Release | x64`) with downloaded
+  `SDL_Texture` boxarts and real gamepad / mouse-wheel scrolling.
+- **Remaining:** user F5 test on PC and Xbox via `Gopher64UWP.slnx` (`Release | x64`).

@@ -87,6 +87,9 @@ private:
     uint64_t games_generation_ = ~0ull;
     uint64_t metadata_generation_ = ~0ull;
     size_t selected_game_ = 0;
+    size_t nav_focused_game_ = ~0ull;
+    int grid_top_row_ = 0;
+    float grid_scroll_y_ = 0.0f;
     bool game_focus_pending_ = false;
     std::string launch_path_;
     ImFont* font_ = nullptr;     // ChiKareGo2: descriptions, details card, hints

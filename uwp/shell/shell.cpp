@@ -61,10 +61,10 @@ constexpr MenuItem kMenu[] = {
 };
 constexpr int kMenuCount = static_cast<int>(sizeof(kMenu) / sizeof(kMenu[0]));
 
-// Grid geometry of the concept, canvas pixels (bottom strip reserved for the Game Details card;
-// generous top/bottom padding keeps the 22px yellow focus ring unclipped at row 0 and bottom row).
-constexpr float kGridX = 434, kGridY = 140, kGridW = 1364, kGridH = 516;
-constexpr float kTileW = 300, kTileH = 207, kStepX = 335, kStepY = 250, kTilePadX = 22, kTilePadY = 26;
+// Grid geometry of the concept, canvas pixels: 2.5 visible rows (2 full + 0.5 peeking under a
+// bottom fade into the background) above the Game Details card, with unclipped focus ring margins.
+constexpr float kGridX = 432, kGridY = 68, kGridW = 1372, kGridH = 597, kGridFadeH = 109;
+constexpr float kTileW = 300, kTileH = 207, kStepX = 335, kStepY = 236, kTilePadX = 24, kTilePadY = 22;
 constexpr int kColumns = 4;
 // InvisibleButton opts out of gamepad/keyboard navigation unless asked (ImGui 1.92+).
 constexpr ImGuiButtonFlags kNav = ImGuiButtonFlags_EnableNav;
@@ -161,7 +161,7 @@ void draw_cover_art(ImDrawList* draw, SDL_Texture* tex, float tw, float th, ImVe
     const ImVec2 p0(min.x + (bw - w) * 0.5f, min.y + (bh - h) * 0.5f);
     const ImVec2 p1(p0.x + w, p0.y + h);
     draw->AddImageRounded(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(tex)), p0, p1, ImVec2(0, 0),
-                          ImVec2(1, 1), tint, std::min(round, 4.0f));
+                          ImVec2(1, 1), tint, round * 0.6f);
 }
 
 std::string format_players(int players) {
@@ -354,7 +354,12 @@ Action Shell::frame(const std::string& status, bool busy) {
     const uint64_t new_gen = library_.snapshot(games_generation_, games_);
     if (new_gen != games_generation_) {
         games_generation_ = new_gen;
-        if (selected_game_ >= games_.size()) selected_game_ = 0;
+        if (selected_game_ >= games_.size()) {
+            selected_game_ = 0;
+            nav_focused_game_ = ~0ull;
+            grid_top_row_ = 0;
+            grid_scroll_y_ = 0.0f;
+        }
         // Autofetch covers & metadata ASAP in visual order (reverse-push onto LIFO stack).
         for (size_t i = games_.size(); i > 0; --i) {
             metadata_.request_scrape(games_[i - 1]);
@@ -527,9 +532,26 @@ Action Shell::draw_games(float t, bool busy) {
         draw_page();
         return Action::None;
     }
+    const int total_rows = games_.empty() ? 0 : static_cast<int>((games_.size() + kColumns - 1) / kColumns);
+    const int max_top_row = std::max(0, total_rows - 2);
+    grid_top_row_ = std::clamp(grid_top_row_, 0, max_top_row);
+    const float target_scroll = static_cast<float>(grid_top_row_) * kStepY;
+    const float dt = std::min(ImGui::GetIO().DeltaTime, 0.05f);
+    if (dt <= 0.0f || std::fabs(target_scroll - grid_scroll_y_) < 0.5f) {
+        grid_scroll_y_ = target_scroll;
+    } else {
+        grid_scroll_y_ += (target_scroll - grid_scroll_y_) * (1.0f - std::exp(-20.0f * dt));
+    }
+
     ImGui::SetCursorScreenPos(at(kGridX, kGridY));
+    ImGui::SetNextWindowScroll(ImVec2(0.0f, grid_scroll_y_ * scale_));
     ImGui::BeginChild("##games", ImVec2(kGridW * scale_, kGridH * scale_), ImGuiChildFlags_NavFlattened,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground);
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
+    if (!busy && max_top_row > 0 && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) {
+        const float wheel = ImGui::GetIO().MouseWheel;
+        if (wheel > 0.0f) grid_top_row_ = std::max(0, grid_top_row_ - 1);
+        else if (wheel < 0.0f) grid_top_row_ = std::min(max_top_row, grid_top_row_ + 1);
+    }
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     Action action = Action::None;
@@ -561,13 +583,21 @@ Action Shell::draw_games(float t, bool busy) {
         }
         if (focus_pending_ && t >= kIntroEnd && i == 0) {
             focus_last_item();
+            nav_focused_game_ = ~0ull;
             focus_pending_ = false;
         }
         if (game_focus_pending_ && t >= kIntroEnd && i == selected_game_) {
             focus_last_item();
+            nav_focused_game_ = ~0ull;
             game_focus_pending_ = false;
         }
-        const bool focused = ImGui::IsItemFocused() || ImGui::IsItemHovered();
+        const bool nav_focused = ImGui::IsItemFocused();
+        const bool focused = nav_focused || ImGui::IsItemHovered();
+        if (nav_focused && i != nav_focused_game_) {
+            nav_focused_game_ = i;
+            if (row < grid_top_row_) grid_top_row_ = row;
+            else if (row > grid_top_row_ + 1) grid_top_row_ = std::min(max_top_row, row - 1);
+        }
         if (focused) {
             selected_game_ = i;
             any_tile_focused = true;
@@ -575,14 +605,30 @@ Action Shell::draw_games(float t, bool busy) {
         }
         ImGui::PopID();
         ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+        const float round = 8.0f * scale_;
         if (focused) {
-            const float grow = 10.0f * scale_;
+            const float grow = 8.0f * scale_;
             min = ImVec2(min.x - grow, min.y - grow);
             max = ImVec2(max.x + grow, max.y + grow);
+            // Concentric back-to-front layers keep 100% of [min, max] uncropped at every corner:
+            // soft drop shadow -> dark navy contrast rim -> solid N64-yellow frame -> dark inner backing.
+            draw->AddRectFilled(ImVec2(min.x - 6 * scale_, min.y - 2 * scale_),
+                                ImVec2(max.x + 6 * scale_, max.y + 10 * scale_), rgba(18, 28, 52, 0.22f * alpha),
+                                round + 8 * scale_);
+            draw->AddRectFilled(ImVec2(min.x - 8 * scale_, min.y - 8 * scale_),
+                                ImVec2(max.x + 8 * scale_, max.y + 8 * scale_), rgba(30, 40, 70, 0.88f * alpha),
+                                round + 8 * scale_);
+            draw->AddRectFilled(ImVec2(min.x - 6 * scale_, min.y - 6 * scale_),
+                                ImVec2(max.x + 6 * scale_, max.y + 6 * scale_), rgba(248, 184, 0, alpha),
+                                round + 6 * scale_);
+            draw->AddRectFilled(ImVec2(min.x - scale_, min.y - scale_), ImVec2(max.x + scale_, max.y + scale_),
+                                rgba(22, 28, 44, alpha), round + scale_);
+        } else {
+            draw->AddRectFilled(ImVec2(min.x + 4 * scale_, min.y + 6 * scale_),
+                                ImVec2(max.x + 4 * scale_, max.y + 6 * scale_), rgba(18, 28, 52, 0.16f * alpha), round);
+            draw->AddRectFilled(ImVec2(min.x - scale_, min.y - scale_), ImVec2(max.x + scale_, max.y + scale_),
+                                rgba(30, 40, 70, 0.22f * alpha), round + scale_);
         }
-        const float round = 6.0f * scale_;
-        draw->AddRectFilled(ImVec2(min.x + 6 * scale_, min.y + 8 * scale_), ImVec2(max.x + 6 * scale_, max.y + 8 * scale_),
-                            rgba(0, 0, 0, (focused ? 0.35f : 0.18f) * alpha), round);
         const Texture& art = cover(game);
         if (art.texture) {
             draw_cover_art(draw, art.texture, art.width, art.height, min, max, round, rgba(255, 255, 255, alpha));
@@ -600,23 +646,43 @@ Action Shell::draw_games(float t, bool busy) {
                           light ? rgba(40, 30, 0, alpha) : rgba(255, 255, 255, alpha), game.title.c_str(), nullptr,
                           (max.x - min.x) - 36 * scale_);
         }
-        if (focused) {  // N64-yellow ring with a dark edge; white vanishes on the white background
-            draw->AddRect(ImVec2(min.x - 4 * scale_, min.y - 4 * scale_), ImVec2(max.x + 4 * scale_, max.y + 4 * scale_),
-                          rgba(248, 184, 0, alpha), round + 4 * scale_, 0, 7.0f * scale_);
-            draw->AddRect(ImVec2(min.x - 8 * scale_, min.y - 8 * scale_), ImVec2(max.x + 8 * scale_, max.y + 8 * scale_),
-                          rgba(30, 40, 70, 0.6f * alpha), round + 8 * scale_, 0, 2.0f * scale_);
-        } else {
-            draw->AddRect(min, max, rgba(0, 0, 0, 0.2f * alpha), round, 0, scale_);
-        }
         if (pressed && !busy) {
             launch_path_ = game.path;
             action = Action::Launch;
         }
     }
-    if (!games_.empty()) {  // bottom padding so the last row + yellow focus border can scroll fully into view
-        const size_t rows = (games_.size() + kColumns - 1) / kColumns;
-        ImGui::SetCursorPos(ImVec2(0, (kTilePadY + rows * kStepY) * scale_));
-        ImGui::Dummy(ImVec2(1, (kTilePadY + 12.0f) * scale_));
+    if (!games_.empty()) {  // ensure ScrollMax.y covers max_top_row * kStepY even when the last row is partial
+        ImGui::SetCursorPos(ImVec2(0, (max_top_row * kStepY + kGridH - 1.0f) * scale_));
+        ImGui::Dummy(ImVec2(1, scale_));
+    }
+
+    // Smoothstep fade over the peeking 0.5 row (drawn in the child draw list so it layers over the tiles).
+    const float max_scroll = static_cast<float>(max_top_row) * kStepY;
+    const float fade_strength =
+        clamp01((max_scroll - grid_scroll_y_) / (kStepY * 0.6f)) * phase(t, kSlideEnd + 0.2f, kIntroEnd);
+    if (fade_strength > 0.001f) {
+        const float fade_y0 = kGridY + kGridH - kGridFadeH;
+        const float fade_y1 = kGridY + kGridH;
+        auto bg_col = [&](float y_canvas, float a) -> ImU32 {
+            if (background_.texture) return rgba(255, 255, 255, a);
+            const float v = clamp01(y_canvas / kCanvasH);
+            return rgba(static_cast<int>(255.0f + (138.0f - 255.0f) * v + 0.5f),
+                        static_cast<int>(255.0f + (170.0f - 255.0f) * v + 0.5f),
+                        static_cast<int>(255.0f + (228.0f - 255.0f) * v + 0.5f), a);
+        };
+        constexpr int kFadeBands = 8;
+        const float ramp_h = kGridFadeH - 4.0f;
+        for (int b = 0; b < kFadeBands; ++b) {
+            const float y0 = fade_y0 + (fade_y1 - fade_y0) * (static_cast<float>(b) / kFadeBands);
+            const float y1 = fade_y0 + (fade_y1 - fade_y0) * (static_cast<float>(b + 1) / kFadeBands);
+            const float u0 = clamp01((y0 - fade_y0) / ramp_h);
+            const float u1 = clamp01((y1 - fade_y0) / ramp_h);
+            const float a0 = (b == 0) ? 0.0f : fade_strength * (u0 * u0 * (3.0f - 2.0f * u0));
+            const float a1 = fade_strength * (u1 * u1 * (3.0f - 2.0f * u1));
+            const ImU32 c0 = bg_col(y0, a0);
+            const ImU32 c1 = bg_col(y1, a1);
+            draw->AddRectFilledMultiColor(at(kGridX, y0), at(kGridX + kGridW, y1), c0, c0, c1, c1);
+        }
     }
     ImGui::EndChild();
 
