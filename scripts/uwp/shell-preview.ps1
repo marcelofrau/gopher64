@@ -1,0 +1,62 @@
+# shell-preview.ps1 - render the P5 shell boot timeline to PNGs on the desktop, no console needed.
+#
+# Port-owned. Compiles uwp/shell/tests/shell_preview.cpp with clang-cl: the real shell code, with
+# the few SDL calls it makes implemented in the test (PNG via Windows WIC) and ImGui
+# draw data rasterised on the CPU on a simulated clock. Writes out/shell-preview/shell-*.png.
+# A fake ROM library under out/shell-preview exercises the game grid. clang-cl must be on PATH.
+
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'common.ps1')
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$sdlSrc = Join-Path (Split-Path $root -Parent) 'SDL3-uwp'
+$imgui = Join-Path $root 'out/uwp-deps/imgui'
+$out = Join-Path $root 'out/shell-preview'
+if (-not (Test-Path (Join-Path $imgui 'imgui.h'))) { throw 'ImGui missing: run scripts/uwp/prepare-host.ps1 (or build-host.ps1) once.' }
+if (-not (Get-Command clang-cl -ErrorAction SilentlyContinue)) { throw 'clang-cl not found on PATH.' }
+
+# MSVC/SDK environment for clang-cl.
+$vs = Get-UwpVisualStudio
+$vcvars = Join-Path $vs.Install 'VC/Auxiliary/Build/vcvars64.bat'
+cmd /c "`"$vcvars`" >nul 2>nul && set" | ForEach-Object {
+    if ($_ -match '^(INCLUDE|LIB|LIBPATH)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] }
+}
+
+New-Item -ItemType Directory -Force -Path $out, "$out/obj" | Out-Null
+$exe = Join-Path $out 'shell_preview.exe'
+$sources = @('uwp/shell/tests/shell_preview.cpp', 'uwp/shell/shell.cpp', 'uwp/shell/library.cpp', 'uwp/shell/logo3d.cpp',
+    'out/uwp-deps/imgui/imgui.cpp', 'out/uwp-deps/imgui/imgui_draw.cpp', 'out/uwp-deps/imgui/imgui_tables.cpp',
+    'out/uwp-deps/imgui/imgui_widgets.cpp') |
+    ForEach-Object { Join-Path $root $_ }
+& clang-cl /nologo /std:c++17 /EHsc /O2 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DUNICODE /D_UNICODE `
+    /I (Join-Path $sdlSrc 'include') /I $imgui `
+    @sources "/Fo$out/obj/" "/Fe$exe" /link windowsapp.lib windowscodecs.lib ole32.lib
+if ($LASTEXITCODE) { throw 'shell_preview build failed.' }
+# Stand-in packaged assets (the vcxproj links docs/assets into shell\) and a fake ROM library.
+$assets = Join-Path $out 'assets'
+New-Item -ItemType Directory -Force -Path "$assets/fonts" | Out-Null
+Copy-Item (Join-Path $root 'docs/assets/exported/*') $assets -Recurse -Force
+Copy-Item (Join-Path $root 'docs/assets/fonts/ChiKareGo2.ttf') "$assets/fonts" -Force
+$local = Join-Path $out 'local'
+$roms = Join-Path $out 'roms'
+New-Item -ItemType Directory -Force -Path $local, $roms | Out-Null
+foreach ($name in 'Alpha Racer', 'Blue Planet Odyssey', 'Castle Quest 64', 'Dino Valley', 'Echo Kart', 'Frost Pilot',
+    'Gopher Party', 'Harbor Rescue', 'Island Golf', 'Jungle Drums', 'Kite Rally', 'Lunar Base 64', 'Mole Patrol') {
+    Set-Content -LiteralPath (Join-Path $roms "$name.z64") -Value 'placeholder' -Encoding ascii
+}
+Set-Content -LiteralPath (Join-Path $local 'shell-library.txt') -Value $roms -Encoding utf8NoBOM
+
+Get-ChildItem $out -Filter 'shell-*.*' | Remove-Item -Force
+& $exe $out $assets $local
+if ($LASTEXITCODE) { throw "shell_preview failed ($LASTEXITCODE)." }
+Add-Type -AssemblyName System.Drawing
+Get-ChildItem $out -Filter 'shell-*.bmp' | ForEach-Object {
+    $image = [Drawing.Image]::FromFile($_.FullName)
+    $image.Save([IO.Path]::ChangeExtension($_.FullName, '.png'), [Drawing.Imaging.ImageFormat]::Png)
+    $image.Dispose()
+    Remove-Item $_.FullName
+}
+Get-ChildItem $out -Filter 'shell-*.png' | ForEach-Object { Write-Host $_.FullName }

@@ -18,6 +18,7 @@
 
 #include "host_log.h"
 #include "probe_server.h"
+#include "../shell/shell.h"
 
 int g64_dozen_probe(void (*log)(const char*), bool enable_8bit, void* core_window);
 #include <vector>
@@ -74,13 +75,38 @@ struct PickerState {
     std::string progress;
 };
 
-constexpr bool picker_on_launch(bool autoboot, bool probe, bool after_game) {
-    return !autoboot && !probe && !after_game;
+void choose_folder(const std::shared_ptr<PickerState>& state) {
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->pending) return;
+        state->pending = true;
+        state->done = false;
+        state->path.clear();
+        state->error.clear();
+    }
+    auto finish = [state](std::string path, std::string error) {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->path = std::move(path);
+        state->error = std::move(error);
+        state->pending = false;
+        state->done = true;
+    };
+    try {
+        auto picker = ref new Windows::Storage::Pickers::FolderPicker();
+        picker->FileTypeFilter->Append(L"*");
+        concurrency::create_task(picker->PickSingleFolderAsync()).then(
+            [finish](concurrency::task<Windows::Storage::StorageFolder^> result) {
+                try {
+                    auto folder = result.get();
+                    finish(folder ? utf8(std::wstring(folder->Path->Data(), folder->Path->Length())) : std::string(), {});
+                } catch (Platform::Exception^ exception) {
+                    finish({}, utf8(std::wstring(exception->Message->Data(), exception->Message->Length())));
+                }
+            }, concurrency::task_continuation_context::use_current());
+    } catch (Platform::Exception^ exception) {
+        finish({}, utf8(std::wstring(exception->Message->Data(), exception->Message->Length())));
+    }
 }
-static_assert(picker_on_launch(false, false, false));
-static_assert(!picker_on_launch(true, false, false));
-static_assert(!picker_on_launch(false, true, false));
-static_assert(!picker_on_launch(false, false, true));
 
 void choose_rom(const std::shared_ptr<PickerState>& state) {
     {
@@ -108,11 +134,13 @@ void choose_rom(const std::shared_ptr<PickerState>& state) {
                 return concurrency::create_task(root->CreateFolderAsync(
                     L"gopher64-staging", Windows::Storage::CreationCollisionOption::OpenIfExists)).then(
                     [file](Windows::Storage::StorageFolder^ folder) -> concurrency::task<Windows::Storage::StorageFile^> {
-                        auto destination = std::filesystem::path(folder->Path->Data()) / L"gopher64-staged.rom";
+                        // Keep the extension: the core picks the zip/7z loader from it.
+                        auto name = ref new Platform::String(L"gopher64-staged") + file->FileType;
+                        auto destination = std::filesystem::path(folder->Path->Data()) / name->Data();
                         if (_wcsicmp(file->Path->Data(), destination.c_str()) == 0)
                             return concurrency::task_from_result(file);
                         return concurrency::create_task(file->CopyAsync(
-                            folder, L"gopher64-staged.rom", Windows::Storage::NameCollisionOption::ReplaceExisting));
+                            folder, name, Windows::Storage::NameCollisionOption::ReplaceExisting));
                     });
             }).then(
             [state](concurrency::task<Windows::Storage::StorageFile^> result) {
@@ -292,7 +320,7 @@ int main(int, char**) {
         if (rom.compare(0, 3, "\xef\xbb\xbf") == 0) rom.erase(0, 3);
         config.close();
     }
-    std::string status = "Select a ROM to start.";
+    std::string status;
     std::error_code config_error;
     const bool config_exists = std::filesystem::exists(config_path, config_error);
     if (config_error) status = "Cannot check autoboot.txt: " + config_error.message();
@@ -348,8 +376,12 @@ int main(int, char**) {
 
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
-        ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+        // NoMouseCursorChange: SDL_SetCursor throws on Xbox (CoreWindow has no cursor resources).
+        ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad |
+                                      ImGuiConfigFlags_NoMouseCursorChange;
         ImGui::StyleColorsDark();
+        const bool vsync = SDL_SetRenderVSync(renderer, 1);
+        if (!vsync) log(std::string("SDL_SetRenderVSync failed: ") + SDL_GetError());
         const bool imgui_platform = ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
         const bool imgui_renderer = imgui_platform && ImGui_ImplSDLRenderer3_Init(renderer);
         if (!imgui_renderer) {
@@ -375,7 +407,16 @@ int main(int, char**) {
         std::error_code test_error;
         const bool auto_close_test = after_game && std::filesystem::is_regular_file(root_path / L"p2-rom-test.txt", test_error);
         const auto picker = std::make_shared<PickerState>();
-        bool open_picker = picker_on_launch(autoboot, auto_probe, after_game);
+        const auto folder_picker = std::make_shared<PickerState>();
+        bool open_picker = false;
+        std::string pending_launch;
+        int launch_delay = 0; // frames to present the "Loading" status before the blocking copy
+        g64shell::ShellOptions shell_options;
+        shell_options.local_root = root_path;
+        if (const char* base = SDL_GetBasePath()) shell_options.assets_root = std::filesystem::u8path(base) / L"shell";
+        shell_options.version = "v" + pkg_ver_str + "-uwp";
+        shell_options.intro = !after_game && !autoboot && !auto_probe;
+        auto shell = std::make_unique<g64shell::Shell>(renderer, shell_options);
         if (!after_game && std::filesystem::is_regular_file(root_path / L"p2-debug-wait.txt", debug_error)) {
             log("Diagnostic mode: waiting 8 seconds for debugger attachment");
             SDL_Delay(8000);
@@ -394,16 +435,7 @@ int main(int, char**) {
             ImGui_ImplSDLRenderer3_NewFrame();
             ImGui_ImplSDL3_NewFrame();
             ImGui::NewFrame();
-            if (first_frame) log("First frame: building status window");
-            const ImGuiViewport* viewport = ImGui::GetMainViewport();
-            ImGui::SetNextWindowPos(viewport->WorkPos);
-            ImGui::SetNextWindowSize(viewport->WorkSize);
-            ImGui::Begin("Gopher64 UWP", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
-            ImGui::TextUnformatted("Gopher64 - UWP development build");
-            ImGui::Separator();
-            ImGui::TextWrapped("%s", status.c_str());
-            ImGui::TextWrapped("LocalState: %s", root_utf8.c_str());
-            ImGui::TextUnformatted("Host log: gopher64-host.log");
+            if (first_frame) log("First frame: building shell");
             bool picker_pending;
             {
                 std::lock_guard<std::mutex> lock(picker->mutex);
@@ -424,15 +456,37 @@ int main(int, char**) {
                     log(status);
                 }
             }
-            ImGui::BeginDisabled(picker_pending || autoboot);
-            if (ImGui::Button("Select ROM")) open_picker = true;
-            ImGui::EndDisabled();
-            if (!probe_done && ImGui::Button("Test Rust entry (missing ROM)")) {
-                status = run_probe(root_path);
-                log(status);
-                probe_done = true;
+            bool folder_pending;
+            {
+                std::lock_guard<std::mutex> lock(folder_picker->mutex);
+                folder_pending = folder_picker->pending;
+                if (folder_picker->done) {
+                    folder_picker->done = false;
+                    if (!folder_picker->error.empty()) status = "Folder picker failed: " + folder_picker->error;
+                    else if (folder_picker->path.empty()) status.clear();
+                    else {
+                        shell->library().add_folder(folder_picker->path);
+                        status = "Added ROM folder " + folder_picker->path;
+                    }
+                    log(status);
+                }
             }
-            ImGui::End();
+            const bool busy = picker_pending || folder_pending || autoboot || !pending_launch.empty();
+            switch (shell->frame(status, busy)) {
+            case g64shell::Action::OpenRom: open_picker = true; break;
+            case g64shell::Action::AddFolder:
+                log("Opening ROM folder picker");
+                choose_folder(folder_picker);
+                break;
+            case g64shell::Action::Launch:
+                pending_launch = shell->launch_path();
+                launch_delay = 2;
+                status = "Loading " + pending_launch + "...";
+                log(status);
+                break;
+            case g64shell::Action::Quit: running = false; break;
+            case g64shell::Action::None: break;
+            }
             ImGui::Render();
             if (first_frame) log("First frame: rendering draw data");
             SDL_SetRenderDrawColor(renderer, 20, 22, 28, 255);
@@ -463,13 +517,27 @@ int main(int, char**) {
                 log("Opening ROM file picker");
                 choose_rom(picker);
             }
+            if (!pending_launch.empty() && running && --launch_delay <= 0) {
+                // Runs after the "Loading" frame was presented; the core cannot open paths
+                // outside the package, so the ROM is copied into LocalState first.
+                std::string error;
+                const std::string staged = g64shell::stage_rom(root_path, pending_launch, error);
+                pending_launch.clear();
+                if (staged.empty()) status = error;
+                else {
+                    rom = staged;
+                    autoboot = true;
+                }
+                log(staged.empty() ? status : "ROM staged at " + staged);
+            }
             if (autoboot && running) {
                 launch = true;
                 running = false;
             }
-            SDL_Delay(10);
+            if (!vsync) SDL_Delay(10);
         }
 
+        shell.reset();
         ImGui_ImplSDLRenderer3_Shutdown();
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();

@@ -1,0 +1,257 @@
+// Port-owned desktop preview: runs the real Shell without a console or a GPU. The few SDL calls
+// the shell makes are implemented here (PNG decode via Windows WIC), ImGui's draw
+// lists are rasterised on the CPU, and the clock is simulated so every capture lands on an exact
+// point of the boot timeline. Run through scripts/uwp/shell-preview.ps1.
+//   shell_preview <out_dir> <assets_root> <local_root>
+#include <windows.h>
+#include <wincodec.h>
+
+#include <SDL3/SDL.h>
+#include <imgui.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../shell.h"
+
+// ---- minimal SDL surface used by the shell ----------------------------------------------------
+namespace {
+uint64_t fake_ticks = 0;
+struct FakeTexture {
+    SDL_Texture base;
+    std::vector<uint32_t> rgba;  // ImGui byte order: R G B A
+};
+std::vector<uint32_t> to_rgba(const unsigned char* data, int w, int h) {
+    std::vector<uint32_t> out(static_cast<size_t>(w) * h);
+    std::memcpy(out.data(), data, out.size() * 4);
+    return out;
+}
+}  // namespace
+
+extern "C" {
+Uint64 SDL_GetTicks(void) { return fake_ticks; }
+const char* SDL_GetError(void) { return "WIC decode failed"; }
+void SDL_Log(const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    std::vfprintf(stderr, fmt, args);
+    va_end(args);
+    std::fputc('\n', stderr);
+}
+void SDL_free(void* mem) { std::free(mem); }
+void* SDL_LoadFile(const char* file, size_t* datasize) {
+    FILE* f = std::fopen(file, "rb");
+    if (!f) return nullptr;
+    std::fseek(f, 0, SEEK_END);
+    const long size = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    void* data = std::malloc(size);
+    *datasize = std::fread(data, 1, size, f);
+    std::fclose(f);
+    return data;
+}
+SDL_Surface* SDL_LoadPNG(const char* file) {
+    static IWICImagingFactory* factory = [] {
+        IWICImagingFactory* f = nullptr;
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f));
+        return f;
+    }();
+    if (!factory) return nullptr;
+    const std::wstring path = g64shell::widen(file);
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICBitmapSource* rgba = nullptr;
+    SDL_Surface* surface = nullptr;
+    if (SUCCEEDED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+        SUCCEEDED(decoder->GetFrame(0, &frame)) &&
+        SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppRGBA, frame, &rgba))) {
+        UINT w = 0, h = 0;
+        rgba->GetSize(&w, &h);
+        void* pixels = std::malloc(static_cast<size_t>(w) * h * 4);
+        if (SUCCEEDED(rgba->CopyPixels(nullptr, w * 4, w * h * 4, static_cast<BYTE*>(pixels)))) {
+            surface = new SDL_Surface{};
+            surface->w = static_cast<int>(w);
+            surface->h = static_cast<int>(h);
+            surface->pitch = static_cast<int>(w * 4);
+            surface->pixels = pixels;
+        } else {
+            std::free(pixels);
+        }
+    }
+    if (rgba) rgba->Release();
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    return surface;
+}
+void SDL_DestroySurface(SDL_Surface* surface) {
+    if (!surface) return;
+    std::free(surface->pixels);
+    delete surface;
+}
+SDL_Texture* SDL_CreateTextureFromSurface(SDL_Renderer*, SDL_Surface* surface) {
+    auto* texture = new FakeTexture{};
+    texture->base.w = surface->w;
+    texture->base.h = surface->h;
+    texture->rgba = to_rgba(static_cast<unsigned char*>(surface->pixels), surface->w, surface->h);
+    return &texture->base;
+}
+void SDL_DestroyTexture(SDL_Texture* texture) { delete reinterpret_cast<FakeTexture*>(texture); }
+}
+
+// ---- CPU rasteriser for ImGui draw data ---------------------------------------------------------
+namespace {
+constexpr int kW = 1920, kH = 1080;
+
+struct Frame {
+    std::vector<float> rgb = std::vector<float>(kW * kH * 3, 0.0f);
+
+    static void unpack(uint32_t c, float out[4]) {
+        for (int i = 0; i < 4; ++i) out[i] = ((c >> (8 * i)) & 0xff) / 255.0f;
+    }
+    void triangle(const ImDrawVert& a, const ImDrawVert& b, const ImDrawVert& c, const FakeTexture* tex, ImVec4 clip) {
+        const float area = (b.pos.x - a.pos.x) * (c.pos.y - a.pos.y) - (b.pos.y - a.pos.y) * (c.pos.x - a.pos.x);
+        if (std::fabs(area) < 1e-8f) return;
+        const int x0 = std::max<int>(static_cast<int>(clip.x), static_cast<int>(std::floor(std::min({a.pos.x, b.pos.x, c.pos.x}))));
+        const int x1 = std::min<int>(static_cast<int>(std::ceil(clip.z)), static_cast<int>(std::ceil(std::max({a.pos.x, b.pos.x, c.pos.x}))));
+        const int y0 = std::max<int>(static_cast<int>(clip.y), static_cast<int>(std::floor(std::min({a.pos.y, b.pos.y, c.pos.y}))));
+        const int y1 = std::min<int>(static_cast<int>(std::ceil(clip.w)), static_cast<int>(std::ceil(std::max({a.pos.y, b.pos.y, c.pos.y}))));
+        float ca[4], cb[4], cc[4];
+        unpack(a.col, ca);
+        unpack(b.col, cb);
+        unpack(c.col, cc);
+        for (int y = std::max(0, y0); y < std::min(kH, y1); ++y) {
+            for (int x = std::max(0, x0); x < std::min(kW, x1); ++x) {
+                const float px = x + 0.5f, py = y + 0.5f;
+                const float w0 = ((b.pos.x - px) * (c.pos.y - py) - (b.pos.y - py) * (c.pos.x - px)) / area;
+                const float w1 = ((c.pos.x - px) * (a.pos.y - py) - (c.pos.y - py) * (a.pos.x - px)) / area;
+                const float w2 = 1.0f - w0 - w1;
+                if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+                float col[4];
+                for (int i = 0; i < 4; ++i) col[i] = ca[i] * w0 + cb[i] * w1 + cc[i] * w2;
+                if (tex) {
+                    const float u = a.uv.x * w0 + b.uv.x * w1 + c.uv.x * w2;
+                    const float v = a.uv.y * w0 + b.uv.y * w1 + c.uv.y * w2;
+                    const int tx = std::clamp(static_cast<int>(u * tex->base.w), 0, tex->base.w - 1);
+                    const int ty = std::clamp(static_cast<int>(v * tex->base.h), 0, tex->base.h - 1);
+                    float t[4];
+                    unpack(tex->rgba[static_cast<size_t>(ty) * tex->base.w + tx], t);
+                    for (int i = 0; i < 4; ++i) col[i] *= t[i];
+                }
+                float* dst = &rgb[(static_cast<size_t>(y) * kW + x) * 3];
+                for (int i = 0; i < 3; ++i) dst[i] += (col[i] - dst[i]) * col[3];
+            }
+        }
+    }
+    void draw(const ImDrawData* data) {
+        std::fill(rgb.begin(), rgb.end(), 0.0f);
+        for (const ImDrawList* list : data->CmdLists) {
+            for (const ImDrawCmd& cmd : list->CmdBuffer) {
+                if (cmd.UserCallback) continue;
+                const auto* tex = reinterpret_cast<const FakeTexture*>(static_cast<intptr_t>(cmd.GetTexID()));
+                for (unsigned i = 0; i + 2 < cmd.ElemCount; i += 3) {
+                    const ImDrawIdx* idx = &list->IdxBuffer[cmd.IdxOffset + i];
+                    triangle(list->VtxBuffer[cmd.VtxOffset + idx[0]], list->VtxBuffer[cmd.VtxOffset + idx[1]],
+                             list->VtxBuffer[cmd.VtxOffset + idx[2]], tex, cmd.ClipRect);
+                }
+            }
+        }
+    }
+    bool save_bmp(const std::string& path) const {
+        FILE* file = std::fopen(path.c_str(), "wb");
+        if (!file) return false;
+        const uint32_t data_size = kW * kH * 4;
+        uint8_t header[54] = {'B', 'M'};
+        auto put32 = [&](int offset, uint32_t value) {
+            for (int i = 0; i < 4; ++i) header[offset + i] = static_cast<uint8_t>(value >> (8 * i));
+        };
+        put32(2, 54 + data_size);
+        put32(10, 54);
+        put32(14, 40);
+        put32(18, kW);
+        put32(22, static_cast<uint32_t>(-kH));
+        header[26] = 1;
+        header[28] = 32;
+        put32(34, data_size);
+        std::fwrite(header, 1, sizeof(header), file);
+        std::vector<uint8_t> bgra(data_size);
+        for (size_t i = 0; i < static_cast<size_t>(kW) * kH; ++i) {
+            for (int c = 0; c < 3; ++c) bgra[i * 4 + 2 - c] = static_cast<uint8_t>(std::clamp(rgb[i * 3 + c], 0.0f, 1.0f) * 255.0f + 0.5f);
+            bgra[i * 4 + 3] = 255;
+        }
+        std::fwrite(bgra.data(), 1, bgra.size(), file);
+        return std::fclose(file) == 0;
+    }
+};
+
+// ImGui 1.92 texture protocol: own every atlas page as a FakeTexture.
+void update_textures() {
+    for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
+        if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates) {
+            auto* fake = reinterpret_cast<FakeTexture*>(static_cast<intptr_t>(tex->GetTexID()));
+            if (!fake) fake = new FakeTexture{};
+            fake->base.w = tex->Width;
+            fake->base.h = tex->Height;
+            fake->rgba = to_rgba(static_cast<const unsigned char*>(tex->GetPixels()), tex->Width, tex->Height);
+            tex->SetTexID(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(fake)));
+            tex->SetStatus(ImTextureStatus_OK);
+        } else if (tex->Status == ImTextureStatus_WantDestroy && tex->UnusedFrames > 0) {
+            delete reinterpret_cast<FakeTexture*>(static_cast<intptr_t>(tex->GetTexID()));
+            tex->SetTexID(ImTextureID_Invalid);
+            tex->SetStatus(ImTextureStatus_Destroyed);
+        }
+    }
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 4) {
+        std::fprintf(stderr, "usage: shell_preview <out_dir> <assets_root> <local_root>\n");
+        return 2;
+    }
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(kW, kH);
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
+    io.IniFilename = nullptr;
+    io.DeltaTime = 1.0f / 60.0f;
+    int failures = 0;
+    {
+        g64shell::ShellOptions options;
+        options.assets_root = std::filesystem::u8path(argv[2]);
+        options.local_root = std::filesystem::u8path(argv[3]);
+        options.version = "v0.2528.0.0-uwp";
+        g64shell::Shell shell(nullptr, options);
+        // Let the background library scan finish so the grid is populated at the end.
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const float captures[] = {0.25f, 1.2f, 2.9f, 3.4f, 3.9f, 4.6f, 5.3f, 6.5f};
+        Frame frame;
+        size_t next = 0;
+        for (int step = 0; next < sizeof(captures) / sizeof(captures[0]); ++step) {
+            fake_ticks = static_cast<uint64_t>(step * 1000 / 60);
+            ImGui::NewFrame();
+            shell.frame("", false);
+            ImGui::Render();
+            update_textures();
+            if (fake_ticks / 1000.0f >= captures[next]) {
+                frame.draw(ImGui::GetDrawData());
+                char name[64];
+                std::snprintf(name, sizeof(name), "/shell-%02zu-t%.2f.bmp", next, captures[next]);
+                if (!frame.save_bmp(argv[1] + std::string(name))) ++failures;
+                std::printf("%s%s\n", argv[1], name);
+                ++next;
+            }
+        }
+    }
+    ImGui::DestroyContext();
+    return failures ? 1 : 0;
+}

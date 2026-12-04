@@ -148,6 +148,33 @@ D3D11→Dozen hand-over (Q-06) being validated on real hardware first — see
 Building the shell↔game swap before that is validated would mean building on top of the exact
 failure mode `19` warns about.
 
+## 8a. Decisions and first implementation (2026-12-04)
+
+User decisions on 2026-12-04, taken against `docs/assets/concept-design.png` (the layout
+authority from now on; it differs from Ymir's sphere/cockpit shell on purpose):
+
+- **Layout = the concept.** Orange-to-red sidebar (`sidebar.png`) with the mascot and the
+  "GOPHER 64" wordmark stacked at the top, the menu with the sliced icons in `ChiKareGo2`, the
+  version at the bottom; a 4-column box-art grid on the white-to-blue `background.png`; a faint
+  N logo behind the grid (top right) and a live one in the bottom-right corner.
+- **The N logo is the real Nintendo 64 "N"**, drawn as 3D geometry (`uwp/shell/logo3d.cpp`:
+  CPU-rotated, flat-shaded, painter-sorted quads on the ImGui draw list, no shader). It is a
+  Nintendo trademark; the user accepted that for this fork. Revisit before any public release.
+- **Boot sequence:** fade in from black, the N spins to its front pose in the centre, cross-fades
+  into the big gopher logo (mascot + wordmark side by side), the GUI fades in behind it, the
+  mascot and wordmark slide separately into their sidebar spots, then the menu and tiles appear
+  one by one. Any of A, B, Start skips it. Not replayed when returning from a game.
+- **Netplay stays in the sidebar, disabled** (greyed, not selectable): still a stub on UWP.
+- **Box art:** user-supplied `LocalState\covers\<rom file name without extension>.png`, else a
+  procedural tile (N64 accent colour, title, small N). Nothing is packaged, no network.
+- **Library:** Browse adds a folder (FolderPicker), stored in `LocalState\shell-library.txt`, scanned
+  in the background with `FindFirstFileExFromAppW` (4 levels, `.z64 .n64 .v64 .zip .7z`). Launching
+  copies the ROM into `LocalState\gopher64-staging\` with `CopyFileFromAppW`, keeping its extension
+  (the core picks the zip/7z loader by extension; the old picker's `.rom` name broke archives).
+- Settings, Input and Cheats are placeholder pages in this first slice; About shows the version.
+- Desktop check without a console: `scripts/uwp/shell-preview.ps1` renders the boot timeline to
+  `out/shell-preview/shell-*.png` with the real shell code on an SDL software renderer.
+
 ## 9. Explicitly deferred / open questions
 
 - **Swappable color themes** (e.g. a Funtastic-colorway picker) — considered, not chosen for v1;

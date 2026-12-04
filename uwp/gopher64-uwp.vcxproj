@@ -67,6 +67,9 @@
     <ClCompile Include="host\dozen_probe.cpp" />
     <ClCompile Include="host\host_log.cpp" />
     <ClCompile Include="host\probe_server.cpp" />
+    <ClCompile Include="shell\library.cpp" />
+    <ClCompile Include="shell\logo3d.cpp" />
+    <ClCompile Include="shell\shell.cpp" />
     <ClCompile Include="$(Gopher64Imgui)imgui.cpp" />
     <ClCompile Include="$(Gopher64Imgui)imgui_draw.cpp" />
     <ClCompile Include="$(Gopher64Imgui)imgui_tables.cpp" />
@@ -75,6 +78,9 @@
     <ClCompile Include="$(Gopher64Imgui)backends\imgui_impl_sdlrenderer3.cpp" />
     <AppxManifest Include="$(IntDir)Package.appxmanifest" />
     <Image Include="Assets\*.png"><DeploymentContent>true</DeploymentContent></Image>
+    <!-- Shell art and fonts are kept once, in docs/assets; packaged under shell\. -->
+    <Image Include="$(Gopher64Root)docs\assets\exported\**\*.png"><DeploymentContent>true</DeploymentContent><Link>shell\%(RecursiveDir)%(Filename)%(Extension)</Link></Image>
+    <None Include="$(Gopher64Root)docs\assets\fonts\ChiKareGo2.ttf"><DeploymentContent>true</DeploymentContent><Link>shell\fonts\ChiKareGo2.ttf</Link></None>
     <None Include="$(Gopher64Root)out\uwp-deps\bin\SDL3.dll"><DeploymentContent>true</DeploymentContent></None>
     <None Include="$(Gopher64Root)out\uwp-deps\bin\SDL3_ttf.dll"><DeploymentContent>true</DeploymentContent></None>
     <None Include="$(Gopher64DozenDir)\vulkan_dzn.dll"><DeploymentContent>true</DeploymentContent></None>
