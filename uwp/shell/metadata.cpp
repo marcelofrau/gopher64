@@ -342,18 +342,58 @@ std::vector<std::string> build_libretro_candidates(const Game& game) {
         push_unique(no_brackets);
     }
 
-    const std::string clean = clean_game_title(game.title);
-    if (!clean.empty()) {
-        if (!game.region.empty()) push_unique(clean + " (" + game.region + ")");
-        for (const char* region : {"USA", "Europe", "Japan", "USA, Europe"}) {
-            push_unique(clean + " (" + region + ")");
+    auto add_title_variants = [&](const std::string& base, bool include_japan_last) {
+        if (base.empty()) return;
+        std::vector<std::string> names = {base};
+        // No-Intro / Libretro replaces ":" subtitles with " - " (e.g. "Mission: Impossible" -> "Mission - Impossible").
+        if (const size_t colon = base.find(": "); colon != std::string::npos) {
+            std::string dashed = base;
+            dashed.replace(colon, 2, " - ");
+            names.push_back(dashed);
+        } else if (const size_t colon2 = base.find(':'); colon2 != std::string::npos) {
+            std::string dashed = base;
+            dashed.replace(colon2, 1, " - ");
+            names.push_back(dashed);
         }
-    }
+        // Also handle "Mission Impossible" (missing dash) -> "Mission - Impossible" for common two-word subtitle patterns.
+        if (base.find(" - ") == std::string::npos && base.find(':') == std::string::npos) {
+            const size_t sp = base.find(' ');
+            if (sp != std::string::npos && base.find(' ', sp + 1) == std::string::npos) {
+                names.push_back(base.substr(0, sp) + " - " + base.substr(sp + 1));
+            }
+        }
+
+        // Preferred region suffixes: USA & multi-language USA/Europe BEFORE Japan so US/EU ROMs never fall back to Japan boxart.
+        static const char* const kUsaTags[] = {"(USA)", "(USA) (En,Fr)", "(USA) (En,Es)", "(USA) (En,Fr,Es)",
+                                               "(USA) (En,Ja)", "(USA, Europe)"};
+        static const char* const kEuTags[] = {"(Europe)", "(Europe) (En,Fr,De)", "(Europe) (En,Fr,De,Es)",
+                                              "(Europe) (En,Fr,De,Es,It)", "(Europe) (En,De)", "(Europe) (En,Fr,Es)"};
+        const bool is_jp = (_stricmp(game.region.c_str(), "Japan") == 0);
+        const bool is_eu = (_stricmp(game.region.c_str(), "Europe") == 0);
+
+        for (const std::string& n : names) {
+            if (is_jp) {
+                push_unique(n + " (Japan)");
+                for (const char* tag : kUsaTags) push_unique(n + " " + tag);
+                for (const char* tag : kEuTags) push_unique(n + " " + tag);
+            } else if (is_eu) {
+                for (const char* tag : kEuTags) push_unique(n + " " + tag);
+                for (const char* tag : kUsaTags) push_unique(n + " " + tag);
+                if (include_japan_last) push_unique(n + " (Japan)");
+            } else {
+                for (const char* tag : kUsaTags) push_unique(n + " " + tag);
+                for (const char* tag : kEuTags) push_unique(n + " " + tag);
+                if (include_japan_last) push_unique(n + " (Japan)");
+            }
+        }
+    };
+
+    const std::string clean = clean_game_title(game.title);
+    add_title_variants(clean, /*include_japan_last=*/true);
 
     const std::string internal = clean_game_title(game.internal_name);
     if (!internal.empty() && _stricmp(internal.c_str(), clean.c_str()) != 0) {
-        if (!game.region.empty()) push_unique(internal + " (" + game.region + ")");
-        push_unique(internal + " (USA)");
+        add_title_variants(internal, /*include_japan_last=*/false);
     }
 
     return result;
@@ -947,7 +987,7 @@ void MetadataStore::scrape_one(const ScrapeJob& job, void* http_client) {
             const std::string exact_url =
                 "https://en.wikipedia.org/w/api.php?action=query&format=json&redirects=1&titles=" +
                 url_encode(exact_title) +
-                "&prop=extracts|revisions&exintro=1&explaintext=1&exchars=520&rvprop=content&rvslots=main";
+                "&prop=extracts%7Crevisions&exintro=1&explaintext=1&exchars=520&rvprop=content&rvslots=main";
             bool matched = false;
             if (const auto body = http_get_bytes(client, exact_url)) {
                 if (parse_wikipedia_response(*body, wiki_title, wiki_extract, wiki_thumb, &wiki_text) &&
@@ -962,7 +1002,7 @@ void MetadataStore::scrape_one(const ScrapeJob& job, void* http_client) {
                 const std::string search_url =
                     "https://en.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrsearch=" +
                     url_encode("\"" + exact_title + "\" \"Nintendo 64\"") +
-                    "&gsrlimit=1&prop=extracts|revisions&exintro=1&explaintext=1&exchars=520&rvprop=content&rvslots=main";
+                    "&gsrlimit=1&prop=extracts%7Crevisions&exintro=1&explaintext=1&exchars=520&rvprop=content&rvslots=main";
                 if (const auto body = http_get_bytes(client, search_url)) {
                     parse_wikipedia_response(*body, wiki_title, wiki_extract, wiki_thumb, &wiki_text);
                 }

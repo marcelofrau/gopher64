@@ -176,6 +176,28 @@ void test_wikitext_players_and_rating() {
 
     const std::string ign_only_wt = "| IGN = N64: 8.6/10<ref/>\n";
     assert(guess_rating_from_wikitext(ign_only_wt) == 9);
+
+    // Multi-language USA/Europe boxart tags must appear BEFORE Japan so Diddy Kong Racing & ISS 2000 get US covers.
+    Game dkr;
+    dkr.title = "Diddy Kong Racing (U) [!]";
+    dkr.region = "USA";
+    const auto dkr_cands = build_libretro_candidates(dkr);
+    const auto it_us_enfr = std::find(dkr_cands.begin(), dkr_cands.end(), "Diddy Kong Racing (USA) (En,Fr)");
+    const auto it_jp = std::find(dkr_cands.begin(), dkr_cands.end(), "Diddy Kong Racing (Japan)");
+    assert(it_us_enfr != dkr_cands.end() && it_jp != dkr_cands.end() && it_us_enfr < it_jp);
+
+    Game iss;
+    iss.title = "International Superstar Soccer 2000 (U) [!]";
+    iss.region = "USA";
+    const auto iss_cands = build_libretro_candidates(iss);
+    assert(std::find(iss_cands.begin(), iss_cands.end(), "International Superstar Soccer 2000 (USA) (En,Es)") !=
+           iss_cands.end());
+
+    Game mi;
+    mi.title = "Mission Impossible (U) [!]";
+    mi.region = "USA";
+    const auto mi_cands = build_libretro_candidates(mi);
+    assert(std::find(mi_cands.begin(), mi_cands.end(), "Mission - Impossible (USA)") != mi_cands.end());
 }
 
 int main() {
