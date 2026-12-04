@@ -68,10 +68,18 @@ private:
         std::string selected;
         std::vector<std::string> options;
     };
+    enum class ToastKind { Info, Success, Warning, Error };
+    struct Toast {
+        std::string text;
+        ToastKind kind = ToastKind::Info;
+        uint64_t created_ms = 0;
+    };
 
     Texture load(const std::filesystem::path& path);
     const Texture& cover(const Game& game);
     void clear_cover_cache();
+    void show_toast(const std::string& text, ToastKind kind = ToastKind::Info);
+    void draw_toasts();
     void draw_intro(float t);
     Action draw_home(float t, const std::string& status, bool busy);
     Action draw_sidebar(float reveal_t, bool busy);
@@ -126,6 +134,10 @@ private:
     std::vector<CheatItem> cheats_;
     std::string cheats_error_;
     std::map<std::string, std::string> archive_crc_cache_;
+    // Floating overlay toast notifications (3s hold + 0.8s fade)
+    std::vector<Toast> toasts_;
+    std::string last_status_toast_;
+    std::string last_notice_toast_;
     uint64_t start_ticks_;
     Page page_ = Page::Games;
     bool focus_pending_ = true;

@@ -394,7 +394,12 @@ static ImageHandle create_message_image(Vulkan::Device &device, int width,
     width = 0;
 
   SDL_Color fg = {255, 255, 255, 255};
+// UWP-PORT: dark pill backdrop so in-game toasts stay legible over bright N64 scenes (D-12)
+#ifdef GOPHER64_UWP
+  SDL_Color bg = {16, 20, 34, 255};
+#else
   SDL_Color bg = {0, 0, 0, 0};
+#endif
   SDL_Surface *surface =
       TTF_RenderText_LCD_Wrapped(font, message, 0, fg, bg, width);
   ImageCreateInfo info = ImageCreateInfo::immutable_2d_image(
@@ -558,9 +563,15 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
   achievement_progress_indicator_image = Vulkan::ImageHandle();
   fps_image = Vulkan::ImageHandle();
   display_fps = false;
-// UWP-PORT: shortcut: FPS OSD always on (Xbox pad has no F1) to check the OSD/blit path, remove after triage (D-07)
+// UWP-PORT: shortcut: FPS OSD always on (Xbox pad has no F1) + startup hotkey toast (D-07, D-12)
 #ifdef GOPHER64_UWP
   display_fps = true;
+  {
+    const char *title = std::getenv("G64_GAME_TITLE");
+    std::string hint = (title && *title) ? (std::string(title) + "\n") : std::string();
+    hint += "View + Menu: Exit to Gopher64  |  View + LB/RB: Save/Load";
+    messages.push(Message{hint, static_cast<uint64_t>(MESSAGE_LONG), Vulkan::ImageHandle()});
+  }
 #endif
 
   return true;

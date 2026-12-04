@@ -351,6 +351,70 @@ void Shell::apply_picked_cover(const std::string& image_path) {
     page_focus_pending_ = true;
 }
 
+void Shell::show_toast(const std::string& text, ToastKind kind) {
+    if (text.empty()) return;
+    const uint64_t now = SDL_GetTicks();
+    if (!toasts_.empty() && toasts_.back().text == text) {
+        toasts_.back().created_ms = now;
+        toasts_.back().kind = kind;
+        return;
+    }
+    toasts_.push_back({text, kind, now});
+    if (toasts_.size() > 4) toasts_.erase(toasts_.begin());
+}
+
+void Shell::draw_toasts() {
+    if (toasts_.empty()) return;
+    const uint64_t now = SDL_GetTicks();
+    constexpr float kFadeIn = 0.18f;
+    constexpr float kHold = 3.0f;
+    constexpr float kFadeOut = 0.8f;
+    constexpr float kTotal = kFadeIn + kHold + kFadeOut;
+
+    toasts_.erase(std::remove_if(toasts_.begin(), toasts_.end(),
+                                 [&](const Toast& t) { return (now - t.created_ms) / 1000.0f >= kTotal; }),
+                  toasts_.end());
+    if (toasts_.empty()) return;
+
+    ImDrawList* draw = ImGui::GetForegroundDrawList();
+    float y = 28.0f;
+    for (const Toast& t : toasts_) {
+        const float age = (now - t.created_ms) / 1000.0f;
+        float alpha = 1.0f;
+        if (age < kFadeIn) alpha = ease_out(age / kFadeIn);
+        else if (age > kFadeIn + kHold) alpha = 1.0f - clamp01((age - (kFadeIn + kHold)) / kFadeOut);
+        if (alpha <= 0.01f) continue;
+
+        int r = 0, g = 55, b = 165;
+        if (t.kind == ToastKind::Success) { r = 16; g = 148; b = 58; }
+        else if (t.kind == ToastKind::Warning) { r = 216; g = 152; b = 0; }
+        else if (t.kind == ToastKind::Error) { r = 224; g = 38; b = 32; }
+
+        const float fsz = 26.0f * scale_;
+        const float max_text_w = 560.0f * scale_;
+        const ImVec2 tsz = font_->CalcTextSizeA(fsz, max_text_w, max_text_w, t.text.c_str());
+        const float pad_x = 22.0f * scale_;
+        const float pad_y = 14.0f * scale_;
+        const float box_w = std::min(620.0f * scale_, tsz.x + pad_x * 2.0f + 10.0f * scale_);
+        const float box_h = tsz.y + pad_y * 2.0f;
+        const float slide_x = (1.0f - alpha) * 24.0f * scale_;
+
+        const ImVec2 p1(at(1884.0f, 0.0f).x + slide_x, at(0.0f, y).y + box_h);
+        const ImVec2 p0(p1.x - box_w, at(0.0f, y).y);
+        const float round = 12.0f * scale_;
+
+        draw->AddRectFilled(ImVec2(p0.x + 3 * scale_, p0.y + 5 * scale_), ImVec2(p1.x + 3 * scale_, p1.y + 5 * scale_),
+                            rgba(0, 0, 0, 0.25f * alpha), round);
+        draw->AddRectFilled(p0, p1, rgba(22, 28, 44, 0.94f * alpha), round);
+        draw->AddRectFilled(p0, ImVec2(p0.x + 7.0f * scale_, p1.y), rgba(r, g, b, alpha), round,
+                            ImDrawFlags_RoundCornersLeft);
+        draw->AddRect(p0, p1, rgba(255, 255, 255, 0.14f * alpha), round, 0, 1.5f * scale_);
+        draw->AddText(font_, fsz, ImVec2(p0.x + 18.0f * scale_, p0.y + pad_y), rgba(255, 255, 255, alpha),
+                      t.text.c_str(), nullptr, max_text_w);
+        y += box_h / scale_ + 12.0f;
+    }
+}
+
 Action Shell::frame(const std::string& status, bool busy) {
     const ImGuiIO& io = ImGui::GetIO();
     scale_ = std::min(io.DisplaySize.x / kCanvasW, io.DisplaySize.y / kCanvasH);
@@ -401,6 +465,26 @@ Action Shell::frame(const std::string& status, bool busy) {
     ImGui::PopStyleVar();
     const Action action = draw_home(t, status, busy || t < kIntroEnd);
     ImGui::End();
+    if (t >= kIntroEnd) {
+        auto classify = [](const std::string& msg) {
+            if (msg.find("Cannot") != std::string::npos || msg.find("failed") != std::string::npos ||
+                msg.find("error") != std::string::npos || msg.find("Error") != std::string::npos)
+                return ToastKind::Error;
+            if (msg.find("Added") != std::string::npos || msg.find("saved") != std::string::npos ||
+                msg.find("updated") != std::string::npos || msg.find("Cleared") != std::string::npos)
+                return ToastKind::Success;
+            return ToastKind::Info;
+        };
+        if (!status.empty() && status != last_status_toast_) {
+            last_status_toast_ = status;
+            show_toast(status, classify(status));
+        }
+        if (!notice_.empty() && notice_ != last_notice_toast_) {
+            last_notice_toast_ = notice_;
+            show_toast(notice_, classify(notice_));
+        }
+        draw_toasts();
+    }
     if (t < kIntroEnd) draw_intro(t);
     return action;
 }

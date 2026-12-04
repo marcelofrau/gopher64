@@ -494,6 +494,8 @@ int main(int, char**) {
             if (!pending_launch.empty() && running && --launch_delay <= 0) {
                 // Runs after the "Loading" frame was presented; the core cannot open paths
                 // outside the package, so the ROM is copied into LocalState first.
+                const std::wstring title_stem = std::filesystem::u8path(pending_launch).stem().wstring();
+                SetEnvironmentVariableW(L"G64_GAME_TITLE", title_stem.c_str());
                 std::string error;
                 const std::string staged = g64shell::stage_rom(root_path, pending_launch, error);
                 pending_launch.clear();
