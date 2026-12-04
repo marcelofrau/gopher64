@@ -282,8 +282,10 @@ fn main() {
         .allowlist_function("get_joystick_event")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
     if uwp {
-        // UWP-PORT: expose the final-scanout sampler setter to the UWP Rust host only (D-02)
-        parallel_bindings = parallel_bindings.allowlist_function("rdp_set_scaling_filter");
+        // UWP-PORT: expose the final-scanout sampler setter and its GOPHER64_UWP declaration to UWP only (D-02)
+        parallel_bindings = parallel_bindings
+            .clang_arg("-DGOPHER64_UWP")
+            .allowlist_function("rdp_set_scaling_filter");
     }
     let parallel_bindings = parallel_bindings
         .generate()
