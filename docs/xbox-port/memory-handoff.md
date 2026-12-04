@@ -767,3 +767,48 @@ below. Never delete history.
     Xbox) rather than the swapchain present queue or TV post-processing.
   - **Pending cleanup:** remove temporary triage hooks (`G64_VI_DUMP_FRAMES`, `present-copy`,
     startup probes) once gameplay QA across reference games completes.
+
+## 2026-12-04 - W11-4NSYSB4: build toolchain check, input-lag code review, GUI groundwork research
+
+- **Toolchain on this machine:** VS Build Tools 2026 (18.12) has the UWP C++ tools (`lib\x64\store`
+  present), but registers `Microsoft.VisualStudio.ComponentGroup.UWP.VC.BuildTools`, not
+  `ComponentGroup.UWP.VC`, so `Get-UwpVisualStudio` rejected it. Fixed in `scripts/uwp/common.ps1`
+  (accepts either). Also fixed `build-host.ps1` passing `-Configuration` to `build-deps.ps1`, whose
+  parameter is `-Config` (only hit without `-SkipDependencies`). Commit `8c494e1`.
+  - clang-cl is in scoop `llvm\23.1.5\bin`; the scoop `current` junction is missing, so it is not on
+    PATH (prepend it per session, or `scoop reset llvm`). rustc 1.99.1 reports LLVM 23.1.1.
+  - **Still blocked:** `build-deps.ps1` refuses because `../SDL3-uwp` has a local deletion of
+    `CLAUDE.md` (not touched; waiting for the user). No `out/uwp-dozen/` here: the MSIX needs the
+    `282DC5F2...` `vulkan_dzn.dll` + `dxil.dll` copied from YODA or a local mesa-uwp build.
+  - Removed a stale `.git/index.lock` (12:03, no live git process except fsmonitor daemons).
+- **Input lag (~500-800 ms on Xbox) - code review only, nothing tested:**
+  - The 12-03 inference "audio and video lag together, so it is input polling" does not hold: over
+    HDMI the TV delays audio to match its own video processing, so a TV outside Game mode/ALLM
+    delays both equally.
+  - App-side bounds (verified in code): `SDL_PumpEvents` runs once per frame from Granite
+    `begin_frame` (`parallel-rdp/wsi_platform.cpp` `poll_input`) on the same thread as emulation;
+    `input::get` reads SDL state directly; Mailbox -> `Present1(0,0)`, Dozen caps at 2 images,
+    Granite 2 frame contexts (~50-100 ms total, inferred); audio ring capped at 8 frames
+    (`src/ui/audio.rs`) + XAudio2 4x512 (~200 ms worst case, same as PC).
+  - Side bug: `src/ui/uwp/audio.rs` `SDL_SetAudioStreamGetCallback` is a no-op, so upstream's
+    underrun path that lowers the frequency ratio never runs on UWP; the ring likely sits at its cap.
+  - Ranked: (1) TV/HDMI processing - likely; (2) input reaching SDL late (WGI vs XInput ownership
+    on Xbox, `SDL_windows_gaming_input.c` skips Xbox pads when XInput is enabled) - possible;
+    (3) swapchain depth and (4) audio pacing - unlikely as main cause.
+  - **Next Xbox session:** (a) no-code: headset on the controller 3.5 mm jack vs TV audio, TV Game
+    mode, Xbox "Allow auto low-latency mode", compare dashboard cursor lag; (b) build with gamepad
+    driver/path logging in `auto_bind_player_one`, an `input_echo` probe mode (OSD message + click
+    on A edge), and press-to-present ms (QPC at A edge -> next `end_frame`); (c) add present-block
+    ms and audio ring ms to `/status`. Fix candidate if input is late: `SDL_HINT_XINPUT_ENABLED=0`.
+- **GUI groundwork:** the host already has an ImGui/D3D11 status screen, FileOpenPicker (copies ROM
+  to LocalState staging) and a shell -> game -> shell loop (`uwp/host/main.cpp`). SM64 running on
+  Xbox after that screen means the D3D11 -> Dozen hand-over (Q-06) works in that direction; the
+  return to the shell after a game is not recorded as seen on Xbox.
+  - Ymir research (`../Ymir` `uwp/main`): reuse the ideas of `layout` (1920x1080 canvas + safe
+    area), `theme.toml` manifest with profile override, declarative overlay rows, background game
+    scan with cache, and `...FromApp` file helpers (`broadFileSystemAccess` + `removableStorage`).
+    Reading games in place from E:\ is unproven even in Ymir. Ymir draws shell and game in one
+    D3D12 stack, so its in-game overlay does not transfer: gopher64's in-game pause menu must be
+    drawn inside Vulkan (07 section 3). Xbox pitfalls: `SDL_SetCursor` throws (use
+    `ImGuiConfigFlags_NoMouseCursorChange`), picker `SuggestedStartLocation` throws, set
+    `SDL_SetRenderVSync`.
