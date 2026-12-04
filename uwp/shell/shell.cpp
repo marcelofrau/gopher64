@@ -325,7 +325,7 @@ const Shell::Texture& Shell::cover(const Game& game) {
     const std::string key = metadata_key(game);
     auto found = covers_.find(key);
     if (found != covers_.end()) return found->second;
-    if (covers_loaded_this_frame_ >= 2) return none;  // spread disk reads over frames
+    if (covers_loaded_this_frame_ >= 4) return none;  // spread disk reads over frames
     ++covers_loaded_this_frame_;
     const auto path = metadata_.find_cover_path(game);
     Texture texture = !path.empty() ? load(path) : Texture{};
@@ -443,7 +443,10 @@ Action Shell::draw_home(float t, const std::string& status, bool busy) {
     }
     std::string line = status.empty() ? notice_ : status;
     if (library_.scanning()) line = line.empty() ? "Scanning ROM folders..." : line + "  -  Scanning ROM folders...";
-    else if (metadata_.scraping_any()) line = line.empty() ? "Downloading covers & metadata..." : line + "  -  Downloading metadata...";
+    else if (const size_t rem = metadata_.pending_count(); rem > 0) {
+        const std::string msg = "Downloading covers & metadata (" + std::to_string(rem) + " remaining)...";
+        line = line.empty() ? msg : line + "  -  " + msg;
+    }
     if (!line.empty()) {
         draw->AddText(font_, 26.0f * scale_, at(456, 1036), rgba(40, 52, 80, phase(t, kSlideEnd, kIntroEnd)),
                       line.c_str());

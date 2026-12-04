@@ -63,6 +63,7 @@ public:
     void request_scrape(const Game& game, bool force = false);
     bool is_scraping(const std::string& key) const;
     bool scraping_any() const;
+    size_t pending_count() const;
 
     // Incremented whenever metadata or cover files change.
     uint64_t generation() const { return generation_.load(); }
@@ -79,7 +80,7 @@ private:
     void save_to_disk_locked() const;
     std::filesystem::path find_cover_locked(const Game& game) const;
     void worker_loop();
-    void scrape_one(const ScrapeJob& job);
+    void scrape_one(const ScrapeJob& job, void* http_client);
 
     std::filesystem::path local_root_;
     std::filesystem::path covers_dir_;
@@ -92,9 +93,9 @@ private:
     std::set<std::string> queued_keys_;
     std::set<std::string> attempted_keys_;  // per-session guard so missing covers retry on next launch
     std::vector<std::string> updated_cover_keys_;
-    std::string active_key_;
+    std::set<std::string> active_keys_;
     std::condition_variable cv_;
-    std::thread worker_;
+    std::vector<std::thread> workers_;
     std::atomic<bool> stop_{false};
     std::atomic<uint64_t> generation_{0};
 };

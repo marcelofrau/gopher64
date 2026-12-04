@@ -287,10 +287,14 @@ std::string stage_rom(const std::filesystem::path& local_root, const std::string
     std::error_code ec;
     std::filesystem::create_directories(folder, ec);
     const auto destination = folder / (L"gopher64-staged" + source_path.extension().wstring());
+    // Clear ReadOnly on any previous staged copy (CopyFileFromAppW preserves ReadOnly from source ROMs,
+    // which otherwise causes ERROR_ACCESS_DENIED (5) on every subsequent launch with the same extension).
+    SetFileAttributesW(destination.c_str(), FILE_ATTRIBUTE_NORMAL);
     if (!CopyFileFromAppW(source_path.c_str(), destination.c_str(), FALSE)) {
         error = "Cannot copy the ROM (Windows error " + std::to_string(GetLastError()) + ").";
         return {};
     }
+    SetFileAttributesW(destination.c_str(), FILE_ATTRIBUTE_NORMAL);
     return narrow(destination.wstring());
 }
 

@@ -436,14 +436,20 @@ MetadataStore::MetadataStore(std::filesystem::path local_root, bool enable_netwo
     std::filesystem::create_directories(covers_dir_, ec);
     load_from_disk();
     if (enable_network_) {
-        worker_ = std::thread([this] { worker_loop(); });
+        constexpr int kWorkerCount = 4;
+        workers_.reserve(kWorkerCount);
+        for (int i = 0; i < kWorkerCount; ++i) {
+            workers_.emplace_back([this] { worker_loop(); });
+        }
     }
 }
 
 MetadataStore::~MetadataStore() {
     stop_ = true;
     cv_.notify_all();
-    if (worker_.joinable()) worker_.join();
+    for (std::thread& t : workers_) {
+        if (t.joinable()) t.join();
+    }
 }
 
 void MetadataStore::load_from_disk() {
@@ -556,10 +562,12 @@ bool MetadataStore::set_custom_cover(const Game& game, const std::string& source
     const std::wstring dest_name = widen(sanitize_filename(key)) + L"_custom" + ext;
     const std::filesystem::path dest = covers_dir_ / dest_name;
 
+    SetFileAttributesW(dest.c_str(), FILE_ATTRIBUTE_NORMAL);
     if (!CopyFileFromAppW(src.c_str(), dest.c_str(), FALSE)) {
         error = "Cannot copy cover image (Windows error " + std::to_string(GetLastError()) + ").";
         return false;
     }
+    SetFileAttributesW(dest.c_str(), FILE_ATTRIBUTE_NORMAL);
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -638,7 +646,7 @@ void MetadataStore::request_scrape(const Game& game, bool force) {
             // Skip only if we already have BOTH metadata and a cover, or already tried this session.
             if (already_scraped && (has_cover || attempted_keys_.count(key))) return;
         }
-        if (active_key_ == key) return;
+        if (active_keys_.count(key)) return;
         if (queued_keys_.count(key)) {
             // Bump to the top of the LIFO stack so the focused game fetches next.
             auto it = std::find_if(queue_.begin(), queue_.end(),
@@ -659,12 +667,17 @@ void MetadataStore::request_scrape(const Game& game, bool force) {
 
 bool MetadataStore::is_scraping(const std::string& key) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return active_key_ == key || queued_keys_.count(key) != 0;
+    return active_keys_.count(key) != 0 || queued_keys_.count(key) != 0;
 }
 
 bool MetadataStore::scraping_any() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return !active_key_.empty() || !queue_.empty();
+    return !active_keys_.empty() || !queue_.empty();
+}
+
+size_t MetadataStore::pending_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return active_keys_.size() + queue_.size();
 }
 
 std::vector<std::string> MetadataStore::take_updated_cover_keys() {
@@ -680,9 +693,16 @@ void MetadataStore::worker_loop() {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
     } catch (...) {
     }
+    // One persistent HttpClient per worker reuses TLS/HTTP2 connections across games.
+    winrt::Windows::Web::Http::HttpClient client;
+    client.DefaultRequestHeaders().UserAgent().TryParseAdd(L"Gopher64-Xbox/0.1 (UWP)");
+    void* client_ptr = &client;
+#else
+    void* client_ptr = nullptr;
 #endif
     while (!stop_.load()) {
         ScrapeJob job;
+        std::string key;
         {
             std::unique_lock<std::mutex> lock(mutex_);
             cv_.wait(lock, [this] { return stop_.load() || !queue_.empty(); });
@@ -690,22 +710,24 @@ void MetadataStore::worker_loop() {
             // LIFO: most recently focused game downloads first.
             job = std::move(queue_.back());
             queue_.pop_back();
-            const std::string key = metadata_key(job.game);
+            key = metadata_key(job.game);
             queued_keys_.erase(key);
-            active_key_ = key;
+            active_keys_.insert(key);
         }
-        scrape_one(job);
+        scrape_one(job, client_ptr);
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            active_key_.clear();
+            active_keys_.erase(key);
         }
     }
 }
 
-void MetadataStore::scrape_one(const ScrapeJob& job) {
+void MetadataStore::scrape_one(const ScrapeJob& job, void* http_client) {
 #ifdef G64_SHELL_NO_HTTP
     (void)job;
+    (void)http_client;
 #else
+    auto& client = *static_cast<winrt::Windows::Web::Http::HttpClient*>(http_client);
     const std::string key = metadata_key(job.game);
     bool has_cover = false;
     bool user_edited = false;
@@ -716,12 +738,8 @@ void MetadataStore::scrape_one(const ScrapeJob& job) {
         if (it != entries_.end()) user_edited = it->second.user_edited;
     }
 
-    winrt::Windows::Web::Http::HttpClient client;
-    client.DefaultRequestHeaders().UserAgent().TryParseAdd(L"Gopher64-Xbox/0.1 (UWP)");
-
-    bool changed = false;
-
     // 1. Boxart strictly from Libretro Thumbnails GitHub (Named_Boxarts — never logos/marquees).
+    // Write atomically and notify Shell immediately so covers pop in live without waiting for Wikipedia.
     if (!has_cover || job.force) {
         const auto candidates = build_libretro_candidates(job.game);
         for (const std::string& cand : candidates) {
@@ -733,13 +751,20 @@ void MetadataStore::scrape_one(const ScrapeJob& job) {
             if (!bytes) continue;
             if (const char* ext = sniff_image_ext(*bytes)) {
                 const auto dest = covers_dir_ / (widen(sanitize_filename(key)) + widen(ext));
-                std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+                const auto tmp = dest.wstring() + L".tmp";
+                std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
                 if (out) {
                     out.write(bytes->data(), static_cast<std::streamsize>(bytes->size()));
                     out.close();
-                    has_cover = true;
-                    changed = true;
-                    break;
+                    if (MoveFileExW(tmp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                        has_cover = true;
+                        {
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            updated_cover_keys_.push_back(key);
+                        }
+                        ++generation_;
+                        break;
+                    }
                 }
             }
         }
@@ -771,7 +796,6 @@ void MetadataStore::scrape_one(const ScrapeJob& job) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         attempted_keys_.insert(key);
-        if (has_cover) updated_cover_keys_.push_back(key);
         GameMetadata& meta = entries_[key];
         meta.key = key;
         if (!wiki_title.empty() && meta.display_title.empty()) meta.display_title = wiki_title;
@@ -784,10 +808,8 @@ void MetadataStore::scrape_one(const ScrapeJob& job) {
         }
         meta.scraped = true;
         save_to_disk_locked();
-        changed = true;
     }
-
-    if (changed) ++generation_;
+    ++generation_;
 #endif
 }
 
