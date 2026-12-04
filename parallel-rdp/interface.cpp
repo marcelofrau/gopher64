@@ -389,53 +389,63 @@ static void rdp_new_processor() {
 }
 
 static ImageHandle create_message_image(Vulkan::Device &device, int width,
-                                        TTF_Font *font, const char *message) {
+                                        TTF_Font *font, const char *message
+#ifdef GOPHER64_UWP
+                                        ,
+                                        bool toast_card = false
+#endif
+) {
   if (strstr(message, "\n"))
     width = 0;
 
   SDL_Color fg = {255, 255, 255, 255};
-// UWP-PORT: dark pill backdrop so in-game toasts stay legible over bright N64 scenes (D-12)
-// UWP-PORT: compact Ymir-style floating rounded toast card (top-left, alpha-blended) (D-12)
+// UWP-PORT: compact Ymir-style floating rounded toast card for OSD messages only; FPS stays discreet (D-12)
 #ifdef GOPHER64_UWP
-  const int wrap_w = std::max(240, std::min<int>(width - 96, 860));
-  SDL_Surface *text =
-      TTF_RenderText_Blended_Wrapped(font, message, 0, fg, wrap_w);
-  if (!text)
-    return ImageHandle();
-  const int pad_l = 26, pad_r = 22, pad_y = 14, radius = 10;
-  const int tw = text->w + pad_l + pad_r;
-  const int th = text->h + pad_y * 2;
-  SDL_Surface *surface = SDL_CreateSurface(tw, th, SDL_PIXELFORMAT_ARGB8888);
-  if (!surface) {
-    SDL_DestroySurface(text);
-    return ImageHandle();
-  }
-  uint32_t *px = static_cast<uint32_t *>(surface->pixels);
-  const int stride = surface->pitch / 4;
-  for (int y = 0; y < th; ++y) {
-    for (int x = 0; x < tw; ++x) {
-      int dx = 0, dy = 0;
-      if (x < radius) dx = radius - x;
-      else if (x >= tw - radius) dx = x - (tw - radius - 1);
-      if (y < radius) dy = radius - y;
-      else if (y >= th - radius) dy = y - (th - radius - 1);
-      const int d2 = dx * dx + dy * dy;
-      if (d2 > radius * radius) {
-        px[y * stride + x] = 0x00000000u;
-      } else if (x < 7) {
-        px[y * stride + x] = 0xF5F8B800u; // N64 gold left accent bar (ARGB)
-      } else if (x == 0 || x == tw - 1 || y == 0 || y == th - 1 ||
-                 d2 >= (radius - 1) * (radius - 1)) {
-        px[y * stride + x] = 0x48FFFFFFu; // subtle translucent rim
-      } else {
-        px[y * stride + x] = 0xE6141D2Cu; // dark translucent navy pill (ARGB)
+  SDL_Surface *surface = nullptr;
+  if (toast_card) {
+    const int wrap_w = width > 0 ? std::max(240, std::min<int>(width - 96, 860)) : 860;
+    SDL_Surface *text =
+        TTF_RenderText_Blended_Wrapped(font, message, 0, fg, wrap_w);
+    if (!text)
+      return ImageHandle();
+    const int pad_l = 26, pad_r = 22, pad_y = 14, radius = 10;
+    const int tw = text->w + pad_l + pad_r;
+    const int th = text->h + pad_y * 2;
+    surface = SDL_CreateSurface(tw, th, SDL_PIXELFORMAT_ARGB8888);
+    if (!surface) {
+      SDL_DestroySurface(text);
+      return ImageHandle();
+    }
+    uint32_t *px = static_cast<uint32_t *>(surface->pixels);
+    const int stride = surface->pitch / 4;
+    for (int y = 0; y < th; ++y) {
+      for (int x = 0; x < tw; ++x) {
+        int dx = 0, dy = 0;
+        if (x < radius) dx = radius - x;
+        else if (x >= tw - radius) dx = x - (tw - radius - 1);
+        if (y < radius) dy = radius - y;
+        else if (y >= th - radius) dy = y - (th - radius - 1);
+        const int d2 = dx * dx + dy * dy;
+        if (d2 > radius * radius) {
+          px[y * stride + x] = 0x00000000u;
+        } else if (x < 7) {
+          px[y * stride + x] = 0xF5F8B800u; // N64 gold left accent bar (ARGB)
+        } else if (x == 0 || x == tw - 1 || y == 0 || y == th - 1 ||
+                   d2 >= (radius - 1) * (radius - 1)) {
+          px[y * stride + x] = 0x48FFFFFFu; // subtle translucent rim
+        } else {
+          px[y * stride + x] = 0xE6141D2Cu; // dark translucent navy pill (ARGB)
+        }
       }
     }
+    SDL_Rect dst = {pad_l, pad_y, text->w, text->h};
+    SDL_SetSurfaceBlendMode(text, SDL_BLENDMODE_BLEND);
+    SDL_BlitSurface(text, nullptr, surface, &dst);
+    SDL_DestroySurface(text);
+  } else {
+    SDL_Color bg = {0, 0, 0, 0};
+    surface = TTF_RenderText_LCD_Wrapped(font, message, 0, fg, bg, width);
   }
-  SDL_Rect dst = {pad_l, pad_y, text->w, text->h};
-  SDL_SetSurfaceBlendMode(text, SDL_BLENDMODE_BLEND);
-  SDL_BlitSurface(text, nullptr, surface, &dst);
-  SDL_DestroySurface(text);
 #else
   SDL_Color bg = {0, 0, 0, 0};
   SDL_Surface *surface =
@@ -841,8 +851,13 @@ static void render_frame(Vulkan::Device &device) {
     if (!messages.empty()) {
       Message *message = &messages.front();
       if (!message->image) {
+#ifdef GOPHER64_UWP
+        message->image = create_message_image(device, vp.width, message_font,
+                                              message->message.c_str(), true);
+#else
         message->image = create_message_image(device, vp.width, message_font,
                                               message->message.c_str());
+#endif
         SDL_AddTimer(message->milliseconds, pop_message_callback, NULL);
       }
       cmd->set_texture(0, 0, message->image->get_view(),

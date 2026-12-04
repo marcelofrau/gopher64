@@ -70,6 +70,7 @@
     <ClCompile Include="shell\library.cpp" />
     <ClCompile Include="shell\logo3d.cpp" />
     <ClCompile Include="shell\metadata.cpp" />
+    <ClCompile Include="shell\ra.cpp" />
     <ClCompile Include="shell\shell.cpp" />
     <ClCompile Include="$(Gopher64Imgui)imgui.cpp" />
     <ClCompile Include="$(Gopher64Imgui)imgui_draw.cpp" />

@@ -70,9 +70,11 @@ $cargoArgs += @('--', '--crate-type', 'staticlib', '--print', 'native-static-lib
 $previousBootstrap = $env:RUSTC_BOOTSTRAP
 $previousLib = $env:LIB
 $previousRustc = $env:RUSTC
+$previousRaHardcore = $env:RA_HARDCORE
 Push-Location $repoRoot
 try {
     $env:RUSTC_BOOTSTRAP = '1'
+    $env:RA_HARDCORE = if ($Configuration -eq 'Release') { 'true' } else { 'false' }
     # UWP-PORT: pin RUSTC to the pinned toolchain's binary; a standalone Rust install
     # earlier on PATH would otherwise shadow the rustup shim and compile rust-src from
     # a different version (D-03).
@@ -84,6 +86,7 @@ try {
     $env:RUSTC_BOOTSTRAP = $previousBootstrap
     $env:LIB = $previousLib
     $env:RUSTC = $previousRustc
+    $env:RA_HARDCORE = $previousRaHardcore
     Pop-Location
 }
 
