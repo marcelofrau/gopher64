@@ -21,7 +21,7 @@ if ($InitSubmodules) {
     if ($LASTEXITCODE) { throw 'Submodule initialization failed.' }
 }
 if (-not $SkipDependencies) {
-    & (Join-Path $PSScriptRoot 'build-deps.ps1') -Configuration $Configuration
+    & (Join-Path $PSScriptRoot 'build-deps.ps1') -Config $Configuration
 }
 $properties = @('/p:Platform=x64', "/p:Configuration=$Configuration", "/p:Gopher64SkipRust=$($SkipRust.IsPresent.ToString().ToLowerInvariant())",
     "/p:Gopher64DozenDir=$([IO.Path]::GetFullPath($DozenDir))")
