@@ -850,3 +850,37 @@ below. Never delete history.
   (or pull on YODA), `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies`, F5 on PC
   then Xbox; check the boot animation, Browse on a USB folder, launching from a tile, and the return to
   the shell after a game (shell -> game -> shell on Xbox is still unrecorded).
+
+## 2026-12-04 - W11-4NSYSB4: shell second slice - in-app file browser (Tela orange) + Settings/Input pages
+
+- **User asks:** embedded file browser instead of the UWP picker, with Papirus-style icons; Papirus was
+  not found in `../Ymir` (it has no embedded browser either), so the user chose the
+  [Tela icon theme](https://github.com/vinceliuice/Tela-icon-theme), orange. Plus settings menus for
+  everything gopher64 allows.
+- **Browser** (`uwp/shell/shell.cpp` `open_browser`/`browse_to`/`draw_browser`, `library.cpp`
+  `list_drives`/`list_directory`): root = LocalState + listable drives + "Windows file picker..."
+  fallback; folders then ROMs; Browse adds the folder to the library, Open/tile launch stage the ROM.
+  The host's FolderPicker code was removed (Browse no longer needs it).
+- **Icons:** 9 PNGs in `docs/assets/tela/` (Tela commit `a1fffc5bfab7`, GPL-3.0, `#5294e2` ->
+  `#ff9800`, rasterised with `resvg`; provenance in `docs/assets/tela/README.md`), packaged under
+  `shell\browser\`.
+- **Settings/Input pages:** declarative rows, upstream labels; new port-owned C ABI
+  `gopher64_uwp_config_get_int`/`set_int` (`src/ui/uwp/entry.rs`, helpers in
+  `src/ui/uwp/config_json.rs`) reads/writes one bool/int by JSON pointer and only writes when the
+  result still deserialises as `Config` (write to `config.json.tmp`, then rename, so a kill cannot
+  truncate config.json). Helper test runs on the desktop through a throw-away crate
+  (`out/scratch/config-json-test`, `#[path]` include): 1 passed. UWP Rust has no test runner.
+- **Two gamepad-navigation bugs found with the scripted preview, both would have hit the console:**
+  1. ImGui 1.92+ `InvisibleButton` opts out of navigation unless `ImGuiButtonFlags_EnableNav` is
+     passed: the first slice's menu and tiles were not reachable with the d-pad at all.
+  2. ImGui picks the direction by quadrant; from the top grid row the sidebar items count as "below",
+     so Left never reached the menu. Left on the first column now explicitly refocuses the last menu
+     item. Also: the nav cursor must be made visible when focus is set programmatically, or the
+     first d-pad press is spent revealing it.
+- **Checks:** `scripts/uwp/shell-preview.ps1` now also drives a scripted gamepad session (tile ->
+  sidebar -> Browse -> drive -> back -> Settings -> change Resolution -> Input) and writes 13 frames;
+  all as expected. `cargo fmt --check` PASS. `scripts/uwp/build.ps1` (Rust UWP) PASS. MSBuild host
+  build without MSIX links (config ABI resolves). Not run on PC/Xbox yet (no Dozen DLLs here).
+- **Next (user):** same as the previous entry (Dozen DLLs -> `build-host.ps1` -> F5 PC, then Xbox);
+  on Xbox check that E:\ (USB) shows in Browse and lists folders. If no drive is listed on PC, allow
+  Gopher64 in Settings > Privacy & security > File system.
