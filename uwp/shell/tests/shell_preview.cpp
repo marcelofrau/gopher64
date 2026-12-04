@@ -122,7 +122,10 @@ static std::map<std::string, int64_t> fake_config = {
     {"/emulation/rewind", 0}, {"/emulation/usb", 0}, {"/input/controller_enabled/0", 1},
     {"/input/controller_enabled/1", 0}, {"/input/controller_enabled/2", 0}, {"/input/controller_enabled/3", 0},
     {"/input/transfer_pak/0", 0}, {"/input/transfer_pak/1", 0}, {"/input/transfer_pak/2", 0},
-    {"/input/transfer_pak/3", 0}, {"/input/emulate_vru", 0}};
+    {"/input/transfer_pak/3", 0}, {"/input/emulate_vru", 0}, {"/input/input_profiles/default/deadzone", 5}};
+static std::map<std::string, std::string> fake_config_str = {
+    {"/input/gb_rom_path/0", ""}, {"/input/gb_rom_path/1", ""}, {"/input/gb_rom_path/2", ""}, {"/input/gb_rom_path/3", ""},
+    {"/input/gb_ram_path/0", ""}, {"/input/gb_ram_path/1", ""}, {"/input/gb_ram_path/2", ""}, {"/input/gb_ram_path/3", ""}};
 bool gopher64_uwp_config_get_int(const char* pointer, int64_t* out) {
     auto found = fake_config.find(pointer);
     if (found == fake_config.end()) return false;
@@ -134,6 +137,16 @@ bool gopher64_uwp_config_set_int(const char* pointer, int64_t value) {
     fake_config[pointer] = value;
     return true;
 }
+char* gopher64_uwp_config_get_str(const char* pointer) {
+    auto found = fake_config_str.find(pointer ? pointer : "");
+    return _strdup(found == fake_config_str.end() ? "" : found->second.c_str());
+}
+bool gopher64_uwp_config_set_str(const char* pointer, const char* value) {
+    if (!pointer || !value) return false;
+    fake_config_str[pointer] = value;
+    return true;
+}
+bool gopher64_uwp_config_reset() { return true; }
 const char* gopher64_uwp_last_error() { return "fake"; }
 void gopher64_uwp_string_free(char* ptr) { std::free(ptr); }
 char* gopher64_uwp_rom_crc(const char*) { return _strdup("635A2BFF-8B022326-C:45"); }
@@ -270,23 +283,49 @@ int main(int argc, char** argv) {
         options.version = "v0.2528.0.0-uwp";
         options.enable_network = false;
         g64shell::Shell shell(nullptr, options);
-        // Seed one game's metadata so the details card and Game Details page show populated values.
+        // Let the background library scan finish so the grid is populated at the end.
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        // Seed one game's metadata and RetroAchievements trophies so Home, GameDetails, GameTrophies,
+        // and the RetroAchievements account page all render realistic populated states.
         g64shell::Game sample_game;
         sample_game.title = "Alpha Racer";
+        sample_game.path = (std::filesystem::u8path(argv[3]).parent_path() / L"roms" / L"Alpha Racer.z64").u8string();
         shell.metadata().set_user_metadata(
             sample_game, 4, 9,
             "High-speed futuristic N64 circuit racer featuring split-screen multiplayer and custom tracks.");
-        // Let the background library scan finish so the grid is populated at the end.
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        g64shell::RAUserProfile ra_user;
+        ra_user.logged_in = true;
+        ra_user.username = "MarceloFrau";
+        ra_user.display_name = "MarceloFrau";
+        ra_user.score = 1840;
+        ra_user.score_softcore = 320;
+        ra_user.status_message = "Signed in as MarceloFrau";
+        g64shell::RAGameData ra_game;
+        ra_game.status = g64shell::RAGameData::Status::Ready;
+        ra_game.game_id = 10042;
+        ra_game.title = "Alpha Racer 64";
+        ra_game.achievements = {
+            {101, 5, "Pole Position", "Qualify 1st on Neon Speedway.", "Scott", "1001", "", "",
+             g64shell::RAAchievementType::Progression, 84.0f, 61.0f, true, true},
+            {102, 10, "Supersonic Lap", "Finish a lap in under 42 seconds without wall hits.", "Scott", "1002", "", "",
+             g64shell::RAAchievementType::Standard, 38.0f, 19.0f, true, false},
+            {103, 25, "Secret Shortcut", "Take the hidden canyon shortcut on Lap 3.", "Scott", "1003", "", "",
+             g64shell::RAAchievementType::Missable, 14.0f, 8.0f, false, false},
+            {104, 50, "Grand Prix Champion", "Win all 4 cups on 150cc Master class.", "Scott", "1004", "", "",
+             g64shell::RAAchievementType::Win, 9.0f, 5.0f, false, false},
+        };
+        shell.ra().seed_preview_data(ra_user, sample_game, ra_game);
         // Boot timeline, then a scripted gamepad session: tile -> Y (Game Details) -> B -> sidebar ->
-        // Browse -> a drive -> back -> Settings -> change Resolution -> next row -> back -> sidebar -> Input.
+        // Browse -> a drive -> back -> Settings -> change Resolution -> next row -> back -> sidebar -> Input ->
+        // About -> Home scrolled -> Game Trophies -> RetroAchievements page.
         struct Capture { float t; const char* name; };
         struct Press { float t; ImGuiKey key; };
         const Capture captures[] = {{0.25f, "boot-fade"}, {1.2f, "boot-spin"}, {2.9f, "boot-cross"}, {3.4f, "boot-logo"},
                                     {3.9f, "gui-fade"}, {4.6f, "logo-slide"}, {5.3f, "reveal"}, {6.5f, "home"},
                                     {6.9f, "game-details"}, {7.8f, "browser-root"}, {8.6f, "browser-drive"},
                                     {10.2f, "settings"}, {10.8f, "settings-changed"}, {11.7f, "input"},
-                                    {12.9f, "about"}, {14.2f, "home-scrolled"}};
+                                    {12.9f, "about"}, {14.2f, "home-scrolled"}, {15.3f, "game-trophies"},
+                                    {16.6f, "retroachievements"}};
         const Press presses[] = {{6.7f, ImGuiKey_GamepadFaceUp}, {7.0f, ImGuiKey_GamepadFaceRight},
                                  {7.2f, ImGuiKey_GamepadDpadLeft}, {7.4f, ImGuiKey_GamepadFaceDown},
                                  {8.0f, ImGuiKey_GamepadDpadDown}, {8.2f, ImGuiKey_GamepadFaceDown},
@@ -297,10 +336,15 @@ int main(int argc, char** argv) {
                                  {11.0f, ImGuiKey_GamepadFaceRight}, {11.1f, ImGuiKey_GamepadDpadLeft},
                                  {11.2f, ImGuiKey_GamepadDpadDown}, {11.3f, ImGuiKey_GamepadFaceDown},
                                  {11.9f, ImGuiKey_GamepadFaceRight}, {12.1f, ImGuiKey_GamepadDpadLeft},
-                                 {12.3f, ImGuiKey_GamepadDpadDown}, {12.5f, ImGuiKey_GamepadDpadDown},
-                                 {12.7f, ImGuiKey_GamepadFaceDown}, {13.1f, ImGuiKey_GamepadFaceRight},
-                                 {13.3f, ImGuiKey_GamepadFaceRight}, {13.5f, ImGuiKey_GamepadDpadDown},
-                                 {13.7f, ImGuiKey_GamepadDpadDown}};
+                                 {12.25f, ImGuiKey_GamepadDpadDown}, {12.4f, ImGuiKey_GamepadDpadDown},
+                                 {12.55f, ImGuiKey_GamepadDpadDown}, {12.7f, ImGuiKey_GamepadFaceDown},
+                                 {13.1f, ImGuiKey_GamepadFaceRight}, {13.3f, ImGuiKey_GamepadFaceRight},
+                                 {13.5f, ImGuiKey_GamepadDpadDown}, {13.7f, ImGuiKey_GamepadDpadDown},
+                                 {14.4f, ImGuiKey_GamepadDpadUp}, {14.6f, ImGuiKey_GamepadDpadUp},
+                                 {14.8f, ImGuiKey_GamepadFaceUp}, {15.0f, ImGuiKey_GamepadFaceDown},
+                                 {15.5f, ImGuiKey_GamepadFaceRight}, {15.7f, ImGuiKey_GamepadFaceRight},
+                                 {15.9f, ImGuiKey_GamepadDpadLeft}, {16.1f, ImGuiKey_GamepadDpadUp},
+                                 {16.3f, ImGuiKey_GamepadFaceDown}};
         Frame frame;
         size_t next = 0, press = 0;
         ImGuiKey held = ImGuiKey_None;

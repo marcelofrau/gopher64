@@ -27,14 +27,25 @@ cmd /c "`"$vcvars`" >nul 2>nul && set" | ForEach-Object {
 
 New-Item -ItemType Directory -Force -Path $out, "$out/obj" | Out-Null
 $exe = Join-Path $out 'shell_preview.exe'
-$sources = @('uwp/shell/tests/shell_preview.cpp', 'uwp/shell/shell.cpp', 'uwp/shell/library.cpp', 'uwp/shell/metadata.cpp', 'uwp/shell/logo3d.cpp',
+$sources = @('uwp/shell/tests/shell_preview.cpp', 'uwp/shell/shell.cpp', 'uwp/shell/library.cpp', 'uwp/shell/metadata.cpp', 'uwp/shell/ra.cpp', 'uwp/shell/logo3d.cpp',
     'out/uwp-deps/imgui/imgui.cpp', 'out/uwp-deps/imgui/imgui_draw.cpp', 'out/uwp-deps/imgui/imgui_tables.cpp',
     'out/uwp-deps/imgui/imgui_widgets.cpp') |
     ForEach-Object { Join-Path $root $_ }
-& clang-cl /nologo /std:c++17 /EHsc /O2 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DUNICODE /D_UNICODE /DG64_SHELL_NO_HTTP `
+& clang-cl /nologo /std:c++17 /EHsc /O2 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DUNICODE /D_UNICODE /DG64_SHELL_NO_HTTP /DG64_RA_NO_RUST_ABI `
     /I (Join-Path $sdlSrc 'include') /I $imgui `
     @sources "/Fo$out/obj/" "/Fe$exe" /link windowsapp.lib windowscodecs.lib ole32.lib
 if ($LASTEXITCODE) { throw 'shell_preview build failed.' }
+
+$raExe = Join-Path $out 'ra_test.exe'
+$raSources = @('uwp/shell/tests/ra_test.cpp', 'uwp/shell/ra.cpp', 'uwp/shell/library.cpp', 'uwp/shell/metadata.cpp') |
+    ForEach-Object { Join-Path $root $_ }
+& clang-cl /nologo /std:c++17 /EHsc /O2 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DUNICODE /D_UNICODE /DG64_SHELL_NO_HTTP /DG64_RA_NO_RUST_ABI `
+    /I (Join-Path $sdlSrc 'include') /I $imgui `
+    @raSources "/Fo$out/obj/" "/Fe$raExe" /link windowsapp.lib windowscodecs.lib ole32.lib
+if ($LASTEXITCODE) { throw 'ra_test build failed.' }
+& $raExe
+if ($LASTEXITCODE) { throw "ra_test failed ($LASTEXITCODE)." }
+
 # Stand-in packaged assets (the vcxproj links docs/assets into shell\) and a fake ROM library.
 $assets = Join-Path $out 'assets'
 New-Item -ItemType Directory -Force -Path "$assets/fonts" | Out-Null

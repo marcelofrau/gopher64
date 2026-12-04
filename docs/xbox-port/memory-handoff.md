@@ -68,6 +68,9 @@ below. Never delete history.
   - Build recipe: [22 §Reconstructing](22-dozen-storage-investigation.md#reconstructing-the-experimental-driver).
 - **gopher64 `uwp/main`:** the local commits `b9049ac`, `781f4d9`, `6a7962c` and `2218981`, plus
   the doc 23 commit, are not pushed yet.
+- **P5 shell (2026-12-04, YODA):** Settings (3 `LB`/`RB` tabs), Input (deadzone, Transfer Pak),
+  config string ABI, `G64_SHOW_FPS`, top-left OSD toast card and `View` tap-to-exit are in; the
+  D-pad game-grid fix is preview-verified only. Live PC/Xbox F5 testing is pending: user F5.
 - **Machine rules:**
   - W11-4NSYSB4 is corporate. Never launch the emulator, a ROM or any game window there; only builds
     and headless checks.
@@ -957,7 +960,7 @@ below. Never delete history.
   - `g64-fidelity`: PASS (0 upstream files modified).
 - **Untested:** live HTTP downloads (Libretro CDN + Wikipedia API), inline Xbox virtual keyboard
   for description editing, and WinRT `FileOpenPicker` cover fallback on PC/Xbox runtime.
-- **Remaining:** user F5 test on PC and Xbox (`F:\workspace\gopher64\Gopher64UWP.slnx`, Release|x64)
+- **Remaining:** user F5 test on PC and Xbox (`Gopher64UWP.slnx`, Release|x64)
   to verify live cover/metadata fetching, `Y` details editing, and custom cover browsing.
 
 ## 2026-12-04 - YODA: P5 shell boxart URL fix, autofetch ASAP, contm font, Xbox button glyphs, About screen & focus border fix
@@ -996,7 +999,7 @@ below. Never delete history.
   - `scripts/uwp/build-host.ps1 -Configuration Release -SkipRust`: PASS (0 errors).
 - **Untested:** live HTTPS boxart download from `raw.githubusercontent.com` inside the UWP runtime
   on PC and Xbox, and launching `.zip`/`.7z` ROMs from `nointro.n64` on Xbox.
-- **Remaining:** user F5 test on PC and Xbox (`F:\workspace\gopher64\Gopher64UWP.slnx`, Release|x64).
+- **Remaining:** user F5 test on PC and Xbox (`Gopher64UWP.slnx`, Release|x64).
 
 ## 2026-12-04 - YODA: live cover pop-in (4-worker pool) & fix ReadOnly staging `Windows error 5`
 
@@ -1020,6 +1023,86 @@ below. Never delete history.
     `gopher64-uwp_0.2529.1002.22662_x64.msix`, SHA-256 `2DB59F8D...`).
 - **Untested:** live F5 run launching `Conker's Bad Fur Day` followed by `Re-Volt` and watching
   covers pop in live on PC and Xbox.
+
+## 2026-12-04 - YODA: P5 shell Cheats page + Rust C ABI (raw ROMs + .zip/.7z)
+
+- **Intent:** wire gopher64's existing cheats engine (`src/cheats.rs`, `data/cheats.json`,
+  `ui::config::Cheats`) into the P5 UWP gamepad shell for `.z64`/`.v64`/`.n64`/`.bin` and
+  `.zip`/`.7z` archives, with 0 upstream files touched.
+- **Changes (all port-owned, 0 upstream files modified):**
+  - `uwp/shell/library.{h,cpp}`: extended `Game` and `parse_n64_header()` to extract `crc` in
+    exact `ui::storage::get_game_crc()` format (`{CRC1:08X}-{CRC2:08X}-C:{COUNTRY:02X}`) and
+    included `.bin` in raw header scanning.
+  - `src/ui/uwp/entry.rs`: added 4 `extern "C"` ABI functions:
+    - `gopher64_uwp_rom_crc(path)`: reads only the first 64 bytes of a staged raw ROM, `.zip`
+      entry (`zip::ZipArchive`), or `.7z` entry (`sevenz_rust2::ArchiveReader`, stopping early),
+      normalizes byte order, and returns `ui::storage::get_game_crc()`.
+    - `gopher64_uwp_cheats_for_crc(crc)`: loads `data/cheats.json` once via `OnceLock`, merges
+      active selections from `ui::config::Cheats::new()`, and returns JSON entries (`name`, `note`,
+      `enabled`, `selected`, `options`).
+    - `gopher64_uwp_cheat_set(crc, name, option, enabled)` and `gopher64_uwp_cheats_clear(crc)`:
+      persist immediately to `LocalState\config\cheats.json` via `ui::config::Cheats`.
+  - `uwp/shell/shell.{h,cpp}`: implemented interactive `Page::Cheats` (accessible from sidebar
+    `Cheats` or `Game Details -> Cheats`), with library game switcher (`< Game >`), on-demand
+    archive CRC probing & caching, active cheat count badge, `< Off / On >` and multi-option
+    cycling (`< Off / Option >`), cheat note footer, and `X` Clear All.
+  - `uwp/shell/tests/metadata_test.cpp` & `uwp/shell/tests/shell_preview.cpp`: added `.z64`/`.v64`/`.n64`
+    CRC assertions and preview ABI stubs.
+- **Tests on YODA:**
+  - `rustup run 1.99.1 cargo fmt -- --check src/ui/uwp/entry.rs`: PASS.
+  - `metadata_test.exe`: PASS (including CRC checks for `.z64`/`.v64`/`.n64`).
+  - `scripts/uwp/shell-preview.ps1`: PASS (16 PNGs rendered).
+  - Full UWP Rust staticlib (`scripts/uwp/build-host.ps1 -Configuration Release`) + final Host
+    MSIX (`gopher64-uwp_0.2529.1202.24704_x64.msix`, SHA-256 `7A86E5FE...`): PASS (0 errors).
+- **Untested:** live runtime cheat activation in-game and `.zip`/`.7z` archive CRC probing on PC/Xbox.
+- **Remaining:** user F5 test on PC and Xbox (`Gopher64UWP.slnx`, Release|x64).
+
+## 2026-12-04 - YODA: in-game startup hotkey toast + shell floating toast stack (D-12)
+
+- **Intent:** add Ymir-style overlay toasts in gameplay (showing loaded game title + Xbox controller
+  exit/savestate hotkeys with legible dark backdrop) and in the P5 shell (floating top-right toast
+  stack for actions and returning from a game).
+- **Changes:**
+  - `parallel-rdp/interface.cpp` (`#ifdef GOPHER64_UWP`, D-12):
+    - `create_message_image`: set dark navy pill backdrop (`{16, 20, 34, 255}`) on UWP so all
+      in-game OSD toasts (`Cheats enabled`, `State saved`, `State loaded`, `Game reset`, startup
+      hint) stay legible over bright N64 scenes.
+    - `rdp_init`: queue a 6-second (`MESSAGE_LONG`) startup toast reading `G64_GAME_TITLE` +
+      `View + Menu: Exit to Gopher64  |  View + LB/RB: Save/Load`.
+  - `uwp/host/main.cpp`: set `G64_GAME_TITLE` to the ROM filename stem before staging/launching.
+  - `uwp/shell/shell.{h,cpp}`: added `show_toast()` and `draw_toasts()` foreground stack (top-right,
+    0.18s fade-in, 3.0s hold, 0.8s fade-out, colored left accent stripe for Info/Success/Warning/Error,
+    max 4 stacked), wired to `status` and `notice_` changes.
+  - `docs/xbox-port/00-upstream-fidelity-rules.md`: updated `parallel-rdp/interface.cpp` hook
+    inventory row with D-12.
+- **Tests on YODA:**
+  - `scripts/uwp/shell-preview.ps1`: PASS (16 PNGs rendered).
+  - Full UWP Rust + Host Release build (`scripts/uwp/build-host.ps1 -Configuration Release`): PASS
+    (0 errors; MSIX `gopher64-uwp_0.2529.1212.33190_x64.msix`, SHA-256 `DD70DB4C...`).
+  - `g64-fidelity`: PASS.
+- **Untested:** live in-game toast rendering on PC/Xbox over gameplay and shell toast animation on Xbox.
+- **Remaining:** user F5 test on PC and Xbox (`Gopher64UWP.slnx`, Release|x64).
+
+## 2026-12-04 - YODA: deterministic sidebar & grid gamepad navigation fix (P5)
+
+- **Root cause:** `ImGuiChildFlags_NavFlattened` placed all scrolled game tiles in the same ImGui 2D
+  spatial navigation scope as the sidebar, causing `Down` in the sidebar to jump sideways into the
+  grid (preventing reaching `Settings` and even triggering an unintended `Launch` at `t=9.80` in
+  `shell_preview`).
+- **Fix (`uwp/shell/shell.cpp`, port-owned):**
+  - Sidebar (`draw_sidebar`): owns `Up`/`Down`/`Right` when focused, stepping cleanly through
+    enabled menu items (skipping disabled `Netplay`) and returning focus to `selected_game_` or the
+    active sub-page on `Right`, with a per-frame `moved_this_frame` guard to prevent same-frame
+    cascades.
+  - Game grid (`draw_games`): owns `Up`/`Down`/`Left`/`Right` on focused tiles for exact
+    column/row stepping (`Left` on column 0 returns to the sidebar), with `grid_moved_this_frame`.
+- **Tests on YODA:**
+  - `scripts/uwp/shell-preview.ps1`: PASS (16 PNGs; unintended `action 3 at t=9.80` gone; visually
+    verified `shell-11-settings.png`, `shell-13-input.png`, `shell-15-home-scrolled.png` plus top-right
+    floating toast rendering).
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipRust`: PASS (0 errors; MSIX
+    `gopher64-uwp_0.2529.1216.40636_x64.msix`, SHA-256 `B2DE2AB1...`).
+- **Untested:** live Xbox controller navigation on PC/Xbox runtime.
 
 ## 2026-12-04 - YODA: nudge bottom-right spinning N up and right (`1834, 982`)
 
@@ -1070,3 +1153,102 @@ below. Never delete history.
 - **Untested:** live F5 run on PC and Xbox (`Gopher64UWP.slnx`, `Release | x64`) with downloaded
   `SDL_Texture` boxarts and real gamepad / mouse-wheel scrolling.
 - **Remaining:** user F5 test on PC and Xbox via `Gopher64UWP.slnx` (`Release | x64`).
+
+## 2026-12-04 - YODA: RetroAchievements shell UI & per-game trophies viewer (WIP handoff)
+
+- **Intent:** expose RetroAchievements end-to-end in the UWP P5 shell (login/profile, settings,
+  Home trophy progress pill, and per-game trophies/achievements viewer with official badge icons)
+  sharing `LocalState\config\retroachievements.json` with the existing in-game `rcheevos` runtime.
+- **Discovery:**
+  - In-game `rcheevos` runtime (`src/lib.rs`, `src/retroachievements.rs`, `retroachievements/`) was
+    already compiled into `gopher64.lib`, reading `LocalState\config\retroachievements.json` (all 7
+    `RAConfig` fields required because `RAConfig` has no `#[serde(default)]`).
+  - `scripts/uwp/build.ps1` did not set `RA_HARDCORE=true`, leaving `cfg!(ra_hardcore_enabled)` off
+    in UWP Release builds.
+- **Unstaged WIP changes on YODA (0 upstream files modified):**
+  - `uwp/shell/ra.{h,cpp}`: `RAConfig` reader/writer, streaming N64 MD5 hasher via
+    `CreateFile2FromAppW` (`.z64`/`.v64`/`.n64` byteswap, 64 MiB cap) plus `.zip`/`.7z` staging via
+    `CopyFileFromAppW` + `gopher64_uwp_with_rom_bytes`, WinRT `HttpClient` client for
+    `dorequest.php` (`login2`, `gameid`, `patch`, `unlocks`), and 2-worker LIFO PNG badge cache in
+    `LocalState\ra-cache\`.
+  - `uwp/shell/shell.{h,cpp}`: sidebar `Trophies` entry (`Page::RetroAchievements`), gamepad+keyboard
+    OSK modal (`draw_osk`), Home details card trophy pill, `Page::GameDetails` row 0, and
+    `Page::GameTrophies` per-game viewer with unlocked/locked 64x64 badge icons, points, rarity, and
+    `All / Earned / Locked` filter.
+  - `src/ui/uwp/entry.rs`, `scripts/uwp/build.ps1`, `uwp/gopher64-uwp.vcxproj`,
+    `scripts/uwp/shell-preview.ps1`, `uwp/shell/tests/ra_test.cpp`,
+    `uwp/shell/tests/shell_preview.cpp`.
+  - User also placed `docs/assets/exported/icons/trophies2.png` (high-res isometric trophy artwork
+    on black background) in the working tree.
+- **Tests run so far on YODA:**
+  - `ra_test.cpp` (`clang-cl /std:c++17`): PASS (MD5 vectors, `.z64`/`.v64`/`.n64` equivalence,
+    `RAConfig` round-trip, `login2`/`gameid`/`patch`/`unlocks` JSON parsing).
+  - `scripts/uwp/shell-preview.ps1`: PASS (18 PNGs rendered; `shell-07-home.png`,
+    `shell-08-game-details.png`, `shell-17-retroachievements.png` verified visually).
+- **Remaining for next session (all UWP build & runtime tests still untested):**
+  1. Process user-supplied `docs/assets/exported/icons/trophies2.png` into clean transparent RGBA
+     `docs/assets/exported/icons/trophies.png` (~`58x56`).
+  2. Fix `draw_game_trophies` in `uwp/shell/shell.cpp` for `RAGameData::Status::Unknown` (avoid
+     showing `"All trophies unlocked!"` when `achievements` is empty before first fetch) and step
+     `DpadUp` twice in `uwp/shell/tests/shell_preview.cpp` so `shell-16-game-trophies.png` captures
+     `Alpha Racer`'s 4 seeded trophies.
+  3. Run `scripts/uwp/build.ps1 -Configuration Release -SkipDependencies`,
+     `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies -SkipRust`, and
+     `g64-fidelity`, then commit and hand off for user PC/Xbox F5 testing.
+
+## 2026-12-04 - YODA: RetroAchievements reliability hardening & P5 visual verification
+
+- **Intent:** finish RA shell hardening from the WIP handoff and prove the complete P5 trophy slice
+  builds cleanly without changing desktop/Android behavior.
+- **Artwork:** converted user-supplied `trophies2.png` to transparent RGBA
+  `docs/assets/exported/icons/trophies.png` (`41x56` after crop/rescale) and removed the source PNG.
+- **RA reliability (`uwp/shell/ra.{h,cpp}`):**
+  - Added a 20-second timeout plus cancellation for WinRT HTTP request and response-body operations.
+  - Failed `unlocks` queries now produce `RAGameData::Status::Error` and preserve the last valid
+    unlock cache instead of silently replacing it with an all-locked list.
+  - Explicit logout or rejected login clears cached per-user unlock flags; transient network failure
+    does not clear the token or valid cached state.
+- **UI (`uwp/shell/shell.cpp`):** `GameTrophies` now handles `Status::Unknown` explicitly and uses a
+  neutral empty-set message for the All filter, avoiding the previous false
+  `All trophies unlocked!` state.
+- **Tests on YODA:**
+  - `ra_test.cpp`: PASS (MD5, N64 endian normalization, RA config round trip, login/game/patch/unlocks
+    parsing).
+  - `scripts/uwp/shell-preview.ps1`: PASS; it now runs `ra_test.cpp` first, then renders 18 PNGs. Home,
+    per-game trophies and RA account page were visually verified; `shell-16-game-trophies.png` shows
+    Alpha Racer's 4 seeded trophies and the new icon.
+  - `scripts/uwp/build.ps1 -Configuration Release -SkipDependencies`: PASS; UWP staticlib built with
+    `RA_HARDCORE=true` (existing C warnings only).
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies -SkipRust`: PASS
+    (`0 Error(s)`, one expected `APPX0006` warning; module/import audit passed; MSIX produced).
+- **Not tested:** live RetroAchievements login/API requests, real badges, ZIP/7z Xbox storage hashing,
+  in-game achievement notifications/unlocks, and the full package on PC/Xbox. Those require user F5.
+- **Remaining:** complete fidelity review, commit only owned files without concurrent unrelated WIP,
+  then user PC/Xbox F5 verification via canonical `Gopher64UWP.slnx` (`Release | x64`).
+
+## 2026-12-04 - YODA: Expanded Settings & Input, game-grid D-pad fix, top-left OSD toast card
+
+- **Intent:** expand the P5 shell Settings and Input pages, fix game-grid D-pad navigation, and
+  restyle the in-game OSD toast; concurrent RetroAchievements work by another agent is present in
+  the working tree and was left untouched.
+- **Changes:**
+  - New C ABI `gopher64_uwp_config_get_str`, `gopher64_uwp_config_set_str`, `gopher64_uwp_config_reset`
+    in `src/ui/uwp/entry.rs`.
+  - `G64_SHOW_FPS` env toggle (default on) in `parallel-rdp/interface.cpp`, persisted via
+    `LocalState\shell-fps.txt` in the shell.
+  - Settings page now uses 3 `LB`/`RB` tabs: `Video` (+ Show FPS OSD), `Emulation`, and
+    `Library & System` (Rescan, Clear Auto Cover/Metadata Cache, Reset Emulator Settings to Defaults,
+    removable ROM folders list).
+  - Input page: `Analog Stick Deadzone` (`/input/input_profiles/default/deadzone`, 0-30%) and
+    Transfer Pak GB ROM / GB Save file pickers (`stage_transfer_pak_file` into
+    `LocalState\transfer-pak\`; `X` clears the path).
+  - Game-grid D-pad Up/Down fix in `uwp/shell/shell.cpp`: `selected_game_ = i` ran after the
+    deterministic directional move on the same iteration, clobbering the target index back to `i`.
+  - Replaced the full-width bottom OSD bar in `parallel-rdp/interface.cpp` with a compact Ymir-style
+    top-left alpha-blended rounded toast card (N64 gold left accent bar, dark translucent navy fill).
+  - `src/ui/uwp/gamepad.rs`: tapping `View` alone exits back to the Gopher64 menu; `View + LB/RB`
+    save/load combos still work without exiting.
+- **Evidence / tests:** verified visually via `scripts/uwp/shell-preview.ps1`
+  (`shell-11-settings.png`, `shell-13-input.png`, `shell-15-home-scrolled.png`).
+- **Untested (pending: user F5 on PC/Xbox):** live console testing of Settings tabs, Transfer Pak
+  staging, D-pad grid navigation, top-left toast card, and `View` tap-to-exit.

@@ -17,6 +17,7 @@
 
 #include "library.h"
 #include "metadata.h"
+#include "ra.h"
 
 namespace g64shell {
 
@@ -46,6 +47,7 @@ public:
     const std::string& launch_path() const { return launch_path_; }
     Library& library() { return library_; }
     MetadataStore& metadata() { return metadata_; }
+    RetroAchievementsStore& ra() { return ra_; }
 
     // Called by the host after Action::PickCover completes with a user-picked image path.
     void apply_picked_cover(const std::string& image_path);
@@ -55,10 +57,11 @@ private:
         SDL_Texture* texture = nullptr;
         float width = 0, height = 0;
     };
-    enum class Page { Games, Browser, Settings, Input, Cheats, About, GameDetails };
-    enum class BrowserMode { AddFolder, OpenRom, PickCover };
+    enum class Page { Games, Browser, Settings, Input, Cheats, RetroAchievements, About, GameDetails, GameTrophies };
+    enum class BrowserMode { AddFolder, OpenRom, PickCover, PickGbRom, PickGbSave };
+    enum class OskTarget { None, RaUsername, RaPassword };
     struct BrowserRow {
-        enum class Kind { Parent, AddFolder, Home, Drive, Folder, Rom, Archive, Image, Picker } kind;
+        enum class Kind { Parent, AddFolder, Home, Drive, Folder, Rom, Archive, Image, File, Picker } kind;
         std::string name, path;
     };
     struct CheatItem {
@@ -77,6 +80,7 @@ private:
 
     Texture load(const std::filesystem::path& path);
     const Texture& cover(const Game& game);
+    const Texture& badge(const std::string& key, const std::string& url);
     void clear_cover_cache();
     void show_toast(const std::string& text, ToastKind kind = ToastKind::Info);
     void draw_toasts();
@@ -87,6 +91,12 @@ private:
     void draw_details_card(const Game& game, float alpha);
     Action draw_game_details(bool busy);
     void open_game_details(size_t game_index);
+    void open_game_trophies(size_t game_index);
+    void draw_game_trophies(bool busy);
+    void open_ra_page();
+    void draw_ra_page(bool busy);
+    void open_osk(OskTarget target, const char* initial);
+    void draw_osk();
     void open_cheats();
     void load_cheats_for_selected();
     void draw_cheats(bool busy);
@@ -94,16 +104,23 @@ private:
     void open_browser(BrowserMode mode);
     void browse_to(const std::string& folder);
     Action draw_browser(bool busy);
-    void draw_options(const OptionRow* rows, size_t count, bool busy);
+    void draw_options(const OptionRow* rows, size_t count, bool busy, bool show_fps_row = false);
+    void draw_settings_page(bool busy);
+    void draw_input_page(bool busy);
+    void draw_library_system_tab(bool busy);
+    void set_show_fps(bool enabled);
     std::optional<int64_t> setting(const std::string& pointer);
+    std::string setting_str(const std::string& pointer);
 
     SDL_Renderer* renderer_;
     ShellOptions options_;
     Library library_;
     MetadataStore metadata_;
+    RetroAchievementsStore ra_;
     std::vector<Game> games_;
     uint64_t games_generation_ = ~0ull;
     uint64_t metadata_generation_ = ~0ull;
+    uint64_t ra_generation_ = ~0ull;
     size_t selected_game_ = 0;
     size_t nav_focused_game_ = ~0ull;
     int grid_top_row_ = 0;
@@ -116,6 +133,10 @@ private:
     std::vector<Texture> icons_;
     std::map<std::string, Texture> tela_;  // Tela icon theme (orange), file browser icons
     std::map<std::string, std::optional<int64_t>> settings_;  // config.json values, read once per page visit
+    std::map<std::string, std::string> settings_str_;         // config.json string values (Transfer Pak paths)
+    int settings_tab_ = 0;                                    // 0 = Video, 1 = Emulation, 2 = Library & System
+    bool show_fps_ = true;                                    // UWP FPS OSD toggle (persisted in shell-fps.txt)
+    int transfer_pak_player_ = 0;                             // 0..3 when browsing for GB ROM / Save
     std::string notice_;  // shell-side status line (folder added, setting failed...)
     BrowserMode browser_mode_ = BrowserMode::AddFolder;
     bool browser_ok_ = true;
@@ -125,10 +146,18 @@ private:
     std::string browser_dir_;  // empty = the drive list
     std::vector<BrowserRow> browser_rows_;
     std::map<std::string, Texture> covers_;
+    std::map<std::string, Texture> badges_;
     int covers_loaded_this_frame_ = 0;
     // GameDetails editing state
     bool editing_description_ = false;
     char desc_buf_[1024] = {};
+    // RetroAchievements & controller on-screen keyboard state
+    int trophy_filter_ = 0;  // 0 = All, 1 = Unlocked, 2 = Locked
+    OskTarget osk_target_ = OskTarget::None;
+    int osk_layer_ = 0;  // 0 = abc, 1 = ABC, 2 = symbols
+    bool osk_focus_pending_ = false;
+    char osk_buf_[128] = {};
+    char ra_user_buf_[128] = {};
     // Cheats page state
     std::string cheats_crc_;
     std::vector<CheatItem> cheats_;
