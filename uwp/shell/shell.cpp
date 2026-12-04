@@ -566,6 +566,7 @@ Action Shell::draw_sidebar(float t, bool busy) {
                   options_.version.c_str());
 
     Action action = Action::None;
+    bool moved_this_frame = false;
     for (int i = 0; i < kMenuCount; ++i) {
         const MenuItem& item = kMenu[i];
         const float alpha = phase(t, kSlideEnd + i * 0.06f, kSlideEnd + 0.3f + i * 0.06f) * (item.enabled ? 1.0f : 0.45f);
@@ -584,8 +585,36 @@ Action Shell::draw_sidebar(float t, bool busy) {
             menu_focus_pending_ = false;
         }
         const bool focused = ImGui::IsItemFocused() || ImGui::IsItemHovered();
+        if (!moved_this_frame && ImGui::IsItemFocused() && item.enabled) {
+            menu_focus_ = i;
+            const ImGuiID id = ImGui::GetItemID();
+            for (ImGuiKey key : {ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp, ImGuiKey_UpArrow,
+                                 ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown, ImGuiKey_DownArrow,
+                                 ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight, ImGuiKey_RightArrow})
+                ImGui::SetKeyOwner(key, id);
+            const bool up = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, ImGuiInputFlags_Repeat, id) ||
+                            ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp, ImGuiInputFlags_Repeat, id) ||
+                            ImGui::IsKeyPressed(ImGuiKey_UpArrow, ImGuiInputFlags_Repeat, id);
+            const bool down = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, ImGuiInputFlags_Repeat, id) ||
+                              ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown, ImGuiInputFlags_Repeat, id) ||
+                              ImGui::IsKeyPressed(ImGuiKey_DownArrow, ImGuiInputFlags_Repeat, id);
+            const bool right = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, false, id) ||
+                               ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, false, id) ||
+                               ImGui::IsKeyPressed(ImGuiKey_RightArrow, false, id);
+            if (up) {
+                for (int next = i - 1; next >= 0; --next) {
+                    if (kMenu[next].enabled) { menu_focus_ = next; menu_focus_pending_ = true; moved_this_frame = true; break; }
+                }
+            } else if (down) {
+                for (int next = i + 1; next < kMenuCount; ++next) {
+                    if (kMenu[next].enabled) { menu_focus_ = next; menu_focus_pending_ = true; moved_this_frame = true; break; }
+                }
+            } else if (right) {
+                if (page_ == Page::Games && !games_.empty()) { game_focus_pending_ = true; moved_this_frame = true; }
+                else if (page_ != Page::Games) { page_focus_pending_ = true; moved_this_frame = true; }
+            }
+        }
         ImGui::PopID();
-        if (ImGui::IsItemFocused() && item.enabled) menu_focus_ = i;
         if (focused && item.enabled) {
             draw->AddRectFilled(at(22, top), at(292, top + 58), rgba(255, 255, 255, 0.28f * alpha), 10.0f * scale_);
             draw->AddRect(at(22, top), at(292, top + 58), rgba(255, 255, 255, 0.85f * alpha), 10.0f * scale_, 0, 3.0f * scale_);
@@ -655,6 +684,7 @@ Action Shell::draw_games(float t, bool busy) {
     }
     static constexpr int kAccent[4][3] = {{0, 40, 160}, {16, 140, 56}, {232, 32, 24}, {248, 184, 0}};
     bool any_tile_focused = false;
+    bool grid_moved_this_frame = false;
     for (size_t i = 0; i < games_.size(); ++i) {
         const Game& game = games_[i];
         const int column = static_cast<int>(i % kColumns), row = static_cast<int>(i / kColumns);
@@ -663,14 +693,48 @@ Action Shell::draw_games(float t, bool busy) {
         ImGui::SetCursorPos(ImVec2((kTilePadX + column * kStepX) * scale_, (kTilePadY + row * kStepY) * scale_));
         ImGui::PushID(static_cast<int>(i));
         const bool pressed = ImGui::InvisibleButton("##tile", ImVec2(kTileW * scale_, kTileH * scale_), kNav);
-        if (column == 0 && ImGui::IsItemFocused()) {
-            // ImGui scores Left by quadrant; from the top row the sidebar items read as "below".
+        if (!grid_moved_this_frame && ImGui::IsItemFocused()) {
+            // Deterministic 2D grid navigation: prevents ImGui's quadrant heuristic from jumping
+            // unexpectedly between scrolled rows and the sidebar.
             const ImGuiID id = ImGui::GetItemID();
-            for (ImGuiKey key : {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft, ImGuiKey_LeftArrow}) ImGui::SetKeyOwner(key, id);
-            if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, ImGuiInputFlags_Repeat, id) ||
-                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft, ImGuiInputFlags_Repeat, id) ||
-                ImGui::IsKeyPressed(ImGuiKey_LeftArrow, ImGuiInputFlags_Repeat, id))
-                menu_focus_pending_ = true;
+            for (ImGuiKey key : {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft, ImGuiKey_LeftArrow,
+                                 ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight, ImGuiKey_RightArrow,
+                                 ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp, ImGuiKey_UpArrow,
+                                 ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown, ImGuiKey_DownArrow})
+                ImGui::SetKeyOwner(key, id);
+            const bool go_left = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, ImGuiInputFlags_Repeat, id) ||
+                                 ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft, ImGuiInputFlags_Repeat, id) ||
+                                 ImGui::IsKeyPressed(ImGuiKey_LeftArrow, ImGuiInputFlags_Repeat, id);
+            const bool go_right = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, ImGuiInputFlags_Repeat, id) ||
+                                  ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, ImGuiInputFlags_Repeat, id) ||
+                                  ImGui::IsKeyPressed(ImGuiKey_RightArrow, ImGuiInputFlags_Repeat, id);
+            const bool go_up = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, ImGuiInputFlags_Repeat, id) ||
+                               ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp, ImGuiInputFlags_Repeat, id) ||
+                               ImGui::IsKeyPressed(ImGuiKey_UpArrow, ImGuiInputFlags_Repeat, id);
+            const bool go_down = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, ImGuiInputFlags_Repeat, id) ||
+                                 ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown, ImGuiInputFlags_Repeat, id) ||
+                                 ImGui::IsKeyPressed(ImGuiKey_DownArrow, ImGuiInputFlags_Repeat, id);
+            if (go_left) {
+                if (column == 0) menu_focus_pending_ = true;
+                else { selected_game_ = i - 1; game_focus_pending_ = true; }
+                grid_moved_this_frame = true;
+            } else if (go_right && column + 1 < kColumns && i + 1 < games_.size()) {
+                selected_game_ = i + 1;
+                game_focus_pending_ = true;
+                grid_moved_this_frame = true;
+            } else if (go_up && i >= static_cast<size_t>(kColumns)) {
+                selected_game_ = i - kColumns;
+                game_focus_pending_ = true;
+                grid_moved_this_frame = true;
+            } else if (go_down && i + kColumns < games_.size()) {
+                selected_game_ = i + kColumns;
+                game_focus_pending_ = true;
+                grid_moved_this_frame = true;
+            } else if (go_down && row + 1 < total_rows) {
+                selected_game_ = games_.size() - 1;
+                game_focus_pending_ = true;
+                grid_moved_this_frame = true;
+            }
         }
         if (focus_pending_ && t >= kIntroEnd && i == 0) {
             focus_last_item();
