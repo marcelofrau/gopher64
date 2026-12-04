@@ -36,9 +36,11 @@ New-Item -ItemType Directory -Path $intermediate -Force | Out-Null
 Set-Content -LiteralPath (Join-Path $intermediate 'physical-output.txt') -Value (Join-Path $physicalOutput $Configuration) -Encoding utf8
 $certificate = Join-Path $output 'Gopher64_TemporaryKey.pfx'
 if (-not (Test-Path -LiteralPath $certificate)) {
-    $cmakeInfo = & cmake --system-information
-    if ($LASTEXITCODE) { throw 'Cannot find the CMake development certificate.' }
-    $cmakeRoot = ($cmakeInfo | Select-String '^CMAKE_ROOT "(.+)"$').Matches.Groups[1].Value
+    # Script mode needs no compiler; --system-information test-compiles and fails inside the UWP MSBuild env.
+    $probe = Join-Path $intermediate 'cmake-root.cmake'
+    Set-Content -LiteralPath $probe -Value 'message("${CMAKE_ROOT}")' -Encoding utf8
+    $cmakeRoot = "$(& cmake -P $probe 2>&1 | Select-Object -Last 1)".Trim()
+    if ($LASTEXITCODE -or -not $cmakeRoot) { throw 'Cannot find the CMake development certificate.' }
     Copy-Item -LiteralPath (Join-Path $cmakeRoot 'Templates/Windows/Windows_TemporaryKey.pfx') -Destination $certificate
 }
 if (-not $PackageVersion) {
