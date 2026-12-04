@@ -26,6 +26,9 @@ int g64_dozen_probe(void (*log)(const char*), bool enable_8bit, void* core_windo
 extern "C" void gopher64_uwp_set_root(const char* root);
 extern "C" void gopher64_uwp_set_log_callback(void (*callback)(const char*));
 extern "C" int gopher64_uwp_main(int argc, char** argv);
+extern "C" bool gopher64_uwp_has_resume();
+extern "C" bool gopher64_uwp_request_resume();
+extern "C" void gopher64_uwp_clear_resume();
 
 namespace {
 std::mutex log_mutex; // guards last_rust_error
@@ -327,6 +330,8 @@ int main(int, char**) {
 
     int result = 0;
     bool after_game = false;
+    std::string resumable_rom;
+    std::wstring resumable_title;
     for (;;) {
         SDL_SetHint(SDL_HINT_JOYSTICK_WGI, "1");
         SDL_SetHint(SDL_HINT_WINRT_HANDLE_BACK_BUTTON, "1");
@@ -392,6 +397,7 @@ int main(int, char**) {
         if (const char* base = SDL_GetBasePath()) shell_options.assets_root = std::filesystem::u8path(base) / L"shell";
         shell_options.version = "v" + pkg_ver_str + "-uwp";
         shell_options.intro = !after_game && !autoboot && !auto_probe;
+        shell_options.can_resume = !resumable_rom.empty() && gopher64_uwp_has_resume();
         auto shell = std::make_unique<g64shell::Shell>(renderer, shell_options);
         if (!after_game && std::filesystem::is_regular_file(root_path / L"p2-debug-wait.txt", debug_error)) {
             log("Diagnostic mode: waiting 8 seconds for debugger attachment");
@@ -433,6 +439,9 @@ int main(int, char**) {
                         if (!picker->error.empty()) status = "ROM picker failed: " + picker->error;
                         else if (picker->path.empty()) status = "No ROM selected. Select a ROM to try again.";
                         else {
+                            gopher64_uwp_clear_resume();
+                            resumable_rom.clear();
+                            resumable_title.clear();
                             rom = picker->path;
                             autoboot = true;
                             status = "ROM copied to local staging; starting.";
@@ -447,10 +456,26 @@ int main(int, char**) {
             case g64shell::Action::PickCover: open_cover_picker = true; break;
 
             case g64shell::Action::Launch:
+                gopher64_uwp_clear_resume();
+                resumable_rom.clear();
+                resumable_title.clear();
                 pending_launch = shell->launch_path();
                 launch_delay = 2;
                 status = "Loading " + pending_launch + "...";
                 log(status);
+                break;
+            case g64shell::Action::Resume:
+                if (!resumable_rom.empty() && gopher64_uwp_request_resume()) {
+                    if (!resumable_title.empty()) SetEnvironmentVariableW(L"G64_GAME_TITLE", resumable_title.c_str());
+                    rom = resumable_rom;
+                    autoboot = true;
+                    status = "Resuming game...";
+                    log(status);
+                } else {
+                    resumable_rom.clear();
+                    resumable_title.clear();
+                    status = "No suspended game to resume.";
+                }
                 break;
             case g64shell::Action::Quit: running = false; break;
             case g64shell::Action::None: break;
@@ -495,6 +520,7 @@ int main(int, char**) {
                 // Runs after the "Loading" frame was presented; the core cannot open paths
                 // outside the package, so the ROM is copied into LocalState first.
                 const std::wstring title_stem = std::filesystem::u8path(pending_launch).stem().wstring();
+                resumable_title = title_stem;
                 SetEnvironmentVariableW(L"G64_GAME_TITLE", title_stem.c_str());
                 std::string error;
                 const std::string staged = g64shell::stage_rom(root_path, pending_launch, error);
@@ -524,7 +550,13 @@ int main(int, char**) {
         if (frontend_failed) { result = 1; break; }
         if (!launch) break;
         result = run_rust(rom);
-        {
+        if (result == 0 && gopher64_uwp_has_resume()) {
+            resumable_rom = rom;
+            status = "Game paused. Select Resume to continue.";
+        } else {
+            gopher64_uwp_clear_resume();
+            resumable_rom.clear();
+            resumable_title.clear();
             std::lock_guard<std::mutex> lock(log_mutex);
             if (result == 0) status = "Game session ended.";
             else if (last_rust_error.empty()) status = "Game failed with code " + std::to_string(result) + ". See the host log.";
@@ -534,6 +566,7 @@ int main(int, char**) {
         after_game = true;
         log("Restoring frontend: " + status);
     }
+    gopher64_uwp_clear_resume();
     log("Host exiting with code " + std::to_string(result));
     close_log();
     return result;

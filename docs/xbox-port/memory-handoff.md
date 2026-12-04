@@ -1287,3 +1287,39 @@ below. Never delete history.
     one expected `APPX0006` warning, MSIX/import audit completed.
 - **Untested:** real game image comparison on PC/Xbox between Nearest and Bilinear, including 1x/2x/4x,
   CRT interaction and visual scaling quality; requires user F5. No shader preset changes were made.
+
+## 2026-12-04 - YODA: In-RAM menu Resume option when returning from a game
+
+- **Intent:** prevent losing running game state when the player taps `View` to open the UWP emulator
+  menu, without modifying user savestate slots 0-9 or introducing disk I/O.
+- **Implementation:**
+  - Added port-owned `src/ui/uwp/resume.rs` holding an in-RAM `SavestateData` snapshot and a one-shot
+    restore flag (`has_snapshot`, `request_resume`, `clear`, `capture`, `maybe_restore`). Skips
+    capture if `device.vi.elapsed_time <= 0.0`, netplay is active, or RetroAchievements Hardcore mode
+    is enabled.
+  - Added minimal `#[cfg(target_vendor = "uwp")]` hooks in `src/savestates.rs` (`capture_in_memory`)
+    and `src/device.rs` (`maybe_restore` before `cpu::run`, `capture` after `cpu::run` before
+    tearing down video/RA), plus C ABI exports `gopher64_uwp_has_resume`,
+    `gopher64_uwp_request_resume`, `gopher64_uwp_clear_resume` in `src/ui/uwp/entry.rs`.
+  - Added `Action::Resume` and `ShellOptions::can_resume` in `uwp/shell/shell.{h,cpp}`: when a
+    suspended game snapshot exists, **Resume** appears at row 0 of the sidebar with a procedural
+    play icon and receives initial focus on return from gameplay.
+  - Wired `uwp/host/main.cpp` to track the staged ROM + title while suspended, relaunch with resume
+    on `Action::Resume`, and clear the snapshot when launching a fresh game, opening a ROM via picker,
+    on error, or on host exit.
+  - Updated the hook inventory in `docs/xbox-port/00-upstream-fidelity-rules.md`.
+- **Tests on YODA:**
+  - `scripts/uwp/build.ps1 -Configuration Release`: PASS after one transient first-attempt cargo
+    error (did not reproduce on 2nd/3rd run); `gopher64.lib` SHA-256
+    `BFE1292A47D7D0F954CF66069612923BBD355408E0C0DF5852BACD9DC2DF21A0`.
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies -DozenDir out/uwp-dozen`:
+    PASS after one transient `LNK1201` PDB lock on 1st attempt; `audit-imports.ps1` clean.
+    `gopher64-uwp.exe` SHA-256 `FE036D52EE043935B7D66998DAC2B6B2E8B5BC03DD4EDF7C1EAC1ABFF8716D15`,
+    MSIX SHA-256 `8069949A38AC43D20027FF23FF15693FD14105AD57AD959B5F545EF65C8BF62A`.
+  - Desktop `cargo fmt --check` clean on all files touched by this task (only pre-existing unstaged
+    formatting diff in `src/ui/config.rs`); desktop `cargo test --lib --no-default-features` blocked
+    only by pre-existing unused-function warning-as-error `rdp_set_scaling_filter` in workspace.
+  - Left uncommitted because the git index already holds staged user/prior-session changes.
+- **Untested:** live PC/Xbox F5 verification of `View` -> menu -> **Resume** (including RDP/audio
+  state restoration on Dozen and multiple consecutive pause/resume cycles); requires user F5.
+

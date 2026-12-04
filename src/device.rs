@@ -132,7 +132,14 @@ pub fn run_game(
     // UWP-PORT: UWP bring-up diagnostics to the host log (D-07)
     #[cfg(target_vendor = "uwp")]
     ui::uwp::entry::log("entering emulated CPU loop");
+    // UWP-PORT: restore in-RAM resume snapshot when returning from the UWP menu (D-14)
+    #[cfg(target_vendor = "uwp")]
+    ui::uwp::resume::maybe_restore(device);
     cpu::run(device);
+
+    // UWP-PORT: capture in-RAM resume snapshot before tearing down video/RA on menu exit (D-14)
+    #[cfg(target_vendor = "uwp")]
+    ui::uwp::resume::capture(device);
 
     retroachievements::unload_game(discord_watch_tx, discord_handle);
 

@@ -652,26 +652,34 @@ Action Shell::draw_sidebar(float t, bool busy) {
 
     Action action = Action::None;
     bool moved_this_frame = false;
-    for (int i = 0; i < kMenuCount; ++i) {
-        const MenuItem& item = kMenu[i];
-        const float alpha = phase(t, kSlideEnd + i * 0.05f, kSlideEnd + 0.3f + i * 0.05f) * (item.enabled ? 1.0f : 0.45f);
-        const float top = 396.0f + i * 62.0f;
+    const int resume_offset = options_.can_resume ? 1 : 0;
+    const int total = kMenuCount + resume_offset;
+    menu_focus_ = std::clamp(menu_focus_, 0, total - 1);
+    auto row_enabled = [&](int row) -> bool {
+        return (options_.can_resume && row == 0) ? true : kMenu[row - resume_offset].enabled;
+    };
+    static constexpr MenuItem kResumeItem{"Resume", nullptr, Action::Resume, 0, true, false};
+    for (int row = 0; row < total; ++row) {
+        const bool is_resume = options_.can_resume && row == 0;
+        const MenuItem& item = is_resume ? kResumeItem : kMenu[row - resume_offset];
+        const float alpha = phase(t, kSlideEnd + row * 0.05f, kSlideEnd + 0.3f + row * 0.05f) * (item.enabled ? 1.0f : 0.45f);
+        const float top = options_.can_resume ? (356.0f + row * 59.0f) : (396.0f + row * 62.0f);
         ImGui::SetCursorScreenPos(at(22, top));
-        ImGui::PushID(i);
+        ImGui::PushID(row);
         ImGui::BeginDisabled(!item.enabled);
         const bool pressed = ImGui::InvisibleButton("##menu", ImVec2(270 * scale_, 54 * scale_), kNav);
         ImGui::EndDisabled();
-        if (focus_pending_ && t >= kIntroEnd && i == 0 && (page_ != Page::Games || games_.empty())) {
+        if (focus_pending_ && t >= kIntroEnd && row == 0 && (is_resume || page_ != Page::Games || games_.empty())) {
             focus_last_item();
             focus_pending_ = false;
         }
-        if (menu_focus_pending_ && i == menu_focus_) {
+        if (menu_focus_pending_ && row == menu_focus_) {
             focus_last_item();
             menu_focus_pending_ = false;
         }
         const bool focused = ImGui::IsItemFocused() || ImGui::IsItemHovered();
         if (!moved_this_frame && ImGui::IsItemFocused() && item.enabled) {
-            menu_focus_ = i;
+            menu_focus_ = row;
             const ImGuiID id = ImGui::GetItemID();
             for (ImGuiKey key : {ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp, ImGuiKey_UpArrow,
                                  ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown, ImGuiKey_DownArrow,
@@ -687,12 +695,12 @@ Action Shell::draw_sidebar(float t, bool busy) {
                                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, false, id) ||
                                ImGui::IsKeyPressed(ImGuiKey_RightArrow, false, id);
             if (up) {
-                for (int next = i - 1; next >= 0; --next) {
-                    if (kMenu[next].enabled) { menu_focus_ = next; menu_focus_pending_ = true; moved_this_frame = true; break; }
+                for (int next = row - 1; next >= 0; --next) {
+                    if (row_enabled(next)) { menu_focus_ = next; menu_focus_pending_ = true; moved_this_frame = true; break; }
                 }
             } else if (down) {
-                for (int next = i + 1; next < kMenuCount; ++next) {
-                    if (kMenu[next].enabled) { menu_focus_ = next; menu_focus_pending_ = true; moved_this_frame = true; break; }
+                for (int next = row + 1; next < total; ++next) {
+                    if (row_enabled(next)) { menu_focus_ = next; menu_focus_pending_ = true; moved_this_frame = true; break; }
                 }
             } else if (right) {
                 if (page_ == Page::Games && !games_.empty()) { game_focus_pending_ = true; moved_this_frame = true; }
@@ -704,11 +712,21 @@ Action Shell::draw_sidebar(float t, bool busy) {
             draw->AddRectFilled(at(22, top), at(292, top + 54), rgba(255, 255, 255, 0.28f * alpha), 10.0f * scale_);
             draw->AddRect(at(22, top), at(292, top + 54), rgba(255, 255, 255, 0.85f * alpha), 10.0f * scale_, 0, 3.0f * scale_);
         }
-        const Texture& icon = icons_[i];
-        if (icon.texture) {
-            const float h = 48.0f, w = h * icon.width / icon.height;
-            draw->AddImage(texture_id(icon.texture), at(64 - w * 0.5f, top + 3), at(64 + w * 0.5f, top + 3 + h),
-                           ImVec2(0, 0), ImVec2(1, 1), rgba(255, 255, 255, alpha));
+        if (is_resume) {
+            const ImVec2 p0 = at(50, top + 10);
+            const ImVec2 p1 = at(50, top + 44);
+            const ImVec2 p2 = at(80, top + 27);
+            const ImVec2 s(2.0f * scale_, 3.0f * scale_);
+            draw->AddTriangleFilled(ImVec2(p0.x + s.x, p0.y + s.y), ImVec2(p1.x + s.x, p1.y + s.y),
+                                    ImVec2(p2.x + s.x, p2.y + s.y), rgba(110, 24, 30, 0.8f * alpha));
+            draw->AddTriangleFilled(p0, p1, p2, rgba(255, 255, 255, alpha));
+        } else {
+            const Texture& icon = icons_[row - resume_offset];
+            if (icon.texture) {
+                const float h = 48.0f, w = h * icon.width / icon.height;
+                draw->AddImage(texture_id(icon.texture), at(64 - w * 0.5f, top + 3), at(64 + w * 0.5f, top + 3 + h),
+                               ImVec2(0, 0), ImVec2(1, 1), rgba(255, 255, 255, alpha));
+            }
         }
         const float shift = focused && item.enabled ? 6.0f : 0.0f;
         draw->AddText(ui_font_, 40.0f * scale_, at(107 + shift, top + 8), rgba(110, 24, 30, 0.8f * alpha), item.label);

@@ -22,7 +22,7 @@
 namespace g64shell {
 
 // OpenRom / PickCover = the Windows file picker, kept as a fallback when the in-app browser cannot list a drive.
-enum class Action { None, OpenRom, PickCover, Launch, Quit };
+enum class Action { None, OpenRom, PickCover, Launch, Resume, Quit };
 struct OptionRow;  // one config.json setting on the Settings/Input pages (shell.cpp)
 
 struct ShellOptions {
@@ -31,6 +31,7 @@ struct ShellOptions {
     std::string version;
     bool intro = true;                  // boot animation; off when returning from a game
     bool enable_network = true;         // auto-download covers and metadata in the background
+    bool can_resume = false;            // show "Resume" at top of sidebar when a suspended game snapshot exists
 };
 
 class Shell {

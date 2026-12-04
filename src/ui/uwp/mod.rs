@@ -5,6 +5,7 @@ pub mod diag;
 pub mod entry;
 pub(crate) mod gamepad;
 pub(crate) mod gamepad_policy;
+pub(crate) mod resume;
 pub mod time;
 
 use std::path::PathBuf;

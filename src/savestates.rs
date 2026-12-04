@@ -110,6 +110,27 @@ pub struct SavestateData {
     ra_state: Vec<u8>,
 }
 
+// UWP-PORT: synchronous in-RAM snapshot for menu Resume without touching user slots (D-14)
+#[cfg(target_vendor = "uwp")]
+pub(crate) fn capture_in_memory(device: &mut device::Device) -> SavestateData {
+    ui::video::idle();
+
+    let mut rdp_state: Vec<u8> = vec![0; ui::video::state_size()];
+    ui::video::save_state(rdp_state.as_mut_ptr());
+
+    let mut ra_state: Vec<u8> = vec![0; retroachievements::state_size()];
+    retroachievements::save_state(ra_state.as_mut_ptr(), ra_state.len());
+
+    let mut state = device::Device::new(false);
+    state.clone_state(device);
+    SavestateData {
+        device: state,
+        saves: device.ui.storage.saves.clone(),
+        rdp_state,
+        ra_state,
+    }
+}
+
 static DEVICE_CLONE: std::sync::LazyLock<tokio::sync::Mutex<Box<device::Device>>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(device::Device::new(false)));
 

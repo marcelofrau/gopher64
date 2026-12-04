@@ -696,3 +696,20 @@ pub unsafe extern "C" fn gopher64_uwp_with_rom_bytes(
     unsafe { callback(contents.as_ptr(), contents.len(), userdata) };
     true
 }
+
+// --- In-RAM menu Resume C ABI (P5) -------------------------------------------
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gopher64_uwp_has_resume() -> bool {
+    super::resume::has_snapshot()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gopher64_uwp_request_resume() -> bool {
+    super::resume::request_resume()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gopher64_uwp_clear_resume() {
+    super::resume::clear();
+}
