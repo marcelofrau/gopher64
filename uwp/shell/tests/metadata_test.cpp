@@ -148,10 +148,41 @@ static void test_store_persistence_and_custom_cover() {
     std::filesystem::remove_all(tmp, ec);
 }
 
+void test_wikitext_players_and_rating() {
+    assert(wikipedia_article_title("Legend of Zelda, The - Ocarina of Time (U) (V1.2) [!]") ==
+           "The Legend of Zelda: Ocarina of Time");
+    assert(wikipedia_article_title("Super Mario 64 (U) [!]") == "Super Mario 64");
+
+    const std::string sm64_wt =
+        "| modes = [[Single-player]]\n"
+        "| GR = 96%<ref/>\n"
+        "| MC = 94/100<ref/>\n"
+        "| IGN = 9.8/10<ref/>\n";
+    assert(guess_players_from_wikitext(sm64_wt, "") == 1);
+    assert(guess_rating_from_wikitext(sm64_wt) == 9);
+
+    const std::string mk64_wt =
+        "| modes = [[Single-player]], [[multiplayer]]\n"
+        "Up to four players can race simultaneously.\n"
+        "|MC = 83/100<ref/>\n";
+    assert(guess_players_from_wikitext(mk64_wt, "") == 4);
+    assert(guess_rating_from_wikitext(mk64_wt) == 8);
+
+    const std::string zelda_wt =
+        "| modes = [[Single-player]]\n"
+        "| MC = 99/100<ref/>\n";
+    assert(guess_players_from_wikitext(zelda_wt, "") == 1);
+    assert(guess_rating_from_wikitext(zelda_wt) == 10);
+
+    const std::string ign_only_wt = "| IGN = N64: 8.6/10<ref/>\n";
+    assert(guess_rating_from_wikitext(ign_only_wt) == 9);
+}
+
 int main() {
     test_n64_headers();
     test_title_and_libretro();
     test_wikipedia_and_players();
+    test_wikitext_players_and_rating();
     test_store_persistence_and_custom_cover();
     std::printf("metadata_test: all assertions passed.\n");
     return 0;

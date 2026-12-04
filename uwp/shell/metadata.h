@@ -36,11 +36,14 @@ std::string libretro_sanitize(const std::string& name);
 std::string url_encode(const std::string& text);
 std::vector<std::string> build_libretro_candidates(const Game& game);
 int guess_players_from_text(const std::string& text);
+int guess_players_from_wikitext(const std::string& wikitext, const std::string& extract);
+int guess_rating_from_wikitext(const std::string& wikitext);
+std::string wikipedia_article_title(const std::string& raw_title);
 
 // Minimal JSON helpers for LocalState/shell-metadata.json and Wikipedia API responses.
 std::string json_escape(const std::string& text);
 bool parse_wikipedia_response(const std::string& json, std::string& article_title, std::string& extract,
-                              std::string& thumbnail_url);
+                              std::string& thumbnail_url, std::string* wikitext = nullptr);
 
 class MetadataStore {
 public:

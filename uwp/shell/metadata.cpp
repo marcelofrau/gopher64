@@ -16,7 +16,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwctype>
 #include <fstream>
@@ -380,6 +382,116 @@ int guess_players_from_text(const std::string& text) {
     return 0;
 }
 
+std::string wikipedia_article_title(const std::string& raw_title) {
+    std::string t = clean_game_title(raw_title);
+    // Normalize No-Intro trailing articles: "Legend of Zelda, The - Ocarina of Time" -> "The Legend of Zelda: Ocarina of Time"
+    const size_t dash = t.find(" - ");
+    std::string head = dash == std::string::npos ? t : t.substr(0, dash);
+    const std::string tail = dash == std::string::npos ? std::string() : t.substr(dash + 3);
+    if (head.size() > 5 && head.compare(head.size() - 5, 5, ", The") == 0) {
+        head = "The " + head.substr(0, head.size() - 5);
+    } else if (head.size() > 3 && head.compare(head.size() - 3, 3, ", A") == 0) {
+        head = "A " + head.substr(0, head.size() - 3);
+    }
+    if (!tail.empty()) return head + ": " + tail;
+    return head;
+}
+
+int guess_players_from_wikitext(const std::string& wikitext, const std::string& extract) {
+    if (!wikitext.empty()) {
+        // Scan Infobox `| modes = ...` line first.
+        size_t pos = 0;
+        while (pos < wikitext.size()) {
+            const size_t nl = wikitext.find('\n', pos);
+            const std::string line =
+                wikitext.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+            pos = nl == std::string::npos ? wikitext.size() : nl + 1;
+            const std::string low_line = to_lower_ascii(line);
+            const size_t pipe = low_line.find('|');
+            if (pipe == std::string::npos) continue;
+            const size_t modes = low_line.find("modes", pipe);
+            const size_t eq = low_line.find('=', pipe);
+            if (modes != std::string::npos && eq != std::string::npos && modes < eq) {
+                const std::string val = low_line.substr(eq + 1);
+                const bool has_multi = val.find("multiplayer") != std::string::npos ||
+                                       val.find("multi-player") != std::string::npos;
+                const bool has_single = val.find("single-player") != std::string::npos ||
+                                        val.find("single player") != std::string::npos;
+                if (has_multi) {
+                    const std::string low_all = to_lower_ascii(wikitext);
+                    if (low_all.find("four players") != std::string::npos ||
+                        low_all.find("four-player") != std::string::npos ||
+                        low_all.find("4 players") != std::string::npos ||
+                        low_all.find("4-player") != std::string::npos ||
+                        low_all.find("up to four") != std::string::npos ||
+                        low_all.find("up to 4") != std::string::npos) {
+                        return 4;
+                    }
+                    if (low_all.find("three players") != std::string::npos ||
+                        low_all.find("3 players") != std::string::npos) {
+                        return 3;
+                    }
+                    return 2;
+                }
+                if (has_single) return 1;
+                break;
+            }
+        }
+    }
+    return guess_players_from_text(extract);
+}
+
+int guess_rating_from_wikitext(const std::string& wikitext) {
+    if (wikitext.empty()) return 0;
+    // Priority order from {{Video game reviews}} template: Metacritic, GameRankings, IGN, GameSpot.
+    static const char* const kKeys[] = {"mc", "gr", "ign", "gs"};
+    auto parse_score_out_of_10 = [](const std::string& val) -> int {
+        for (size_t i = 0; i < val.size(); ++i) {
+            if (!std::isdigit(static_cast<unsigned char>(val[i]))) continue;
+            size_t j = i;
+            bool dot = false;
+            while (j < val.size() &&
+                   (std::isdigit(static_cast<unsigned char>(val[j])) || (!dot && val[j] == '.'))) {
+                if (val[j] == '.') dot = true;
+                ++j;
+            }
+            const double num = std::strtod(val.substr(i, j - i).c_str(), nullptr);
+            if (j < val.size() && val[j] == '%') {
+                if (num >= 1.0 && num <= 100.0) return std::clamp(static_cast<int>(std::lround(num / 10.0)), 1, 10);
+            } else if (j + 4 <= val.size() && val.compare(j, 4, "/100") == 0) {
+                if (num >= 1.0 && num <= 100.0) return std::clamp(static_cast<int>(std::lround(num / 10.0)), 1, 10);
+            } else if (j + 3 <= val.size() && val.compare(j, 3, "/10") == 0) {
+                if (num >= 0.5 && num <= 10.0) return std::clamp(static_cast<int>(std::lround(num)), 1, 10);
+            }
+            i = j;
+        }
+        return 0;
+    };
+
+    for (const char* key : kKeys) {
+        size_t pos = 0;
+        while (pos < wikitext.size()) {
+            const size_t nl = wikitext.find('\n', pos);
+            const std::string line =
+                wikitext.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+            pos = nl == std::string::npos ? wikitext.size() : nl + 1;
+            const size_t pipe = line.find('|');
+            if (pipe == std::string::npos) continue;
+            const size_t eq = line.find('=', pipe);
+            if (eq == std::string::npos) continue;
+            std::string raw_k = line.substr(pipe + 1, eq - pipe - 1);
+            size_t b = 0, e = raw_k.size();
+            while (b < e && std::isspace(static_cast<unsigned char>(raw_k[b]))) ++b;
+            while (e > b && std::isspace(static_cast<unsigned char>(raw_k[e - 1]))) --e;
+            std::string k = to_lower_ascii(raw_k.substr(b, e - b));
+            if (k != key) continue;
+            const int rating = parse_score_out_of_10(line.substr(eq + 1));
+            if (rating > 0) return rating;
+        }
+    }
+    return 0;
+}
+
 std::string json_escape(const std::string& text) {
     std::string out;
     out.reserve(text.size() + 8);
@@ -405,12 +517,17 @@ std::string json_escape(const std::string& text) {
 }
 
 bool parse_wikipedia_response(const std::string& json, std::string& article_title, std::string& extract,
-                              std::string& thumbnail_url) {
+                              std::string& thumbnail_url, std::string* wikitext) {
     article_title.clear();
     extract.clear();
     thumbnail_url.clear();
+    if (wikitext) wikitext->clear();
     const size_t pages = json.find("\"pages\"");
     if (pages == std::string::npos) return false;
+    if (json.find("\"missing\"", pages) != std::string::npos &&
+        json.find("\"extract\"", pages) == std::string::npos) {
+        return false;
+    }
 
     find_json_string_field(json, "title", pages, article_title);
     if (const size_t paren = article_title.find(" ("); paren != std::string::npos) {
@@ -423,6 +540,12 @@ bool parse_wikipedia_response(const std::string& json, std::string& article_titl
     const size_t thumb = json.find("\"thumbnail\"", pages);
     if (thumb != std::string::npos) {
         find_json_string_field(json, "source", thumb, thumbnail_url);
+    }
+    if (wikitext) {
+        const size_t revs = json.find("\"revisions\"", pages);
+        if (revs != std::string::npos) {
+            find_json_string_field(json, "*", revs, *wikitext);
+        }
     }
     return !article_title.empty() || !extract.empty() || !thumbnail_url.empty();
 }
@@ -800,23 +923,49 @@ void MetadataStore::scrape_one(const ScrapeJob& job, void* http_client) {
 
     if (stop_.load()) return;
 
-    // 2. Description (+ player count hint) from Wikipedia API (keyless; only when needed or forced).
+    // 2. Description + players + rating from Wikipedia API (keyless; exact title first to avoid DS/remake mismatches).
     bool need_wiki = job.force;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = entries_.find(key);
-        if (it == entries_.end() || (!it->second.scraped && it->second.description.empty())) need_wiki = true;
+        if (it == entries_.end() ||
+            (!it->second.scraped && (it->second.description.empty() || it->second.players == 0 || it->second.rating == 0))) {
+            need_wiki = true;
+        }
     }
-    std::string wiki_title, wiki_extract, wiki_thumb;
+    std::string wiki_title, wiki_extract, wiki_thumb, wiki_text;
     if (need_wiki) {
-        const std::string query_title = clean_game_title(job.game.title);
-        if (!query_title.empty()) {
-            const std::string url =
-                "https://en.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrsearch=" +
-                url_encode(query_title + " Nintendo 64 video game") +
-                "&gsrlimit=1&prop=extracts&exintro=1&explaintext=1&exchars=520";
-            if (const auto body = http_get_bytes(client, url)) {
-                parse_wikipedia_response(*body, wiki_title, wiki_extract, wiki_thumb);
+        const std::string exact_title = wikipedia_article_title(job.game.title);
+        if (!exact_title.empty()) {
+            auto looks_n64 = [](const std::string& ext, const std::string& wt) {
+                const std::string low_e = to_lower_ascii(ext);
+                if (low_e.find("nintendo 64") != std::string::npos || low_e.find("n64") != std::string::npos) return true;
+                const std::string low_w = to_lower_ascii(wt);
+                return low_w.find("nintendo 64") != std::string::npos;
+            };
+            // Try exact article title first (avoids e.g. "Super Mario 64 DS" overtaking "Super Mario 64").
+            const std::string exact_url =
+                "https://en.wikipedia.org/w/api.php?action=query&format=json&redirects=1&titles=" +
+                url_encode(exact_title) +
+                "&prop=extracts|revisions&exintro=1&explaintext=1&exchars=520&rvprop=content&rvslots=main";
+            bool matched = false;
+            if (const auto body = http_get_bytes(client, exact_url)) {
+                if (parse_wikipedia_response(*body, wiki_title, wiki_extract, wiki_thumb, &wiki_text) &&
+                    !wiki_extract.empty() && looks_n64(wiki_extract, wiki_text)) {
+                    matched = true;
+                }
+            }
+            if (!matched) {
+                wiki_title.clear();
+                wiki_extract.clear();
+                wiki_text.clear();
+                const std::string search_url =
+                    "https://en.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrsearch=" +
+                    url_encode("\"" + exact_title + "\" \"Nintendo 64\"") +
+                    "&gsrlimit=1&prop=extracts|revisions&exintro=1&explaintext=1&exchars=520&rvprop=content&rvslots=main";
+                if (const auto body = http_get_bytes(client, search_url)) {
+                    parse_wikipedia_response(*body, wiki_title, wiki_extract, wiki_thumb, &wiki_text);
+                }
             }
         }
     }
@@ -826,12 +975,16 @@ void MetadataStore::scrape_one(const ScrapeJob& job, void* http_client) {
         attempted_keys_.insert(key);
         GameMetadata& meta = entries_[key];
         meta.key = key;
-        if (!wiki_title.empty() && meta.display_title.empty()) meta.display_title = wiki_title;
+        if (!wiki_title.empty() && (meta.display_title.empty() || job.force)) meta.display_title = wiki_title;
         if (!user_edited || job.force) {
             if (!wiki_extract.empty()) meta.description = wiki_extract;
-            if (meta.players == 0) {
-                const int guessed = guess_players_from_text(wiki_extract);
+            if (meta.players == 0 || job.force) {
+                const int guessed = guess_players_from_wikitext(wiki_text, wiki_extract);
                 if (guessed > 0) meta.players = guessed;
+            }
+            if (meta.rating == 0 || job.force) {
+                const int guessed_rating = guess_rating_from_wikitext(wiki_text);
+                if (guessed_rating > 0) meta.rating = guessed_rating;
             }
         }
         meta.scraped = true;
