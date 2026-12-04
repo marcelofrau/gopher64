@@ -18,11 +18,12 @@ struct Game {
     std::string cart_id;        // 4-char N64 header game code (e.g. "NSME"), empty if unavailable
     std::string region;         // derived from cart_id[3] ("USA", "Europe", "Japan", "Australia"), or empty
     std::string internal_name;  // 20-char N64 header internal title, trimmed
+    std::string crc;            // "{CRC1:08X}-{CRC2:08X}-C:{COUNTRY:02X}", empty for archives until probed
 };
 
-// Parses a 64-byte N64 ROM header (.z64, .v64, .n64) and extracts cart_id, region, and internal_name.
+// Parses a 64-byte N64 ROM header (.z64, .v64, .n64) and extracts cart_id, region, internal_name, and optional crc.
 bool parse_n64_header(const uint8_t* data, size_t size, std::string& cart_id, std::string& region,
-                      std::string& internal_name);
+                      std::string& internal_name, std::string* crc = nullptr);
 
 class Library {
 public:

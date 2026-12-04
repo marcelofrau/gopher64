@@ -23,6 +23,11 @@
 extern "C" bool gopher64_uwp_config_get_int(const char* pointer, int64_t* out);
 extern "C" bool gopher64_uwp_config_set_int(const char* pointer, int64_t value);
 extern "C" const char* gopher64_uwp_last_error();
+extern "C" void gopher64_uwp_string_free(char* ptr);
+extern "C" char* gopher64_uwp_rom_crc(const char* path);
+extern "C" char* gopher64_uwp_cheats_for_crc(const char* crc);
+extern "C" bool gopher64_uwp_cheat_set(const char* crc, const char* name, const char* option, bool enabled);
+extern "C" bool gopher64_uwp_cheats_clear(const char* crc);
 
 namespace g64shell {
 namespace {
@@ -516,6 +521,8 @@ Action Shell::draw_sidebar(float t, bool busy) {
             if (item.action != Action::None) action = item.action;
             else if (static_cast<Page>(item.page) == Page::Browser)
                 open_browser(item.add_mode ? BrowserMode::AddFolder : BrowserMode::OpenRom);
+            else if (static_cast<Page>(item.page) == Page::Cheats)
+                open_cheats();
             else {
                 page_ = static_cast<Page>(item.page);
                 page_focus_pending_ = true;
@@ -943,8 +950,13 @@ Action Shell::draw_game_details(bool busy) {
         notice_ = "Custom cover cleared.";
     }
 
-    // Row 6: Play Game
-    if (draw_row(6, "Play Game", "Launch now", false, true, step)) {
+    // Row 6: Cheats for this game
+    if (draw_row(6, "Cheats", "Configure GameShark codes", false, true, step)) {
+        open_cheats();
+    }
+
+    // Row 7: Play Game
+    if (draw_row(7, "Play Game", "Launch now", false, true, step)) {
         launch_path_ = game.path;
         action = Action::Launch;
     }
@@ -1084,6 +1096,350 @@ void Shell::draw_options(const OptionRow* rows, size_t count, bool busy) {
                   {{PadBtn::LeftRight, "Change"}, {PadBtn::A, "Toggle"}, {PadBtn::B, "Back"}});
 }
 
+namespace {
+
+bool read_json_str(const std::string& src, size_t& pos, std::string& out) {
+    out.clear();
+    if (pos >= src.size() || src[pos] != '"') return false;
+    ++pos;
+    while (pos < src.size()) {
+        const char c = src[pos++];
+        if (c == '"') return true;
+        if (c != '\\') { out.push_back(c); continue; }
+        if (pos >= src.size()) return false;
+        const char e = src[pos++];
+        switch (e) {
+        case '"': out.push_back('"'); break;
+        case '\\': out.push_back('\\'); break;
+        case '/': out.push_back('/'); break;
+        case 'n': out.push_back('\n'); break;
+        case 'r': out.push_back('\r'); break;
+        case 't': out.push_back('\t'); break;
+        case 'u':
+            if (pos + 4 <= src.size()) {
+                unsigned cp = 0;
+                bool ok = true;
+                for (int k = 0; k < 4; ++k) {
+                    const char h = src[pos + k];
+                    unsigned v = 0;
+                    if (h >= '0' && h <= '9') v = static_cast<unsigned>(h - '0');
+                    else if (h >= 'a' && h <= 'f') v = static_cast<unsigned>(10 + h - 'a');
+                    else if (h >= 'A' && h <= 'F') v = static_cast<unsigned>(10 + h - 'A');
+                    else { ok = false; break; }
+                    cp = (cp << 4) | v;
+                }
+                if (ok) {
+                    if (cp <= 0x7F) out.push_back(static_cast<char>(cp));
+                    else if (cp <= 0x7FF) {
+                        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                    } else {
+                        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                    }
+                }
+                pos += 4;
+            }
+            break;
+        default: out.push_back(e); break;
+        }
+    }
+    return false;
+}
+
+void skip_json_ws(const std::string& src, size_t& pos) {
+    while (pos < src.size() && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\n' || src[pos] == '\r')) ++pos;
+}
+
+std::string prettify_cheat_name(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size() + 8);
+    for (char c : raw) {
+        if (c == '\\') out += " / ";
+        else out.push_back(c);
+    }
+    return out;
+}
+
+}  // namespace
+
+void Shell::open_cheats() {
+    page_ = Page::Cheats;
+    page_focus_pending_ = true;
+    load_cheats_for_selected();
+}
+
+void Shell::load_cheats_for_selected() {
+    cheats_.clear();
+    cheats_crc_.clear();
+    cheats_error_.clear();
+    if (games_.empty()) return;
+    if (selected_game_ >= games_.size()) selected_game_ = 0;
+    const Game& game = games_[selected_game_];
+
+    std::string crc = game.crc;
+    if (crc.empty()) {
+        auto cached = archive_crc_cache_.find(game.path);
+        if (cached != archive_crc_cache_.end()) {
+            crc = cached->second;
+        } else {
+            // Stage archive/ROM into LocalState so Rust can read its 64-byte N64 header.
+            std::string stage_err;
+            const std::string staged = stage_rom(options_.local_root, game.path, stage_err);
+            if (staged.empty()) {
+                cheats_error_ = stage_err;
+                return;
+            }
+            if (char* raw_crc = gopher64_uwp_rom_crc(staged.c_str())) {
+                crc = raw_crc;
+                gopher64_uwp_string_free(raw_crc);
+                archive_crc_cache_[game.path] = crc;
+            } else {
+                cheats_error_ = std::string("Cannot identify ROM CRC: ") + gopher64_uwp_last_error();
+                return;
+            }
+        }
+    }
+    cheats_crc_ = crc;
+
+    char* raw_json = gopher64_uwp_cheats_for_crc(crc.c_str());
+    if (!raw_json) {
+        cheats_error_ = std::string("Cannot load cheats: ") + gopher64_uwp_last_error();
+        return;
+    }
+    const std::string json(raw_json);
+    gopher64_uwp_string_free(raw_json);
+
+    // Parse flat array of {"name":...,"note":...,"enabled":bool,"selected":...,"options":[...]}.
+    size_t pos = json.find('[');
+    if (pos == std::string::npos) return;
+    ++pos;
+    while (pos < json.size()) {
+        skip_json_ws(json, pos);
+        if (pos >= json.size() || json[pos] == ']') break;
+        if (json[pos] == ',') { ++pos; continue; }
+        if (json[pos] != '{') break;
+        ++pos;
+        CheatItem item;
+        while (pos < json.size()) {
+            skip_json_ws(json, pos);
+            if (pos >= json.size() || json[pos] == '}') { if (pos < json.size()) ++pos; break; }
+            if (json[pos] == ',') { ++pos; continue; }
+            std::string field;
+            if (!read_json_str(json, pos, field)) break;
+            skip_json_ws(json, pos);
+            if (pos >= json.size() || json[pos] != ':') break;
+            ++pos;
+            skip_json_ws(json, pos);
+            if (field == "name") {
+                read_json_str(json, pos, item.name);
+            } else if (field == "note") {
+                read_json_str(json, pos, item.note);
+            } else if (field == "selected") {
+                read_json_str(json, pos, item.selected);
+            } else if (field == "enabled") {
+                if (json.compare(pos, 4, "true") == 0) { item.enabled = true; pos += 4; }
+                else if (json.compare(pos, 5, "false") == 0) { item.enabled = false; pos += 5; }
+            } else if (field == "options" && pos < json.size() && json[pos] == '[') {
+                ++pos;
+                while (pos < json.size()) {
+                    skip_json_ws(json, pos);
+                    if (pos >= json.size() || json[pos] == ']') { if (pos < json.size()) ++pos; break; }
+                    if (json[pos] == ',') { ++pos; continue; }
+                    std::string opt;
+                    if (!read_json_str(json, pos, opt)) break;
+                    item.options.push_back(std::move(opt));
+                }
+            } else {
+                // Skip unknown value
+                if (json[pos] == '"') { std::string dummy; read_json_str(json, pos, dummy); }
+                else { while (pos < json.size() && json[pos] != ',' && json[pos] != '}') ++pos; }
+            }
+        }
+        if (!item.name.empty()) cheats_.push_back(std::move(item));
+    }
+}
+
+void Shell::draw_cheats(bool busy) {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    if (games_.empty()) {
+        draw->AddText(font_, 32.0f * scale_, at(500, 300), kInk,
+                      "No games in the library yet.\nAdd a ROM folder in Browse to configure cheats.");
+        draw_hint_bar(draw, font_, at(500, 844), scale_, 1.0f, {{PadBtn::B, "Back"}});
+        return;
+    }
+    if (selected_game_ >= games_.size()) selected_game_ = 0;
+
+    // Count active cheats for the header badge.
+    int active_count = 0;
+    for (const CheatItem& c : cheats_) {
+        if (c.enabled) ++active_count;
+    }
+    if (active_count > 0) {
+        const std::string badge = std::to_string(active_count) + " active";
+        const float bw = font_->CalcTextSizeA(26.0f * scale_, FLT_MAX, 0.0f, badge.c_str()).x / scale_ + 24.0f;
+        draw->AddRectFilled(at(700, 212), at(700 + bw, 248), rgba(16, 140, 56, 0.16f), 8.0f * scale_);
+        draw->AddRect(at(700, 212), at(700 + bw, 248), rgba(16, 140, 56, 0.6f), 8.0f * scale_, 0, 1.5f * scale_);
+        draw->AddText(font_, 26.0f * scale_, at(712, 216), rgba(16, 120, 48, 1.0f), badge.c_str());
+    }
+
+    if (!cheats_crc_.empty()) {
+        const std::string crc_txt = "CRC: " + cheats_crc_;
+        const float cw = font_->CalcTextSizeA(24.0f * scale_, FLT_MAX, 0.0f, crc_txt.c_str()).x;
+        draw->AddText(font_, 24.0f * scale_, ImVec2(at(1730, 0).x - cw, at(0, 220).y), rgba(40, 52, 80, 0.55f),
+                      crc_txt.c_str());
+    }
+
+    ImGui::SetCursorScreenPos(at(480, 274));
+    ImGui::BeginChild("##cheats", ImVec2(1266 * scale_, 522 * scale_), ImGuiChildFlags_NavFlattened,
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+    ImDrawList* list = ImGui::GetWindowDrawList();
+
+    // Row 0: Game selector so the user can switch between any game in the library.
+    {
+        ImGui::PushID(-1);
+        const bool pressed = ImGui::InvisibleButton("##cheat_game", ImVec2(1230 * scale_, 60 * scale_), kNav);
+        const ImGuiID id = ImGui::GetItemID();
+        ImGui::PopID();
+        if (page_focus_pending_) {
+            focus_last_item();
+            page_focus_pending_ = false;
+        }
+        const bool focused = ImGui::IsItemFocused() || ImGui::IsItemHovered();
+        int step = pressed ? 1 : 0;
+        if (focused) {
+            for (ImGuiKey key : kStepKeys) ImGui::SetKeyOwner(key, id);
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_LeftArrow, ImGuiInputFlags_Repeat, id))
+                step = -1;
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_RightArrow, ImGuiInputFlags_Repeat, id))
+                step = 1;
+        }
+        if (step != 0 && !busy && games_.size() > 1) {
+            selected_game_ = (selected_game_ + games_.size() + static_cast<size_t>(step)) % games_.size();
+            load_cheats_for_selected();
+        }
+        const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+        list->AddRectFilled(min, max, focused ? rgba(255, 152, 0, 0.20f) : rgba(0, 40, 160, 0.08f), 10.0f * scale_);
+        list->AddRect(min, max, focused ? rgba(255, 152, 0, 1.0f) : rgba(0, 40, 160, 0.25f), 10.0f * scale_, 0,
+                      (focused ? 3.0f : 1.5f) * scale_);
+        const float ty = min.y + 12 * scale_;
+        list->AddText(ui_font_, 30.0f * scale_, ImVec2(min.x + 24 * scale_, ty), rgba(0, 55, 165, 1.0f), "Game");
+        const std::string shown = "<  " + games_[selected_game_].title + "  >";
+        const float w = font_->CalcTextSizeA(28.0f * scale_, FLT_MAX, 0.0f, shown.c_str()).x;
+        list->AddText(font_, 28.0f * scale_, ImVec2(max.x - 24 * scale_ - w, ty + 2 * scale_), kInk, shown.c_str());
+    }
+
+    ImGui::Dummy(ImVec2(1, 10 * scale_));
+
+    const char* help = nullptr;
+    if (!cheats_error_.empty()) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        list->AddText(font_, 28.0f * scale_, ImVec2(p.x + 20 * scale_, p.y + 16 * scale_), rgba(232, 32, 24, 1.0f),
+                      cheats_error_.c_str(), nullptr, 1180.0f * scale_);
+    } else if (cheats_.empty()) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const std::string msg = "No cheats found in database for this ROM (" + cheats_crc_ + ").";
+        list->AddText(font_, 28.0f * scale_, ImVec2(p.x + 20 * scale_, p.y + 16 * scale_), rgba(40, 52, 80, 0.65f),
+                      msg.c_str(), nullptr, 1180.0f * scale_);
+    } else {
+        for (size_t i = 0; i < cheats_.size(); ++i) {
+            CheatItem& cheat = cheats_[i];
+            ImGui::PushID(static_cast<int>(i));
+            const bool pressed = ImGui::InvisibleButton("##cheat_row", ImVec2(1230 * scale_, 58 * scale_), kNav);
+            const ImGuiID id = ImGui::GetItemID();
+            ImGui::PopID();
+            const bool focused = ImGui::IsItemFocused() || ImGui::IsItemHovered();
+            int step = pressed ? 1 : 0;
+            if (focused) {
+                if (!cheat.note.empty()) help = cheat.note.c_str();
+                for (ImGuiKey key : kStepKeys) ImGui::SetKeyOwner(key, id);
+                if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, ImGuiInputFlags_Repeat, id) ||
+                    ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft, ImGuiInputFlags_Repeat, id) ||
+                    ImGui::IsKeyPressed(ImGuiKey_LeftArrow, ImGuiInputFlags_Repeat, id))
+                    step = -1;
+                if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, ImGuiInputFlags_Repeat, id) ||
+                    ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, ImGuiInputFlags_Repeat, id) ||
+                    ImGui::IsKeyPressed(ImGuiKey_RightArrow, ImGuiInputFlags_Repeat, id))
+                    step = 1;
+            }
+            const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+            if (focused) {
+                list->AddRectFilled(min, max, rgba(255, 152, 0, 0.18f), 10.0f * scale_);
+                list->AddRect(min, max, rgba(255, 152, 0, 1.0f), 10.0f * scale_, 0, 3.0f * scale_);
+            }
+            const std::string display_name = prettify_cheat_name(cheat.name);
+            const std::string val_str =
+                !cheat.enabled ? "<  Off  >"
+                : cheat.options.empty() ? "<  On  >"
+                : ("<  " + (cheat.selected.empty() ? cheat.options[0] : cheat.selected) + "  >");
+            const float vw = font_->CalcTextSizeA(28.0f * scale_, FLT_MAX, 0.0f, val_str.c_str()).x;
+            const float ty = min.y + 12 * scale_;
+
+            // Clip cheat name cleanly so it never overlaps the value on the right.
+            list->PushClipRect(min, ImVec2(max.x - vw - 44 * scale_, max.y), true);
+            list->AddText(ui_font_, 29.0f * scale_, ImVec2(min.x + 24 * scale_, ty), kInk, display_name.c_str());
+            list->PopClipRect();
+
+            list->AddText(font_, 28.0f * scale_, ImVec2(max.x - 24 * scale_ - vw, ty + 2 * scale_),
+                          cheat.enabled ? rgba(16, 130, 52, 1.0f) : rgba(40, 52, 80, 0.5f), val_str.c_str());
+
+            if (step != 0 && !busy && !cheats_crc_.empty()) {
+                if (cheat.options.empty()) {
+                    cheat.enabled = !cheat.enabled;
+                    cheat.selected.clear();
+                } else {
+                    // States: 0 = Off, 1..N = options[0..N-1]
+                    const int total = static_cast<int>(cheat.options.size()) + 1;
+                    int cur = 0;
+                    if (cheat.enabled) {
+                        cur = 1;
+                        for (size_t k = 0; k < cheat.options.size(); ++k) {
+                            if (cheat.options[k] == cheat.selected) { cur = static_cast<int>(k) + 1; break; }
+                        }
+                    }
+                    const int next = (cur + total + step) % total;
+                    if (next == 0) {
+                        cheat.enabled = false;
+                        cheat.selected.clear();
+                    } else {
+                        cheat.enabled = true;
+                        cheat.selected = cheat.options[static_cast<size_t>(next - 1)];
+                    }
+                }
+                if (!gopher64_uwp_cheat_set(cheats_crc_.c_str(), cheat.name.c_str(),
+                                            cheat.selected.empty() ? nullptr : cheat.selected.c_str(), cheat.enabled)) {
+                    notice_ = std::string("Cannot save cheat: ") + gopher64_uwp_last_error();
+                } else {
+                    notice_.clear();
+                }
+            }
+        }
+    }
+    ImGui::Dummy(ImVec2(1, 12 * scale_));
+    ImGui::EndChild();
+
+    if (!busy && !cheats_crc_.empty() && active_count > 0 &&
+        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) {
+        if (gopher64_uwp_cheats_clear(cheats_crc_.c_str())) {
+            for (CheatItem& c : cheats_) { c.enabled = false; c.selected.clear(); }
+            notice_ = "Cleared all cheats for " + games_[selected_game_].title + ".";
+        }
+    }
+
+    if (help) {
+        draw->PushClipRect(at(500, 800), at(1730, 838), true);
+        draw->AddText(font_, 24.0f * scale_, at(500, 804), rgba(40, 52, 80, 0.85f), help, nullptr, 1220.0f * scale_);
+        draw->PopClipRect();
+    }
+    draw_hint_bar(draw, font_, at(500, 844), scale_, 1.0f,
+                  {{PadBtn::LeftRight, "Change"}, {PadBtn::A, "Toggle"}, {PadBtn::X, "Clear All"}, {PadBtn::B, "Back"}});
+}
+
 void Shell::draw_page() {
     ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->AddRectFilled(at(456, 180), at(1770, 885), rgba(255, 255, 255, 0.93f), 18.0f * scale_);
@@ -1100,8 +1456,8 @@ void Shell::draw_page() {
         return;
     case Page::Cheats:
         draw->AddText(ui_font_, 54.0f * scale_, at(500, 200), kInk, "Cheats");
-        draw->AddText(font_, 32.0f * scale_, at(500, 300), kInk, "Coming soon.");
-        break;
+        draw_cheats(busy);
+        return;
     case Page::About: {
         // N64 4-color accent bar across the top of the card.
         static constexpr int kBar[4][3] = {{0, 40, 160}, {16, 140, 56}, {232, 32, 24}, {248, 184, 0}};

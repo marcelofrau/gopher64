@@ -135,6 +135,14 @@ bool gopher64_uwp_config_set_int(const char* pointer, int64_t value) {
     return true;
 }
 const char* gopher64_uwp_last_error() { return "fake"; }
+void gopher64_uwp_string_free(char* ptr) { std::free(ptr); }
+char* gopher64_uwp_rom_crc(const char*) { return _strdup("635A2BFF-8B022326-C:45"); }
+char* gopher64_uwp_cheats_for_crc(const char*) {
+    return _strdup(
+        R"JSON([{"name":"Infinite\\Health","note":"Keeps health bar full at all times.","enabled":true,"selected":"","options":[]},{"name":"Infinite\\Lives","note":"Pick starting/locked life count.","enabled":true,"selected":"99 Lives","options":["3 Lives","99 Lives"]},{"name":"Moon Jump","note":"Hold L to jump higher.","enabled":false,"selected":"","options":[]}])JSON");
+}
+bool gopher64_uwp_cheat_set(const char*, const char*, const char*, bool) { return true; }
+bool gopher64_uwp_cheats_clear(const char*) { return true; }
 }
 
 // ---- CPU rasteriser for ImGui draw data ---------------------------------------------------------

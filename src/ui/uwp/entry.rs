@@ -319,3 +319,247 @@ pub unsafe extern "C" fn gopher64_uwp_config_set_int(pointer: *const c_char, val
     }
     true
 }
+
+// --- Cheats C ABI for the gamepad shell (P5) ---------------------------------
+
+fn cheats_db() -> &'static crate::cheats::Cheat {
+    static DB: std::sync::OnceLock<crate::cheats::Cheat> = std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        serde_json::from_slice::<crate::cheats::Cheat>(include_bytes!("../../../data/cheats.json"))
+            .unwrap_or_default()
+    })
+}
+
+fn is_uncompressed_n64_ext(ext: &str) -> bool {
+    ext.eq_ignore_ascii_case("z64")
+        || ext.eq_ignore_ascii_case("v64")
+        || ext.eq_ignore_ascii_case("n64")
+        || ext.eq_ignore_ascii_case("bin")
+}
+
+fn normalize_n64_header(buf: &mut [u8; 64]) -> bool {
+    if buf[0] == 0x80 && buf[1] == 0x37 && buf[2] == 0x12 && buf[3] == 0x40 {
+        true
+    } else if buf[0] == 0x37 && buf[1] == 0x80 && buf[2] == 0x40 && buf[3] == 0x12 {
+        for chunk in buf.chunks_exact_mut(2) {
+            chunk.swap(0, 1);
+        }
+        true
+    } else if buf[0] == 0x40 && buf[1] == 0x12 && buf[2] == 0x37 && buf[3] == 0x80 {
+        for chunk in buf.chunks_exact_mut(4) {
+            chunk.reverse();
+        }
+        true
+    } else {
+        false
+    }
+}
+
+fn read_header_from_reader(reader: &mut dyn std::io::Read) -> Option<[u8; 64]> {
+    let mut header = [0u8; 64];
+    let mut filled = 0usize;
+    while filled < 64 {
+        match reader.read(&mut header[filled..]) {
+            Ok(0) => return None,
+            Ok(n) => filled += n,
+            Err(_) => return None,
+        }
+    }
+    Some(header)
+}
+
+fn read_rom_header_bytes(path: &std::path::Path) -> Option<[u8; 64]> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if ext.eq_ignore_ascii_case("zip") {
+        let file = std::fs::File::open(path).ok()?;
+        let mut archive = zip::ZipArchive::new(file).ok()?;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).ok()?;
+            let entry_ext = entry
+                .enclosed_name()
+                .and_then(|p| p.extension().and_then(|e| e.to_str()).map(str::to_string))
+                .unwrap_or_default();
+            if is_uncompressed_n64_ext(&entry_ext) {
+                return read_header_from_reader(&mut entry);
+            }
+        }
+        None
+    } else if ext.eq_ignore_ascii_case("7z") {
+        let file = std::fs::File::open(path).ok()?;
+        let mut archive =
+            sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty()).ok()?;
+        let mut found: Option<[u8; 64]> = None;
+        let _ = archive.for_each_entries(
+            &mut |entry: &sevenz_rust2::ArchiveEntry, reader: &mut dyn std::io::Read| {
+                if found.is_none() {
+                    let entry_ext = std::path::Path::new(entry.name())
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("");
+                    if is_uncompressed_n64_ext(entry_ext) {
+                        found = read_header_from_reader(reader);
+                        // Stop iterating immediately once the 64-byte header is read.
+                        return Ok(false);
+                    }
+                    let _ = std::io::copy(reader, &mut std::io::sink());
+                }
+                Ok(true)
+            },
+        );
+        found
+    } else {
+        let mut file = std::fs::File::open(path).ok()?;
+        read_header_from_reader(&mut file)
+    }
+}
+
+/// Extract the gopher64 CRC key ("{CRC1:08X}-{CRC2:08X}-C:{COUNTRY:02X}") from a staged ROM
+/// file (.z64, .v64, .n64, .bin, .zip, or .7z). Caller frees the result with
+/// `gopher64_uwp_string_free`. Returns null on failure.
+///
+/// # Safety
+/// `path` must be a valid NUL-terminated UTF-8 C string or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gopher64_uwp_rom_crc(path: *const c_char) -> *mut c_char {
+    if path.is_null() {
+        set_last_error("rom_crc: null path".to_string());
+        return std::ptr::null_mut();
+    }
+    let path_str = unsafe { CStr::from_ptr(path) }.to_string_lossy();
+    let Some(mut header) = read_rom_header_bytes(std::path::Path::new(path_str.as_ref())) else {
+        set_last_error("rom_crc: could not read N64 header from file".to_string());
+        return std::ptr::null_mut();
+    };
+    if !normalize_n64_header(&mut header) {
+        set_last_error("rom_crc: unrecognized N64 ROM magic".to_string());
+        return std::ptr::null_mut();
+    }
+    let crc = crate::ui::storage::get_game_crc(&header);
+    match CString::new(crc) {
+        Ok(cstring) => cstring.into_raw(),
+        Err(err) => {
+            set_last_error(format!("rom_crc: {err}"));
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct ShellCheatEntry {
+    name: String,
+    note: String,
+    enabled: bool,
+    selected: String,
+    options: Vec<String>,
+}
+
+/// Return a JSON array of cheats available for `crc` along with their current enabled/option
+/// state from `cheats.json`. Caller frees the result with `gopher64_uwp_string_free`.
+///
+/// # Safety
+/// `crc` must be a valid NUL-terminated UTF-8 C string or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gopher64_uwp_cheats_for_crc(crc: *const c_char) -> *mut c_char {
+    if crc.is_null() {
+        return CString::new("[]").unwrap().into_raw();
+    }
+    let crc_str = unsafe { CStr::from_ptr(crc) }.to_string_lossy();
+    let active = crate::ui::config::Cheats::new();
+    let game_active = active.cheats.get(crc_str.as_ref());
+    let mut entries = Vec::new();
+    if let Some(game_cheats) = cheats_db().get(crc_str.as_ref()) {
+        for (name, data) in game_cheats.iter() {
+            let (enabled, selected) = match game_active.and_then(|m| m.get(name)) {
+                Some(opt) => (true, opt.clone().unwrap_or_default()),
+                None => (false, String::new()),
+            };
+            let options = data
+                .options
+                .as_ref()
+                .map(|m| m.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default();
+            entries.push(ShellCheatEntry {
+                name: name.clone(),
+                note: data.note.clone(),
+                enabled,
+                selected,
+                options,
+            });
+        }
+    }
+    let json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string());
+    match CString::new(json) {
+        Ok(cstring) => cstring.into_raw(),
+        Err(err) => {
+            set_last_error(format!("cheats_for_crc: {err}"));
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Enable, disable, or change the option of a single cheat for `crc`, persisting to `cheats.json`.
+///
+/// # Safety
+/// `crc`, `name`, and `option` must be valid NUL-terminated UTF-8 C strings (or null for `option`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gopher64_uwp_cheat_set(
+    crc: *const c_char,
+    name: *const c_char,
+    option: *const c_char,
+    enabled: bool,
+) -> bool {
+    if crc.is_null() || name.is_null() {
+        set_last_error("cheat_set: null argument".to_string());
+        return false;
+    }
+    let crc_str = unsafe { CStr::from_ptr(crc) }
+        .to_string_lossy()
+        .into_owned();
+    let name_str = unsafe { CStr::from_ptr(name) }
+        .to_string_lossy()
+        .into_owned();
+    let opt_str = if option.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(option) }
+            .to_string_lossy()
+            .into_owned()
+    };
+
+    let mut cheats = crate::ui::config::Cheats::new();
+    let mut game_cheats = cheats.cheats.remove(&crc_str).unwrap_or_default();
+    if enabled {
+        let opt = if opt_str.is_empty() {
+            None
+        } else {
+            Some(opt_str)
+        };
+        game_cheats.insert(name_str, opt);
+    } else {
+        game_cheats.remove(&name_str);
+    }
+    if !game_cheats.is_empty() {
+        cheats.cheats.insert(crc_str, game_cheats);
+    }
+    true
+}
+
+/// Clear all cheats for `crc` (or every game if `crc` is null/empty), persisting to `cheats.json`.
+///
+/// # Safety
+/// `crc` must be a valid NUL-terminated UTF-8 C string or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gopher64_uwp_cheats_clear(crc: *const c_char) -> bool {
+    let mut cheats = crate::ui::config::Cheats::new();
+    if crc.is_null() {
+        cheats.cheats.clear();
+    } else {
+        let crc_str = unsafe { CStr::from_ptr(crc) }.to_string_lossy();
+        if crc_str.is_empty() {
+            cheats.cheats.clear();
+        } else {
+            cheats.cheats.remove(crc_str.as_ref());
+        }
+    }
+    true
+}

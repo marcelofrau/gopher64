@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <cwctype>
 #include <fstream>
@@ -54,7 +55,7 @@ bool is_raw_n64_rom(const std::wstring& name) {
     if (dot == std::wstring::npos) return false;
     std::wstring ext = name.substr(dot);
     std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
-    return ext == L".z64" || ext == L".n64" || ext == L".v64";
+    return ext == L".z64" || ext == L".n64" || ext == L".v64" || ext == L".bin";
 }
 
 void read_rom_header(const std::wstring& path, Game& game) {
@@ -65,7 +66,7 @@ void read_rom_header(const std::wstring& path, Game& game) {
     const BOOL ok = ReadFile(file, header, sizeof(header), &bytes, nullptr);
     CloseHandle(file);
     if (ok && bytes >= 64) {
-        parse_n64_header(header, bytes, game.cart_id, game.region, game.internal_name);
+        parse_n64_header(header, bytes, game.cart_id, game.region, game.internal_name, &game.crc);
     }
 }
 
@@ -95,10 +96,11 @@ void scan(const std::wstring& folder, int depth, const std::atomic<bool>& stop, 
 }  // namespace
 
 bool parse_n64_header(const uint8_t* data, size_t size, std::string& cart_id, std::string& region,
-                      std::string& internal_name) {
+                      std::string& internal_name, std::string* crc) {
     cart_id.clear();
     region.clear();
     internal_name.clear();
+    if (crc) crc->clear();
     if (!data || size < 64) return false;
 
     uint8_t buf[64];
@@ -117,6 +119,17 @@ bool parse_n64_header(const uint8_t* data, size_t size, std::string& cart_id, st
         }
     } else {
         return false;
+    }
+
+    // CRC key matching src/ui/storage.rs::get_game_crc: "{CRC1:08X}-{CRC2:08X}-C:{COUNTRY:02X}".
+    if (crc) {
+        const uint32_t crc1 = (static_cast<uint32_t>(buf[0x10]) << 24) | (static_cast<uint32_t>(buf[0x11]) << 16) |
+                              (static_cast<uint32_t>(buf[0x12]) << 8) | static_cast<uint32_t>(buf[0x13]);
+        const uint32_t crc2 = (static_cast<uint32_t>(buf[0x14]) << 24) | (static_cast<uint32_t>(buf[0x15]) << 16) |
+                              (static_cast<uint32_t>(buf[0x16]) << 8) | static_cast<uint32_t>(buf[0x17]);
+        char crc_buf[32];
+        std::snprintf(crc_buf, sizeof(crc_buf), "%08X-%08X-C:%02X", crc1, crc2, buf[0x3E]);
+        *crc = crc_buf;
     }
 
     // Internal title: offsets 0x20..0x33 (20 bytes).

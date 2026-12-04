@@ -14,41 +14,46 @@
 using namespace g64shell;
 
 static void test_n64_headers() {
-    // Build a valid .z64 big-endian 64-byte header: "SUPER MARIO 64      " + cart ID "NSME".
+    // Build a valid .z64 big-endian 64-byte header: "SUPER MARIO 64      " + cart ID "NSME" + CRC1/CRC2.
     uint8_t z64[64] = {};
     z64[0] = 0x80; z64[1] = 0x37; z64[2] = 0x12; z64[3] = 0x40;
+    z64[0x10] = 0x63; z64[0x11] = 0x5A; z64[0x12] = 0x2B; z64[0x13] = 0xFF;
+    z64[0x14] = 0x8B; z64[0x15] = 0x02; z64[0x16] = 0x23; z64[0x17] = 0x26;
     const char* name = "SUPER MARIO 64      ";
     std::memcpy(z64 + 0x20, name, 20);
     std::memcpy(z64 + 0x3B, "NSME", 4);
 
-    std::string id, region, internal;
-    assert(parse_n64_header(z64, sizeof(z64), id, region, internal));
+    std::string id, region, internal, crc;
+    assert(parse_n64_header(z64, sizeof(z64), id, region, internal, &crc));
     assert(id == "NSME");
     assert(region == "USA");
     assert(internal == "SUPER MARIO 64");
+    assert(crc == "635A2BFF-8B022326-C:45");
 
     // Byte-swapped .v64
     uint8_t v64[64];
     std::memcpy(v64, z64, 64);
-    v64[0x3E] = 'P';  // Europe
+    v64[0x3E] = 'P';  // Europe (0x50)
     for (size_t i = 0; i < 64; i += 2) std::swap(v64[i], v64[i + 1]);
-    assert(parse_n64_header(v64, sizeof(v64), id, region, internal));
+    assert(parse_n64_header(v64, sizeof(v64), id, region, internal, &crc));
     assert(id == "NSMP");
     assert(region == "Europe");
     assert(internal == "SUPER MARIO 64");
+    assert(crc == "635A2BFF-8B022326-C:50");
 
     // Little-endian .n64
     uint8_t n64[64];
     std::memcpy(n64, z64, 64);
-    n64[0x3E] = 'J';  // Japan
+    n64[0x3E] = 'J';  // Japan (0x4A)
     for (size_t i = 0; i < 64; i += 4) {
         std::swap(n64[i], n64[i + 3]);
         std::swap(n64[i + 1], n64[i + 2]);
     }
-    assert(parse_n64_header(n64, sizeof(n64), id, region, internal));
+    assert(parse_n64_header(n64, sizeof(n64), id, region, internal, &crc));
     assert(id == "NSMJ");
     assert(region == "Japan");
     assert(internal == "SUPER MARIO 64");
+    assert(crc == "635A2BFF-8B022326-C:4A");
 
     // Invalid magic
     uint8_t bad[64] = {};

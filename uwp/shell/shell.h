@@ -61,6 +61,13 @@ private:
         enum class Kind { Parent, AddFolder, Home, Drive, Folder, Rom, Archive, Image, Picker } kind;
         std::string name, path;
     };
+    struct CheatItem {
+        std::string name;
+        std::string note;
+        bool enabled = false;
+        std::string selected;
+        std::vector<std::string> options;
+    };
 
     Texture load(const std::filesystem::path& path);
     const Texture& cover(const Game& game);
@@ -72,6 +79,9 @@ private:
     void draw_details_card(const Game& game, float alpha);
     Action draw_game_details(bool busy);
     void open_game_details(size_t game_index);
+    void open_cheats();
+    void load_cheats_for_selected();
+    void draw_cheats(bool busy);
     void draw_page();
     void open_browser(BrowserMode mode);
     void browse_to(const std::string& folder);
@@ -111,6 +121,11 @@ private:
     // GameDetails editing state
     bool editing_description_ = false;
     char desc_buf_[1024] = {};
+    // Cheats page state
+    std::string cheats_crc_;
+    std::vector<CheatItem> cheats_;
+    std::string cheats_error_;
+    std::map<std::string, std::string> archive_crc_cache_;
     uint64_t start_ticks_;
     Page page_ = Page::Games;
     bool focus_pending_ = true;
