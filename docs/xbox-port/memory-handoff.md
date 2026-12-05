@@ -1361,3 +1361,28 @@ below. Never delete history.
   next stabilization items are (2) `2x` performance / `nobindless` A/B and (3) video filters (CRT /
   Sharp Bilinear).
 
+## 2026-12-05 - YODA: Sharp Bilinear scanout filter + CRT row reorder in Settings -> Video
+
+- **Intent:** add a low-cost smoothing option between Nearest and Bilinear that avoids Vaseline blur
+  while preventing non-integer scaling shimmer, and place `Apply CRT shader` directly below
+  `Scaling Filter` in `Settings -> Video`.
+- **Changes:**
+  - Added port-owned `uwp/compat/g64_sharp_bilinear_spirv.h` (GLSL 450 compiled with `glslang 16.6.0`
+    for `vulkan1.1`, 513 SPIR-V words): snaps texel interiors and blends across 1 output pixel with
+    1 hardware `LinearClamp` tap using the existing `Push` (`SourceSize`/`OutputSize`) layout.
+  - `parallel-rdp/interface.cpp`: gated `#ifdef GOPHER64_UWP` path uses the Sharp Bilinear program
+    for the game quad when `!gfx_info.crt && g64_scaling_filter == 2`, then restores `program`
+    before OSD/FPS/indicator draws so overlays stay crisp.
+  - `uwp/shell/shell.cpp`: added `{2, "Sharp Bilinear"}` to `Scaling Filter` in order
+    `Nearest (0)` / `Sharp Bilinear (2)` / `Bilinear (1)` (preserving existing `config.json` IDs),
+    and moved `Apply CRT shader` immediately after `Scaling Filter`.
+  - Updated `docs/xbox-port/00-upstream-fidelity-rules.md` hook inventory.
+- **Tests on YODA:**
+  - `scripts/uwp/build.ps1 -Configuration Release -SkipDependencies`: PASS (`gopher64.lib`, 0 new warnings).
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies -SkipRust -DozenDir out/uwp-dozen`:
+    PASS (0 errors, 1 expected `APPX0006` warning, `audit-imports.ps1` clean, package `0.2530.812.53501`).
+  - `scripts/uwp/shell-preview.ps1`: PASS (`ra_test` passed; visually verified `shell-11-settings.png`
+    showing `Scaling Filter` followed immediately by `Apply CRT shader`).
+- **Untested:** live PC/Xbox F5 visual verification of Sharp Bilinear (and CRT interaction) in real
+  N64 gameplay across 1x/2x and non-integer TV resolutions; requires user F5.
+

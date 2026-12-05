@@ -17,6 +17,7 @@
 #include "../uwp/compat/g64_d3d12_feature_log.h"
 #include "../uwp/compat/rdp_environment.h"
 #include "../uwp/compat/g64_diag.h"
+#include "../uwp/compat/g64_sharp_bilinear_spirv.h"
 extern "C" PFN_vkGetInstanceProcAddr g64_uwp_dozen_loader();
 extern "C" void gopher64_uwp_log_native(const char *message);
 extern "C" void g64_uwp_install_granite_logger();
@@ -842,6 +843,24 @@ static void render_frame(Vulkan::Device &device) {
 // UWP-PORT: track blit viewport and allow live sampler toggle via HTTP probe (D-07)
 #ifdef GOPHER64_UWP
       // UWP-PORT: select user-configured final scanout scaling without changing RDP resolution (D-02)
+      const bool sharp_bilinear = !gfx_info.crt && g64_scaling_filter == 2;
+      if (sharp_bilinear) {
+        Vulkan::ResourceLayout sharp_layout = fragment_layout;
+        sharp_layout.push_constant_size = sizeof(Push);
+        auto *sharp_program = device.request_program(
+            vertex_spirv, sizeof(vertex_spirv),
+            g64_uwp_sharp_bilinear_fragment_spirv,
+            sizeof(g64_uwp_sharp_bilinear_fragment_spirv), &vertex_layout,
+            &sharp_layout);
+        Push push = {
+            {float(image->get_width()), float(image->get_height()),
+             1.0f / float(image->get_width()),
+             1.0f / float(image->get_height())},
+            {vp.width, vp.height, 1.0f / vp.width, 1.0f / vp.height},
+        };
+        cmd->set_program(sharp_program);
+        cmd->push_constants(&push, 0, sizeof(push));
+      }
       g64_uwp_note_viewport(vp.x, vp.y, vp.width, vp.height);
       cmd->set_texture(0, 0, image->get_view(),
                        g64_uwp_blit_sampler(g64_scaling_filter));
@@ -853,6 +872,10 @@ static void render_frame(Vulkan::Device &device) {
       // The vertices are constants in the shader.
       // Draws fullscreen quad using oversized triangle.
       cmd->draw(3);
+#ifdef GOPHER64_UWP
+      if (sharp_bilinear)
+        cmd->set_program(program);
+#endif
     }
     if (!messages.empty()) {
       Message *message = &messages.front();
