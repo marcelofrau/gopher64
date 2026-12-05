@@ -1346,3 +1346,18 @@ below. Never delete history.
 - **Tests:** none (documentation-only; deferred per user request until after stabilization).
 - **Remaining:** execute Phases 0–3 of doc 25 after the current stabilization release ships.
 
+## 2026-12-05 - YODA: Remove default `G64_VI_DUMP_FRAMES` host env default
+
+- **Intent:** eliminate the 5 automatic BMP frame dumps (`300,600,900,1200,1800`) that caused
+  periodic disk-write hitches during the first 30 s of gameplay on Xbox/PC.
+- **Changes:**
+  - `uwp/host/main.cpp`: removed `{ L"G64_VI_DUMP_FRAMES", L"300,600,900,1200,1800" }` from
+    `g64_env_defaults` (retaining `G64_UBERSHADER=0`; `G64_VI_DUMP_FRAMES` remains opt-in via
+    `LocalState/env.txt`).
+- **Tests on YODA:**
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies -SkipRust -DozenDir out/uwp-dozen`:
+    PASS (0 errors, 1 expected `APPX0006` warning, `audit-imports.ps1` clean, package `0.2530.794.17862`).
+- **Untested:** live Xbox F5 confirmation that no VI BMP dumps are written and no hitches occur;
+  next stabilization items are (2) `2x` performance / `nobindless` A/B and (3) video filters (CRT /
+  Sharp Bilinear).
+

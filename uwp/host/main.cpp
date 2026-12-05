@@ -242,7 +242,6 @@ int main(int, char**) {
     // UWP-PORT: per-run defaults so Xbox F5 runs need no env.txt; Xbox redeploys wipe LocalState,
     // and env.txt would be lost every build. env.txt still wins when it sets a variable. (D-07)
     const struct { const wchar_t* name; const wchar_t* value; } g64_env_defaults[] = {
-        { L"G64_VI_DUMP_FRAMES", L"300,600,900,1200,1800" },
         { L"G64_UBERSHADER", L"0" },
     };
     for (const auto& def : g64_env_defaults) {
