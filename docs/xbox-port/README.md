@@ -77,6 +77,7 @@ flowchart LR
 | 22 | [Dozen storage investigation](22-dozen-storage-investigation.md) | Xbox capability evidence, reference comparison and incremental plan |
 | 23 | [Xbox visual distortion plan](23-xbox-visual-distortion-plan.md) | Step-by-step plan, tools and fixes for the deterministic Xbox scanline distortion |
 | 24 | [OpenCode agents and models](24-opencode-agents-and-models.md) | Which OpenCode Go model and project subagent to use for each role, quota rules and the per-step routine |
+| 25 | [Netplay plan (post-stabilization)](25-netplay-plan.md) | Upstream netplay architecture, UWP/WebRTC risks (`NETPLAY_ID`, `webrtc 0.21`), and phased enablement plan |
 
 ---
 

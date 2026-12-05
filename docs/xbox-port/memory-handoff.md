@@ -1323,3 +1323,26 @@ below. Never delete history.
 - **Untested:** live PC/Xbox F5 verification of `View` -> menu -> **Resume** (including RDP/audio
   state restoration on Dozen and multiple consecutive pause/resume cycles); requires user F5.
 
+## 2026-12-05 - YODA: Netplay investigation & post-stabilization plan (doc 25)
+
+- **Intent:** investigate what is required to enable upstream netplay on the Xbox/UWP port and
+  record a phased plan for a future release after the current stabilization milestone.
+- **Findings (read-only code & dependency inspection):**
+  - Upstream netplay has two layers: in-game `src/netplay.rs` (`ggrs 0.13` lockstep + `matchbox_socket 0.15`
+    WebRTC P2P, already wired to 4 CLI flags in `src/lib.rs` + `cache_dir/ice_config.json`) and
+    lobby `src/ui/netplay.rs` (`tokio-tungstenite 0.30` binary `postcard` WebSocket + lobby ping,
+    currently coupled to Slint `cfg(feature = "gui")`).
+  - `uwp/Package.appxmanifest.in` already grants `internetClient` and `privateNetworkClientServer`.
+  - Two primary risks to de-risk before any UI work:
+    1. `wss://netplay.gopher64.com` authenticates with `Authorization: SHA256(NETPLAY_ID + ts)_ts`
+       where upstream CI injects a private `secrets.NETPLAY_ID` (`.github/workflows/build.yml:19`),
+       while fork builds default to `"gopher64"` (`build.rs:377`) and send a fork `GIT_DESCRIBE`.
+    2. `matchbox_socket 0.15` pulls `webrtc 0.21.1` (`quinn-udp 0.6.3`, `smol 2.0.2`/`async-io`/`polling 3.11`,
+       `rtc-mdns`), which needs a UWP build + `scripts/uwp/audit-imports.ps1` spike and real Xbox UDP/ICE
+       verification.
+- **Changes:**
+  - Added [25 — Netplay on UWP / Xbox (Post-Stabilization Plan)](25-netplay-plan.md) and indexed it
+    in `docs/xbox-port/README.md`.
+- **Tests:** none (documentation-only; deferred per user request until after stabilization).
+- **Remaining:** execute Phases 0–3 of doc 25 after the current stabilization release ships.
+
