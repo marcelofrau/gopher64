@@ -20,7 +20,9 @@
 
 extern "C" {
 int g64_uwp_probe_get_status(char* out, int cap);
+int g64_uwp_probe_get_perf(char* out, int cap, int reset);
 int g64_uwp_probe_set_mode(int blit_mode, int blend_override, int vi_disable_mask, int osd_override);
+int g64_uwp_probe_set_scaling_filter(int scaling_filter);
 int g64_uwp_probe_exec(const char* kind, const char* arg, uint32_t offset, uint32_t len,
                        uint8_t** out_data, uint32_t* out_size, int* out_is_binary);
 void g64_uwp_probe_free(uint8_t* data);
@@ -107,7 +109,7 @@ void send_json(SOCKET sock, int code, const char* status, const std::string& jso
 }
 
 std::string build_status_json() {
-    char core_buf[2048] = "{}";
+    char core_buf[4096] = "{}";
     if (g64_uwp_probe_get_status(core_buf, sizeof(core_buf)) <= 0) {
         strcpy_s(core_buf, sizeof(core_buf), "{}");
     }
@@ -115,12 +117,14 @@ std::string build_status_json() {
     if (host_info.get_memory_usage) host_info.get_memory_usage(&mem_used, &mem_limit);
     const uint64_t uptime = GetTickCount64() - start_tick_ms;
 
-    char head[1024];
+    char head[2048];
     std::snprintf(
         head, sizeof(head),
         "{\"host\":{\"package\":\"%s\",\"device_family\":\"%s\",\"config\":\"%s\","
         "\"uptime_ms\":%llu,\"mem_used_mb\":%.1f,\"mem_limit_mb\":%.1f,"
-        "\"env\":{\"DZN_DEBUG\":\"%s\",\"G64_PRESENT_COPY\":\"%s\",\"G64_VI_DISABLE\":\"%s\"}},"
+        "\"env\":{\"DZN_DEBUG\":\"%s\",\"G64_PRESENT_COPY\":\"%s\",\"G64_VI_DISABLE\":\"%s\","
+        "\"G64_UBERSHADER\":\"%s\",\"G64_SHOW_FPS\":\"%s\",\"G64_GAME_TITLE\":\"%s\","
+        "\"G64_VI_DUMP_FRAMES\":\"%s\",\"PARALLEL_RDP_SUBGROUP\":\"%s\"}},"
         "\"core\":",
         json_escape(host_info.package_version).c_str(),
         json_escape(host_info.device_family).c_str(),
@@ -130,8 +134,44 @@ std::string build_status_json() {
         double(mem_limit) / (1024.0 * 1024.0),
         json_escape(env_str("DZN_DEBUG")).c_str(),
         json_escape(env_str("G64_PRESENT_COPY")).c_str(),
-        json_escape(env_str("G64_VI_DISABLE")).c_str());
+        json_escape(env_str("G64_VI_DISABLE")).c_str(),
+        json_escape(env_str("G64_UBERSHADER")).c_str(),
+        json_escape(env_str("G64_SHOW_FPS")).c_str(),
+        json_escape(env_str("G64_GAME_TITLE")).c_str(),
+        json_escape(env_str("G64_VI_DUMP_FRAMES")).c_str(),
+        json_escape(env_str("PARALLEL_RDP_SUBGROUP")).c_str());
     return std::string(head) + core_buf + "}";
+}
+
+void handle_config(SOCKET sock) {
+    const auto path = std::filesystem::path(host_info.local_state_dir) / L"config" / L"config.json";
+    FILE* f = _wfsopen(path.c_str(), L"rb", _SH_DENYNO);
+    if (!f) {
+        send_json(sock, 200, "OK", "{}");
+        return;
+    }
+    _fseeki64(f, 0, SEEK_END);
+    const long long total = _ftelli64(f);
+    std::string out;
+    if (total > 0 && total <= 512 * 1024) {
+        _fseeki64(f, 0, SEEK_SET);
+        out.resize(size_t(total));
+        const size_t got = std::fread(out.data(), 1, size_t(total), f);
+        out.resize(got);
+    } else {
+        out = "{}";
+    }
+    std::fclose(f);
+    send_json(sock, 200, "OK", out);
+}
+
+void handle_perf(SOCKET sock, const std::string& query) {
+    const int reset = (query_param(query, "reset") == "1") ? 1 : 0;
+    char perf_buf[4096] = "{}";
+    if (g64_uwp_probe_get_perf(perf_buf, sizeof(perf_buf), reset) <= 0) {
+        strcpy_s(perf_buf, sizeof(perf_buf), "{\"error\":\"perf unavailable\"}");
+    }
+    send_json(sock, 200, "OK", perf_buf);
 }
 
 void handle_logs(SOCKET sock, const std::string& query) {
@@ -210,6 +250,10 @@ void handle_client(SOCKET sock) {
 
     if (path == "/" || path == "/status") {
         send_json(sock, 200, "OK", build_status_json());
+    } else if (path == "/config") {
+        handle_config(sock);
+    } else if (path == "/perf") {
+        handle_perf(sock, query);
     } else if (path == "/logs") {
         handle_logs(sock, query);
     } else if (path == "/mode") {
@@ -221,7 +265,9 @@ void handle_client(SOCKET sock) {
         const int blend = parse_int("blend");
         const int osd = parse_int("osd");
         const int vi_dis = parse_vi_disable(query_param(query, "vi_disable"));
+        const int sf = parse_int("scaling_filter");
         g64_uwp_probe_set_mode(blit, blend, vi_dis, osd);
+        if (sf >= -1) g64_uwp_probe_set_scaling_filter(sf);
         send_json(sock, 200, "OK", build_status_json());
     } else if (path == "/analyze" || path == "/dump" || path == "/mem" || path == "/probe") {
         const char* kind = path.c_str() + 1;
@@ -258,8 +304,8 @@ void handle_client(SOCKET sock) {
         g64_uwp_probe_free(data);
     } else {
         send_json(sock, 404, "Not Found",
-                  "{\"error\":\"unknown route\",\"routes\":[\"/status\",\"/logs\",\"/mem\","
-                  "\"/analyze\",\"/dump\",\"/mode\",\"/probe\"]}");
+                  "{\"error\":\"unknown route\",\"routes\":[\"/status\",\"/config\",\"/perf\","
+                  "\"/logs\",\"/mem\",\"/analyze\",\"/dump\",\"/mode\",\"/probe\"]}");
     }
 }
 

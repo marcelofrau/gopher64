@@ -354,7 +354,13 @@ JoystickEvent get_joystick_event() {
 }
 
 void rdp_idle() {
+#ifdef GOPHER64_UWP
+  const uint64_t t0 = g64_uwp_qpc_now();
+#endif
   processor->idle();
+#ifdef GOPHER64_UWP
+  g64_uwp_perf_add_rdp_sync(t0);
+#endif
   sync_signal = 0;
   rdram_dirty.assign(gfx_info.RDRAM_SIZE >> 3, false);
 }
@@ -629,6 +635,22 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
     hint += "View: Menu  |  View + LB/RB: Save / Load";
     messages.push(Message{hint, static_cast<uint64_t>(MESSAGE_LONG), Vulkan::ImageHandle()});
   }
+  {
+    const char *ub = g64_uwp_rdp_getenv("PARALLEL_RDP_UBERSHADER");
+    G64UwpGfxConfig cfg{};
+    cfg.upscale = gfx_info.upscale;
+    cfg.scaling_filter = g64_scaling_filter;
+    cfg.rdram_size = gfx_info.RDRAM_SIZE;
+    cfg.crt = gfx_info.crt;
+    cfg.ssaa = gfx_info.ssaa;
+    cfg.integer_scaling = gfx_info.integer_scaling;
+    cfg.widescreen = gfx_info.widescreen;
+    cfg.vsync = gfx_info.vsync;
+    cfg.pal = gfx_info.PAL;
+    cfg.subgroup_disabled = g64_uwp_disable_subgroup;
+    cfg.ubershader = (ub && ub[0] == '1');
+    g64_uwp_note_gfx_config(cfg);
+  }
 #endif
 
   return true;
@@ -784,10 +806,12 @@ static void render_frame(Vulkan::Device &device) {
 // UWP-PORT: env-driven VI stage bisect and stage dump for the Xbox distortion (D-07)
 #ifdef GOPHER64_UWP
   g64_uwp_vi_probe(*processor, options, gfx_info.RDRAM, gfx_info.RDRAM_SIZE);
+  const uint64_t t_scanout = g64_uwp_qpc_now();
 #endif
   Vulkan::ImageHandle image = processor->scanout(options);
 // UWP-PORT: blit a copy-written image; the Xbox mis-samples the RTV-written VI output (D-07)
 #ifdef GOPHER64_UWP
+  g64_uwp_perf_add_scanout(t_scanout);
   image = g64_uwp_present_copy(device, image);
 #endif
 
@@ -809,6 +833,9 @@ static void render_frame(Vulkan::Device &device) {
 #endif
 
   // Blit image on screen.
+#ifdef GOPHER64_UWP
+  const uint64_t t_blit = g64_uwp_qpc_now();
+#endif
   auto cmd = device.request_command_buffer();
   {
     auto rp = device.get_swapchain_render_pass(
@@ -843,7 +870,8 @@ static void render_frame(Vulkan::Device &device) {
 // UWP-PORT: track blit viewport and allow live sampler toggle via HTTP probe (D-07)
 #ifdef GOPHER64_UWP
       // UWP-PORT: select user-configured final scanout scaling without changing RDP resolution (D-02)
-      const bool sharp_bilinear = !gfx_info.crt && g64_scaling_filter == 2;
+      const uint32_t eff_filter = g64_uwp_effective_scaling_filter(g64_scaling_filter);
+      const bool sharp_bilinear = !gfx_info.crt && eff_filter == 2;
       if (sharp_bilinear) {
         Vulkan::ResourceLayout sharp_layout = fragment_layout;
         sharp_layout.push_constant_size = sizeof(Push);
@@ -863,7 +891,7 @@ static void render_frame(Vulkan::Device &device) {
       }
       g64_uwp_note_viewport(vp.x, vp.y, vp.width, vp.height);
       cmd->set_texture(0, 0, image->get_view(),
-                       g64_uwp_blit_sampler(g64_scaling_filter));
+                       g64_uwp_blit_sampler(eff_filter));
 #else
       cmd->set_texture(0, 0, image->get_view(),
                        Vulkan::StockSampler::NearestClamp);
@@ -931,6 +959,9 @@ static void render_frame(Vulkan::Device &device) {
     cmd->end_render_pass();
   }
   device.submit(cmd);
+#ifdef GOPHER64_UWP
+  g64_uwp_perf_add_blit(t_blit);
+#endif
 }
 
 void rdp_set_vi_register(uint32_t reg, uint32_t value) {
@@ -966,21 +997,25 @@ void rdp_update_screen() {
 // UWP-PORT: Dozen WSI integration and native logging (D-07)
 #ifdef GOPHER64_UWP
     const bool touched = wsi->get_device().swapchain_touched();
+    const uint64_t t_end = g64_uwp_qpc_now();
     if (!wsi->end_frame()) {
       gopher64_uwp_log_native("Dozen: WSI end_frame failed");
       callback.emu_running = false;
       return;
     }
+    g64_uwp_perf_add_present(t_end);
     if (touched && !g64_first_swapchain_frame) {
       g64_first_swapchain_frame = true;
       gopher64_uwp_log_native("Dozen: first touched swapchain frame completed end_frame");
     }
     g64_uwp_heartbeat_frame();
+    const uint64_t t_begin = g64_uwp_qpc_now();
     if (!wsi->begin_frame()) {
       gopher64_uwp_log_native("Dozen: WSI begin_frame failed");
       callback.emu_running = false;
       return;
     }
+    g64_uwp_perf_add_present(t_begin);
 #else
     wsi->end_frame();
     wsi->begin_frame();
@@ -1020,7 +1055,13 @@ void rdp_check_framebuffers(uint32_t address, uint32_t length) {
     auto it = std::find(rdram_dirty.begin() + address,
                         rdram_dirty.begin() + end_addr, true);
     if (it != rdram_dirty.begin() + end_addr) {
+#ifdef GOPHER64_UWP
+      const uint64_t t_sync = g64_uwp_qpc_now();
+#endif
       processor->wait_for_timeline(sync_signal);
+#ifdef GOPHER64_UWP
+      g64_uwp_perf_add_rdp_sync(t_sync);
+#endif
       rdram_dirty.assign(gfx_info.RDRAM_SIZE >> 3, false);
       sync_signal = 0;
     }
@@ -1118,6 +1159,12 @@ uint64_t rdp_process_commands() {
   length = unsigned(length) >> 3;
   if ((rdp_device.cmd_ptr + length) & ~(0x0003FFFF >> 3))
     return interrupt_timer;
+#ifdef GOPHER64_UWP
+  struct G64RdpCmdScope {
+    uint64_t t0 = g64_uwp_qpc_now();
+    ~G64RdpCmdScope() { g64_uwp_perf_add_rdp_cmd(t0); }
+  } g64_rdp_cmd_scope;
+#endif
 
   uint32_t offset = DP_CURRENT;
   if (*gfx_info.DPC_STATUS_REG & DP_STATUS_XBUS_DMA) {
@@ -1332,6 +1379,9 @@ static void rdp_set_fps_callback(void *userdata) {
 }
 
 void rdp_set_fps(uint32_t fps, uint32_t vis) {
+#ifdef GOPHER64_UWP
+  g64_uwp_note_emu_fps(fps, vis);
+#endif
   if (display_fps) {
     FPS_DATA *data = new FPS_DATA;
     data->fps = fps;

@@ -1386,3 +1386,29 @@ below. Never delete history.
 - **Untested:** live PC/Xbox F5 visual verification of Sharp Bilinear (and CRT interaction) in real
   N64 gameplay across 1x/2x and non-integer TV resolutions; requires user F5.
 
+## 2026-12-05 - YODA: Enriched live HTTP probe for performance & config diagnostics (`/perf`, `/config`, `probe.ps1 diag`)
+
+- **Intent:** enable low-overhead slowdown diagnosis on Xbox/PC (especially `2x` upscaling) by
+  exposing active graphics/env settings, persisted `config.json`, and per-stage frame timing
+  (`frame_total`, `rdp_sync`, `scanout`, `rdp_cmd`, `blit`, `present`, `cpu/pacing`) over HTTP.
+- **Changes:**
+  - `uwp/compat/g64_diag.{h,cpp}`: added 120-frame QPC ring buffer (zero hot-path heap allocs),
+    active `G64UwpGfxConfig` + `emu_fps`/`emu_vi_per_sec` tracking, `g64_uwp_probe_get_perf` (avg,
+    min, p50, p95, max per stage + RDP cmd/sync counts + `dominant_stage` + `?reset=1`), and live
+    `scaling_filter` override (`-1`/`0`/`1`/`2`).
+  - `parallel-rdp/interface.cpp`: minimal `#ifdef GOPHER64_UWP` QPC hooks around `scanout`, blit
+    submit, `wsi->end_frame`/`begin_frame`, `wait_for_timeline`/`idle`, and `rdp_process_commands`,
+    plus `g64_uwp_note_gfx_config` in `rdp_init` and `g64_uwp_note_emu_fps` in `rdp_set_fps`.
+  - `uwp/host/probe_server.cpp`: added `GET /config` (reads `LocalState\config\config.json`),
+    `GET /perf[?reset=1]`, expanded `host.env` in `/status`, bumped `core_buf` to 4096 bytes, and
+    added `?scaling_filter=` to `/mode`.
+  - `scripts/uwp/probe.ps1`: added `config`, `perf [-Reset]`, `diag` (formatted slowdown summary),
+    and `-ScalingFilter` for `mode`.
+- **Tests on YODA:**
+  - `scripts/uwp/build.ps1 -Configuration Release -SkipDependencies`: PASS (`gopher64.lib`, 0 new warnings).
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies -SkipRust -DozenDir out/uwp-dozen`:
+    PASS (0 errors, `audit-imports.ps1` clean, package `0.2530.1266.20523`).
+  - PowerShell syntax check of `scripts/uwp/probe.ps1`: verified below before commit.
+- **Untested:** live HTTP queries (`/status`, `/config`, `/perf`, `probe.ps1 diag`) against a
+  running Xbox F5 session; requires user F5.
+

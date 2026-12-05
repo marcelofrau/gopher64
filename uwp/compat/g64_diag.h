@@ -36,11 +36,37 @@ void g64_uwp_probe_tick(Vulkan::Device &device, RDP::CommandProcessor &processor
 void g64_uwp_note_viewport(float x, float y, float w, float h);
 bool g64_uwp_osd_enabled(bool default_enabled);
 
+struct G64UwpGfxConfig {
+  uint32_t upscale = 1;
+  uint32_t scaling_filter = 0;
+  uint32_t rdram_size = 0;
+  bool crt = false;
+  bool ssaa = false;
+  bool integer_scaling = false;
+  bool widescreen = false;
+  bool vsync = false;
+  bool pal = false;
+  bool subgroup_disabled = false;
+  bool ubershader = false;
+};
+
+void g64_uwp_note_gfx_config(const G64UwpGfxConfig &cfg);
+void g64_uwp_note_emu_fps(uint32_t fps, uint32_t vis);
+uint32_t g64_uwp_effective_scaling_filter(uint32_t configured);
+uint64_t g64_uwp_qpc_now();
+void g64_uwp_perf_add_scanout(uint64_t start_qpc);
+void g64_uwp_perf_add_blit(uint64_t start_qpc);
+void g64_uwp_perf_add_present(uint64_t start_qpc);
+void g64_uwp_perf_add_rdp_cmd(uint64_t start_qpc);
+void g64_uwp_perf_add_rdp_sync(uint64_t start_qpc);
+
 // C ABI consumed by uwp/host/probe_server.cpp (avoids Granite headers in the host executable).
 extern "C" {
 int g64_uwp_probe_get_status(char *out, int cap);
+int g64_uwp_probe_get_perf(char *out, int cap, int reset);
 // Pass -2 for any parameter to leave it unchanged.
 int g64_uwp_probe_set_mode(int blit_mode, int blend_override, int vi_disable_mask, int osd_override);
+int g64_uwp_probe_set_scaling_filter(int scaling_filter);
 // Synchronous request dispatched to the emulator thread; returns 0 on success, -1 on timeout/no game.
 // Caller must free *out_data with g64_uwp_probe_free.
 int g64_uwp_probe_exec(const char *kind, const char *arg, uint32_t offset, uint32_t len,

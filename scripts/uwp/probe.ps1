@@ -6,13 +6,16 @@
   ($env:GOPHER64_XBOX_PROBE_URL or -Url). Never deploys or launches the app.
 .EXAMPLE
   pwsh -NoProfile -File scripts/uwp/probe.ps1 status
+  pwsh -NoProfile -File scripts/uwp/probe.ps1 diag
+  pwsh -NoProfile -File scripts/uwp/probe.ps1 perf -Reset
+  pwsh -NoProfile -File scripts/uwp/probe.ps1 config
   pwsh -NoProfile -File scripts/uwp/probe.ps1 logs -File mesa -Tail 80
   pwsh -NoProfile -File scripts/uwp/probe.ps1 matrix -Url http://<xbox-ip>:8765
 #>
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('status', 'logs', 'analyze', 'dump', 'mode', 'probe', 'mem', 'matrix')]
+    [ValidateSet('status', 'config', 'perf', 'diag', 'logs', 'analyze', 'dump', 'mode', 'probe', 'mem', 'matrix')]
     [string]$Action = 'status',
 
     [string]$Url = $(if ($env:GOPHER64_XBOX_PROBE_URL) { $env:GOPHER64_XBOX_PROBE_URL } else { 'http://127.0.0.1:8765' }),
@@ -30,6 +33,9 @@ param(
     [int]$Blend = -2,
     [string]$ViDisable = '',
     [int]$Osd = -2,
+    [int]$ScalingFilter = -2,
+
+    [switch]$Reset,
 
     [ValidateSet('rtv_to_srv', 'ssbo16', 'ssbo32_atomic', 'ssbo16_plain', 'shared32', 'r02')]
     [string]$Test = 'ssbo16',
@@ -62,6 +68,57 @@ function Invoke-ProbeRaw([string]$Path, [string]$OutFile = '') {
 switch ($Action) {
     'status' {
         Invoke-ProbeGet '/status' | ConvertTo-Json -Depth 6
+    }
+    'config' {
+        Invoke-ProbeGet '/config' | ConvertTo-Json -Depth 6
+    }
+    'perf' {
+        $q = if ($Reset) { '?reset=1' } else { '' }
+        Invoke-ProbeGet "/perf$q" | ConvertTo-Json -Depth 6
+    }
+    'diag' {
+        $st = Invoke-ProbeGet '/status'
+        $cfg = Invoke-ProbeGet '/config'
+        $pf = Invoke-ProbeGet '/perf'
+        $g = $st.core.gfx
+        Write-Host "=== HOST ($base) ==="
+        Write-Host ("device={0} pkg={1} build={2} ram={3}/{4}MB uptime={5}s" -f `
+            $st.host.device_family, $st.host.package, $st.host.config, `
+            $st.host.mem_used_mb, $st.host.mem_limit_mb, [math]::Round($st.host.uptime_ms / 1000.0, 1))
+        Write-Host ("env: DZN_DEBUG={0} G64_UBERSHADER={1} G64_SHOW_FPS={2} G64_GAME_TITLE={3}" -f `
+            $st.host.env.DZN_DEBUG, $st.host.env.G64_UBERSHADER, $st.host.env.G64_SHOW_FPS, $st.host.env.G64_GAME_TITLE)
+
+        Write-Host "`n=== ACTIVE GFX & SPEED ==="
+        Write-Host ("fps={0} (emu={1}) vi/s={2} (emu={3}) frames={4} age={5}ms" -f `
+            $st.core.fps, $st.core.emu_fps, $st.core.vi_per_sec, $st.core.emu_vi_per_sec, `
+            $st.core.frames, $st.core.last_frame_age_ms)
+        Write-Host ("gfx: active={0} upscale={1}x filter={2}({3}) crt={4} ssaa={5} int={6} wide={7} vsync={8} pal={9} subgrp_off={10} uber={11}" -f `
+            $g.active, $g.upscale, $g.scaling_filter_name, $g.scaling_filter, $g.crt, $g.ssaa, `
+            $g.integer_scaling, $g.widescreen, $g.vsync, $g.pal, $g.subgroup_disabled, $g.ubershader)
+        Write-Host ("scanout={0}x{1} viewport={2}x{3} rdram={4}MB" -f `
+            $st.core.scale_image.width, $st.core.scale_image.height, `
+            $st.core.viewport[2], $st.core.viewport[3], $g.rdram_mb)
+
+        if ($cfg.video) {
+            Write-Host ("config.json video: upscale={0} filter={1} crt={2} ssaa={3} int={4} wide={5} vsync={6} | emu: oc={7} no_exp={8} rewind={9}" -f `
+                $cfg.video.upscale, $cfg.video.scaling_filter, $cfg.video.crt, $cfg.video.ssaa, `
+                $cfg.video.integer_scaling, $cfg.video.widescreen, $cfg.video.vsync, `
+                $cfg.emulation.overclock, $cfg.emulation.disable_expansion_pak, $cfg.emulation.rewind)
+        }
+
+        Write-Host ("`n=== PERF (samples={0}/{1} total={2} slow>20ms={3} slow>33ms={4} dominant={5}) ===" -f `
+            $pf.window_samples, $pf.window_cap, $pf.total_frames, $pf.slow_gt20_window, $pf.slow_gt33_window, $pf.dominant_stage)
+        Write-Host ("rdp_cmds/frame={0} rdp_syncs/frame={1}" -f $pf.rdp_cmds_per_frame_avg, $pf.rdp_syncs_per_frame_avg)
+        $rows = @(
+            [pscustomobject]@{ stage = 'frame_total'; avg_ms = $pf.frame_ms.avg; p50_ms = $pf.frame_ms.p50; p95_ms = $pf.frame_ms.p95; max_ms = $pf.frame_ms.max }
+            [pscustomobject]@{ stage = 'rdp_sync';    avg_ms = $pf.rdp_sync_ms.avg; p50_ms = $pf.rdp_sync_ms.p50; p95_ms = $pf.rdp_sync_ms.p95; max_ms = $pf.rdp_sync_ms.max }
+            [pscustomobject]@{ stage = 'scanout';     avg_ms = $pf.scanout_ms.avg; p50_ms = $pf.scanout_ms.p50; p95_ms = $pf.scanout_ms.p95; max_ms = $pf.scanout_ms.max }
+            [pscustomobject]@{ stage = 'rdp_cmd';     avg_ms = $pf.rdp_cmd_ms.avg; p50_ms = $pf.rdp_cmd_ms.p50; p95_ms = $pf.rdp_cmd_ms.p95; max_ms = $pf.rdp_cmd_ms.max }
+            [pscustomobject]@{ stage = 'blit';        avg_ms = $pf.blit_ms.avg; p50_ms = $pf.blit_ms.p50; p95_ms = $pf.blit_ms.p95; max_ms = $pf.blit_ms.max }
+            [pscustomobject]@{ stage = 'present';     avg_ms = $pf.present_ms.avg; p50_ms = $pf.present_ms.p50; p95_ms = $pf.present_ms.p95; max_ms = $pf.present_ms.max }
+            [pscustomobject]@{ stage = 'cpu/pacing';  avg_ms = $pf.other_ms.avg; p50_ms = $pf.other_ms.p50; p95_ms = $pf.other_ms.p95; max_ms = $pf.other_ms.max }
+        )
+        $rows | Format-Table -AutoSize
     }
     'logs' {
         $q = "file=$File"
@@ -98,6 +155,7 @@ switch ($Action) {
         if ($Blend -ge -1) { $parts += "blend=$Blend" }
         if ($ViDisable -ne '') { $parts += "vi_disable=$ViDisable" }
         if ($Osd -ge -1) { $parts += "osd=$Osd" }
+        if ($ScalingFilter -ge -1) { $parts += "scaling_filter=$ScalingFilter" }
         $q = if ($parts.Count) { '?' + ($parts -join '&') } else { '' }
         Invoke-ProbeGet "/mode$q" | ConvertTo-Json -Depth 6
     }

@@ -42,14 +42,95 @@ uint64_t report_vi = 0;
 std::mutex probe_state_mutex;
 double last_fps = 0.0;
 double last_vis = 0.0;
+uint32_t last_emu_fps = 0;
+uint32_t last_emu_vis = 0;
+G64UwpGfxConfig last_gfx_cfg{};
+bool has_gfx_cfg = false;
 uint32_t last_img_w = 0, last_img_h = 0, last_img_fmt = 0, last_img_usage = 0, last_img_flags = 0;
 float last_vp[4] = {};
 int last_r02_result = -1; // -1=untested, 0=fail, 1=ok
+
+// Rolling per-frame QPC telemetry for /perf and /status (zero heap allocs on hot path).
+struct PerfFrameSample {
+  double frame_ms = 0.0;
+  double scanout_ms = 0.0;
+  double blit_ms = 0.0;
+  double present_ms = 0.0;
+  double rdp_cmd_ms = 0.0;
+  double rdp_sync_ms = 0.0;
+  uint32_t rdp_cmds = 0;
+  uint32_t rdp_syncs = 0;
+};
+constexpr size_t kPerfWindow = 120;
+PerfFrameSample perf_ring[kPerfWindow];
+size_t perf_head = 0;
+size_t perf_count = 0;
+uint64_t perf_total_frames = 0;
+uint64_t perf_total_slow_gt20 = 0;
+uint64_t perf_total_slow_gt33 = 0;
+// Emulator-thread-only current-frame accumulators (QPC ticks).
+uint64_t cur_frame_start_qpc = 0;
+uint64_t cur_scanout_qpc = 0;
+uint64_t cur_blit_qpc = 0;
+uint64_t cur_present_qpc = 0;
+uint64_t cur_rdp_cmd_qpc = 0;
+uint64_t cur_rdp_sync_qpc = 0;
+uint32_t cur_rdp_cmds = 0;
+uint32_t cur_rdp_syncs = 0;
+
+double qpc_ticks_to_ms(uint64_t ticks) {
+  static const double inv_freq_ms = [] {
+    LARGE_INTEGER f = {};
+    QueryPerformanceFrequency(&f);
+    return f.QuadPart > 0 ? (1000.0 / double(f.QuadPart)) : 0.0;
+  }();
+  return double(ticks) * inv_freq_ms;
+}
+
+const char *scaling_filter_name(uint32_t f) {
+  switch (f) {
+  case 1: return "bilinear";
+  case 2: return "sharp_bilinear";
+  default: return "nearest";
+  }
+}
+
+struct PerfStats {
+  double avg = 0.0, min_v = 0.0, p50 = 0.0, p95 = 0.0, max_v = 0.0;
+};
+
+PerfStats compute_stats(const double *vals, size_t n) {
+  PerfStats s{};
+  if (n == 0) return s;
+  double tmp[kPerfWindow];
+  const size_t count = std::min(n, kPerfWindow);
+  double sum = 0.0;
+  for (size_t i = 0; i < count; ++i) {
+    tmp[i] = vals[i];
+    sum += vals[i];
+  }
+  std::sort(tmp, tmp + count);
+  s.avg = sum / double(count);
+  s.min_v = tmp[0];
+  s.p50 = tmp[count / 2];
+  s.p95 = tmp[std::min(count - 1, (count * 95) / 100)];
+  s.max_v = tmp[count - 1];
+  return s;
+}
+
+void reset_perf_locked() {
+  perf_head = 0;
+  perf_count = 0;
+  perf_total_frames = 0;
+  perf_total_slow_gt20 = 0;
+  perf_total_slow_gt33 = 0;
+}
 
 // Live-toggleable diagnostic controls (atomics; read on emulator thread, written by /mode).
 std::atomic<int> live_blit_mode{-1};      // -1=uninitialized; 0=direct, 1=copy, 2=pattern, 3=staging, 4=linear
 std::atomic<int> live_blend_override{-1}; // -1=default, 0=false, 1=true
 std::atomic<int> live_osd_override{-1};   // -1=default, 0=off, 1=on
+std::atomic<int> live_scaling_filter{-1}; // -1=config default, 0=nearest, 1=bilinear, 2=sharp_bilinear
 std::atomic<uint32_t> live_vi_disable{0};
 std::atomic<bool> live_vi_disable_set{false};
 
@@ -97,6 +178,29 @@ int get_blit_mode() {
 void g64_uwp_heartbeat_frame() {
   // Called only from the emulator thread (rdp_update_screen).
   const uint64_t now = GetTickCount64();
+  const uint64_t now_qpc = g64_uwp_qpc_now();
+  if (cur_frame_start_qpc != 0 && now_qpc >= cur_frame_start_qpc) {
+    PerfFrameSample sample{};
+    sample.frame_ms = qpc_ticks_to_ms(now_qpc - cur_frame_start_qpc);
+    sample.scanout_ms = qpc_ticks_to_ms(cur_scanout_qpc);
+    sample.blit_ms = qpc_ticks_to_ms(cur_blit_qpc);
+    sample.present_ms = qpc_ticks_to_ms(cur_present_qpc);
+    sample.rdp_cmd_ms = qpc_ticks_to_ms(cur_rdp_cmd_qpc);
+    sample.rdp_sync_ms = qpc_ticks_to_ms(cur_rdp_sync_qpc);
+    sample.rdp_cmds = cur_rdp_cmds;
+    sample.rdp_syncs = cur_rdp_syncs;
+    std::lock_guard<std::mutex> lock(probe_state_mutex);
+    perf_ring[perf_head] = sample;
+    perf_head = (perf_head + 1) % kPerfWindow;
+    if (perf_count < kPerfWindow) ++perf_count;
+    ++perf_total_frames;
+    if (sample.frame_ms > 20.0) ++perf_total_slow_gt20;
+    if (sample.frame_ms > 33.33) ++perf_total_slow_gt33;
+  }
+  cur_frame_start_qpc = now_qpc;
+  cur_scanout_qpc = cur_blit_qpc = cur_present_qpc = cur_rdp_cmd_qpc = cur_rdp_sync_qpc = 0;
+  cur_rdp_cmds = cur_rdp_syncs = 0;
+
   const uint64_t frames = frame_count.fetch_add(1) + 1;
   last_frame_ms.store(now);
   if (report_ms == 0) {
@@ -139,7 +243,13 @@ void g64_uwp_watchdog_start() {
     std::lock_guard<std::mutex> lock(probe_state_mutex);
     last_fps = 0.0;
     last_vis = 0.0;
+    last_emu_fps = 0;
+    last_emu_vis = 0;
+    reset_perf_locked();
   }
+  cur_frame_start_qpc = 0;
+  cur_scanout_qpc = cur_blit_qpc = cur_present_qpc = cur_rdp_cmd_qpc = cur_rdp_sync_qpc = 0;
+  cur_rdp_cmds = cur_rdp_syncs = 0;
   const uint64_t start_ms = GetTickCount64();
   watchdog_thread = std::thread([start_ms] {
     uint64_t warned_ms = 0;
@@ -997,6 +1107,56 @@ bool g64_uwp_osd_enabled(bool default_enabled) {
   return default_enabled;
 }
 
+void g64_uwp_note_gfx_config(const G64UwpGfxConfig &cfg) {
+  std::lock_guard<std::mutex> lock(probe_state_mutex);
+  last_gfx_cfg = cfg;
+  has_gfx_cfg = true;
+}
+
+void g64_uwp_note_emu_fps(uint32_t fps, uint32_t vis) {
+  std::lock_guard<std::mutex> lock(probe_state_mutex);
+  last_emu_fps = fps;
+  last_emu_vis = vis;
+}
+
+uint32_t g64_uwp_effective_scaling_filter(uint32_t configured) {
+  const int ov = live_scaling_filter.load();
+  return (ov >= 0 && ov <= 2) ? uint32_t(ov) : configured;
+}
+
+uint64_t g64_uwp_qpc_now() {
+  LARGE_INTEGER t = {};
+  QueryPerformanceCounter(&t);
+  return uint64_t(t.QuadPart);
+}
+
+void g64_uwp_perf_add_scanout(uint64_t start_qpc) {
+  const uint64_t end = g64_uwp_qpc_now();
+  if (end >= start_qpc) cur_scanout_qpc += (end - start_qpc);
+}
+
+void g64_uwp_perf_add_blit(uint64_t start_qpc) {
+  const uint64_t end = g64_uwp_qpc_now();
+  if (end >= start_qpc) cur_blit_qpc += (end - start_qpc);
+}
+
+void g64_uwp_perf_add_present(uint64_t start_qpc) {
+  const uint64_t end = g64_uwp_qpc_now();
+  if (end >= start_qpc) cur_present_qpc += (end - start_qpc);
+}
+
+void g64_uwp_perf_add_rdp_cmd(uint64_t start_qpc) {
+  const uint64_t end = g64_uwp_qpc_now();
+  if (end >= start_qpc) cur_rdp_cmd_qpc += (end - start_qpc);
+  ++cur_rdp_cmds;
+}
+
+void g64_uwp_perf_add_rdp_sync(uint64_t start_qpc) {
+  const uint64_t end = g64_uwp_qpc_now();
+  if (end >= start_qpc) cur_rdp_sync_qpc += (end - start_qpc);
+  ++cur_rdp_syncs;
+}
+
 void g64_uwp_probe_tick(Vulkan::Device &device, RDP::CommandProcessor &processor,
                         const RDP::ScanoutOptions &options, const Vulkan::ImageHandle &blit_src,
                         Vulkan::Program *program, const uint8_t *rdram, uint32_t rdram_size) {
@@ -1145,13 +1305,24 @@ extern "C" {
 int g64_uwp_probe_get_status(char *out, int cap) {
   if (!out || cap <= 0) return -1;
   double fps = 0.0, vis = 0.0;
+  uint32_t emu_fps = 0, emu_vis = 0;
+  G64UwpGfxConfig cfg{};
+  bool cfg_valid = false;
   uint32_t iw = 0, ih = 0, ifmt = 0, iusage = 0, iflags = 0;
   float vp[4] = {};
   int r02 = -1;
+  double f_vals[kPerfWindow], s_vals[kPerfWindow], b_vals[kPerfWindow], p_vals[kPerfWindow],
+         c_vals[kPerfWindow], y_vals[kPerfWindow], o_vals[kPerfWindow];
+  size_t n_samples = 0;
+  uint32_t slow20 = 0, slow33 = 0;
   {
     std::lock_guard<std::mutex> lock(probe_state_mutex);
     fps = last_fps;
     vis = last_vis;
+    emu_fps = last_emu_fps;
+    emu_vis = last_emu_vis;
+    cfg = last_gfx_cfg;
+    cfg_valid = has_gfx_cfg;
     iw = last_img_w;
     ih = last_img_h;
     ifmt = last_img_fmt;
@@ -1159,26 +1330,156 @@ int g64_uwp_probe_get_status(char *out, int cap) {
     iflags = last_img_flags;
     std::memcpy(vp, last_vp, sizeof(vp));
     r02 = last_r02_result;
+    n_samples = perf_count;
+    for (size_t i = 0; i < n_samples; ++i) {
+      const PerfFrameSample &s = perf_ring[i];
+      f_vals[i] = s.frame_ms;
+      s_vals[i] = s.scanout_ms;
+      b_vals[i] = s.blit_ms;
+      p_vals[i] = s.present_ms;
+      c_vals[i] = s.rdp_cmd_ms;
+      y_vals[i] = s.rdp_sync_ms;
+      const double accounted = s.scanout_ms + s.blit_ms + s.present_ms + s.rdp_cmd_ms + s.rdp_sync_ms;
+      o_vals[i] = std::max(0.0, s.frame_ms - accounted);
+      if (s.frame_ms > 20.0) ++slow20;
+      if (s.frame_ms > 33.33) ++slow33;
+    }
   }
+  const PerfStats st_f = compute_stats(f_vals, n_samples);
+  const PerfStats st_s = compute_stats(s_vals, n_samples);
+  const PerfStats st_b = compute_stats(b_vals, n_samples);
+  const PerfStats st_p = compute_stats(p_vals, n_samples);
+  const PerfStats st_c = compute_stats(c_vals, n_samples);
+  const PerfStats st_y = compute_stats(y_vals, n_samples);
+  const PerfStats st_o = compute_stats(o_vals, n_samples);
+  const uint32_t eff_filter = g64_uwp_effective_scaling_filter(cfg.scaling_filter);
+
   const uint64_t now = GetTickCount64();
   const uint64_t last = last_frame_ms.load();
   const uint64_t age = last ? (now - last) : 0;
   const int n = std::snprintf(
       out, size_t(cap),
-      "{\"frames\":%llu,\"vi_pulses\":%llu,\"fps\":%.1f,\"vi_per_sec\":%.1f,\"last_frame_age_ms\":%llu,"
-      "\"r02\":%d,\"blit_mode\":%d,\"blend_override\":%d,\"vi_disable_mask\":%u,\"osd_override\":%d,"
+      "{\"frames\":%llu,\"vi_pulses\":%llu,\"fps\":%.1f,\"vi_per_sec\":%.1f,"
+      "\"emu_fps\":%u,\"emu_vi_per_sec\":%u,\"last_frame_age_ms\":%llu,"
+      "\"r02\":%d,\"blit_mode\":%d,\"blend_override\":%d,\"vi_disable_mask\":%u,"
+      "\"osd_override\":%d,\"scaling_filter_override\":%d,"
+      "\"gfx\":{\"active\":%s,\"upscale\":%u,\"scaling_filter\":%u,\"scaling_filter_name\":\"%s\","
+      "\"crt\":%s,\"ssaa\":%s,\"integer_scaling\":%s,\"widescreen\":%s,\"vsync\":%s,\"pal\":%s,"
+      "\"rdram_mb\":%.1f,\"subgroup_disabled\":%s,\"ubershader\":%s},"
+      "\"perf\":{\"samples\":%zu,\"frame_ms_avg\":%.2f,\"frame_ms_p95\":%.2f,\"frame_ms_max\":%.2f,"
+      "\"scanout_ms_avg\":%.2f,\"blit_ms_avg\":%.2f,\"present_ms_avg\":%.2f,"
+      "\"rdp_cmd_ms_avg\":%.2f,\"rdp_sync_ms_avg\":%.2f,\"other_ms_avg\":%.2f,"
+      "\"slow_gt20\":%u,\"slow_gt33\":%u},"
       "\"vi_frame\":%llu,\"vi_regs\":{\"control\":\"0x%08x\",\"origin\":\"0x%06x\",\"width\":%u,"
       "\"h_start\":\"0x%08x\",\"v_start\":\"0x%08x\",\"x_scale\":\"0x%08x\",\"y_scale\":\"0x%08x\"},"
       "\"scale_image\":{\"width\":%u,\"height\":%u,\"format\":%u,\"usage\":\"0x%x\",\"flags\":\"0x%x\"},"
       "\"viewport\":[%.1f,%.1f,%.1f,%.1f]}",
       (unsigned long long)frame_count.load(), (unsigned long long)g64_uwp_vi_pulses(), fps, vis,
-      (unsigned long long)age, r02, get_blit_mode(), live_blend_override.load(), live_vi_disable.load(),
-      live_osd_override.load(), (unsigned long long)vi_frame,
+      emu_fps, emu_vis, (unsigned long long)age, r02, get_blit_mode(), live_blend_override.load(),
+      live_vi_disable.load(), live_osd_override.load(), live_scaling_filter.load(),
+      cfg_valid ? "true" : "false", cfg.upscale, eff_filter, scaling_filter_name(eff_filter),
+      cfg.crt ? "true" : "false", cfg.ssaa ? "true" : "false",
+      cfg.integer_scaling ? "true" : "false", cfg.widescreen ? "true" : "false",
+      cfg.vsync ? "true" : "false", cfg.pal ? "true" : "false",
+      double(cfg.rdram_size) / (1024.0 * 1024.0), cfg.subgroup_disabled ? "true" : "false",
+      cfg.ubershader ? "true" : "false",
+      n_samples, st_f.avg, st_f.p95, st_f.max_v, st_s.avg, st_b.avg, st_p.avg, st_c.avg, st_y.avg,
+      st_o.avg, slow20, slow33,
+      (unsigned long long)vi_frame,
       vi_regs[unsigned(RDP::VIRegister::Control)], vi_regs[unsigned(RDP::VIRegister::Origin)] & 0xffffffu,
       vi_regs[unsigned(RDP::VIRegister::Width)] & 0xfffu, vi_regs[unsigned(RDP::VIRegister::HStart)],
       vi_regs[unsigned(RDP::VIRegister::VStart)], vi_regs[unsigned(RDP::VIRegister::XScale)],
       vi_regs[unsigned(RDP::VIRegister::YScale)], iw, ih, ifmt, iusage, iflags, vp[0], vp[1], vp[2], vp[3]);
   return (n > 0 && n < cap) ? n : -1;
+}
+
+int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
+  if (!out || cap <= 0) return -1;
+  double f_vals[kPerfWindow], s_vals[kPerfWindow], b_vals[kPerfWindow], p_vals[kPerfWindow],
+         c_vals[kPerfWindow], y_vals[kPerfWindow], o_vals[kPerfWindow];
+  size_t n_samples = 0;
+  uint64_t total_frames = 0, total_gt20 = 0, total_gt33 = 0;
+  double cmds_sum = 0.0, syncs_sum = 0.0;
+  uint32_t slow20 = 0, slow33 = 0;
+  {
+    std::lock_guard<std::mutex> lock(probe_state_mutex);
+    n_samples = perf_count;
+    total_frames = perf_total_frames;
+    total_gt20 = perf_total_slow_gt20;
+    total_gt33 = perf_total_slow_gt33;
+    for (size_t i = 0; i < n_samples; ++i) {
+      const PerfFrameSample &s = perf_ring[i];
+      f_vals[i] = s.frame_ms;
+      s_vals[i] = s.scanout_ms;
+      b_vals[i] = s.blit_ms;
+      p_vals[i] = s.present_ms;
+      c_vals[i] = s.rdp_cmd_ms;
+      y_vals[i] = s.rdp_sync_ms;
+      const double accounted = s.scanout_ms + s.blit_ms + s.present_ms + s.rdp_cmd_ms + s.rdp_sync_ms;
+      o_vals[i] = std::max(0.0, s.frame_ms - accounted);
+      cmds_sum += double(s.rdp_cmds);
+      syncs_sum += double(s.rdp_syncs);
+      if (s.frame_ms > 20.0) ++slow20;
+      if (s.frame_ms > 33.33) ++slow33;
+    }
+    if (reset) reset_perf_locked();
+  }
+  const PerfStats st_f = compute_stats(f_vals, n_samples);
+  const PerfStats st_s = compute_stats(s_vals, n_samples);
+  const PerfStats st_b = compute_stats(b_vals, n_samples);
+  const PerfStats st_p = compute_stats(p_vals, n_samples);
+  const PerfStats st_c = compute_stats(c_vals, n_samples);
+  const PerfStats st_y = compute_stats(y_vals, n_samples);
+  const PerfStats st_o = compute_stats(o_vals, n_samples);
+  const double avg_cmds = n_samples ? (cmds_sum / double(n_samples)) : 0.0;
+  const double avg_syncs = n_samples ? (syncs_sum / double(n_samples)) : 0.0;
+
+  const char *dominant = "none";
+  if (n_samples > 0) {
+    double best = st_y.avg;
+    dominant = "rdp_sync";
+    if (st_s.avg > best) { best = st_s.avg; dominant = "scanout"; }
+    if (st_p.avg > best) { best = st_p.avg; dominant = "present"; }
+    if (st_c.avg > best) { best = st_c.avg; dominant = "rdp_cmd"; }
+    if (st_b.avg > best) { best = st_b.avg; dominant = "blit"; }
+    if (st_o.avg > best) { dominant = "cpu_or_pacing"; }
+  }
+
+  const int n = std::snprintf(
+      out, size_t(cap),
+      "{\"window_samples\":%zu,\"window_cap\":%zu,\"total_frames\":%llu,"
+      "\"slow_gt20_window\":%u,\"slow_gt33_window\":%u,"
+      "\"slow_gt20_total\":%llu,\"slow_gt33_total\":%llu,"
+      "\"rdp_cmds_per_frame_avg\":%.1f,\"rdp_syncs_per_frame_avg\":%.1f,"
+      "\"dominant_stage\":\"%s\","
+      "\"frame_ms\":{\"avg\":%.2f,\"min\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
+      "\"scanout_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
+      "\"blit_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
+      "\"present_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
+      "\"rdp_cmd_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
+      "\"rdp_sync_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
+      "\"other_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f}}",
+      n_samples, kPerfWindow, (unsigned long long)total_frames, slow20, slow33,
+      (unsigned long long)total_gt20, (unsigned long long)total_gt33,
+      avg_cmds, avg_syncs, dominant,
+      st_f.avg, st_f.min_v, st_f.p50, st_f.p95, st_f.max_v,
+      st_s.avg, st_s.p50, st_s.p95, st_s.max_v,
+      st_b.avg, st_b.p50, st_b.p95, st_b.max_v,
+      st_p.avg, st_p.p50, st_p.p95, st_p.max_v,
+      st_c.avg, st_c.p50, st_c.p95, st_c.max_v,
+      st_y.avg, st_y.p50, st_y.p95, st_y.max_v,
+      st_o.avg, st_o.p50, st_o.p95, st_o.max_v);
+  return (n > 0 && n < cap) ? n : -1;
+}
+
+int g64_uwp_probe_set_scaling_filter(int scaling_filter) {
+  if (scaling_filter >= -1 && scaling_filter <= 2) {
+    live_scaling_filter.store(scaling_filter);
+    char msg[128];
+    std::snprintf(msg, sizeof(msg), "live-probe scaling_filter=%d", scaling_filter);
+    gopher64_uwp_log_native(msg);
+  }
+  return 0;
 }
 
 int g64_uwp_probe_set_mode(int blit_mode, int blend_override, int vi_disable_mask, int osd_override) {
