@@ -33,4 +33,4 @@ CXX_x86_64_uwp_windows_msvc = "clang-cl"
 AR_x86_64_uwp_windows_msvc = "llvm-lib"
 
 [target.x86_64-uwp-windows-msvc]
-rustflags = ["-C", "target-cpu=x86-64-v3"]
+rustflags = ["-C", "target-cpu=x86-64-v3", "-Z", "tune-cpu=znver2"]

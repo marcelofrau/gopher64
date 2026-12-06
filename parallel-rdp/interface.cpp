@@ -22,7 +22,22 @@
 extern "C" PFN_vkGetInstanceProcAddr g64_uwp_dozen_loader();
 extern "C" void gopher64_uwp_log_native(const char *message);
 extern "C" void g64_uwp_install_granite_logger();
+extern "C" uint8_t G64_UWP_RDRAM_SYNC_ACTIVE;
+extern "C" uint64_t G64_UWP_RDRAM_DIRTY_PAGES[32];
 static bool g64_first_swapchain_frame = false;
+
+static inline void g64_uwp_rdram_clear_dirty() {
+  G64_UWP_RDRAM_SYNC_ACTIVE = 0;
+  std::memset(G64_UWP_RDRAM_DIRTY_PAGES, 0, sizeof(G64_UWP_RDRAM_DIRTY_PAGES));
+}
+
+static inline void g64_uwp_rdram_mark_dirty(uint32_t offset8, uint32_t end8) {
+  if (end8 <= offset8) return;
+  const uint32_t p0 = offset8 >> 9;
+  const uint32_t p1 = std::min<uint32_t>((end8 - 1) >> 9, 2047u);
+  for (uint32_t p = p0; p <= p1; ++p)
+    G64_UWP_RDRAM_DIRTY_PAGES[p >> 6] |= (uint64_t(1) << (p & 63));
+}
 #endif
 
 #ifdef _WIN32
@@ -364,6 +379,9 @@ void rdp_idle() {
 #endif
   sync_signal = 0;
   rdram_dirty.assign(gfx_info.RDRAM_SIZE >> 3, false);
+#ifdef GOPHER64_UWP
+  g64_uwp_rdram_clear_dirty();
+#endif
 }
 
 static void rdp_new_processor() {
@@ -398,6 +416,9 @@ static void rdp_new_processor() {
 
   sync_signal = 0;
   rdram_dirty.assign(gfx_info.RDRAM_SIZE >> 3, false);
+#ifdef GOPHER64_UWP
+  g64_uwp_rdram_clear_dirty();
+#endif
 }
 
 static ImageHandle create_message_image(Vulkan::Device &device, int width,
@@ -555,6 +576,7 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
 
 // UWP-PORT: log raw versus Granite storage features before RDP construction (D-07).
 #ifdef GOPHER64_UWP
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
   Util::register_thread_index(1);
   wsi->get_device().init_frame_contexts(3);
   g64_uwp_log_storage_features(vkGetPhysicalDeviceFeatures2,
@@ -1073,6 +1095,9 @@ void rdp_check_framebuffers(uint32_t address, uint32_t length) {
 #endif
       rdram_dirty.assign(gfx_info.RDRAM_SIZE >> 3, false);
       sync_signal = 0;
+#ifdef GOPHER64_UWP
+      g64_uwp_rdram_clear_dirty();
+#endif
     }
   }
 }
@@ -1248,6 +1273,9 @@ uint64_t rdp_process_commands() {
             static_cast<uint32_t>(rdram_dirty.size()));
         std::fill(rdram_dirty.begin() + offset_address,
                   rdram_dirty.begin() + end_addr, true);
+#ifdef GOPHER64_UWP
+        g64_uwp_rdram_mark_dirty(offset_address, end_addr);
+#endif
       }
 
       if (rdp_device.frame_buffer_info.depth_buffer_enabled) {
@@ -1270,6 +1298,9 @@ uint64_t rdp_process_commands() {
               static_cast<uint32_t>(rdram_dirty.size()));
           std::fill(rdram_dirty.begin() + offset_address,
                     rdram_dirty.begin() + end_addr, true);
+#ifdef GOPHER64_UWP
+          g64_uwp_rdram_mark_dirty(offset_address, end_addr);
+#endif
         }
       }
     } break;
@@ -1294,6 +1325,9 @@ uint64_t rdp_process_commands() {
             static_cast<uint32_t>(rdram_dirty.size()));
         std::fill(rdram_dirty.begin() + offset_address,
                   rdram_dirty.begin() + end_addr, true);
+#ifdef GOPHER64_UWP
+        g64_uwp_rdram_mark_dirty(offset_address, end_addr);
+#endif
       }
     } break;
     case RDP::Op::LoadBlock: {
@@ -1317,6 +1351,9 @@ uint64_t rdp_process_commands() {
             static_cast<uint32_t>(rdram_dirty.size()));
         std::fill(rdram_dirty.begin() + offset_address,
                   rdram_dirty.begin() + end_addr, true);
+#ifdef GOPHER64_UWP
+        g64_uwp_rdram_mark_dirty(offset_address, end_addr);
+#endif
       }
     } break;
     case RDP::Op::SetColorImage:
@@ -1356,6 +1393,9 @@ uint64_t rdp_process_commands() {
     } break;
     case RDP::Op::SyncFull:
       sync_signal = processor->signal_timeline();
+#ifdef GOPHER64_UWP
+      G64_UWP_RDRAM_SYNC_ACTIVE = (sync_signal != 0) ? 1 : 0;
+#endif
 
       interrupt_timer = rdp_device.region / 2;
       if (interrupt_timer == 0)

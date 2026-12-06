@@ -1,7 +1,56 @@
-// UWP-PORT: diagnostics counters shared with the native host heartbeat (D-07).
-use std::sync::atomic::{AtomicU64, Ordering};
+// UWP-PORT: diagnostics counters & L1D-resident RDRAM dirty-page bitset shared with native (D-07).
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static VI_PULSES: AtomicU64 = AtomicU64::new(0);
+
+// 256-byte bitset covering 8 MiB of RDRAM in 4 KiB pages (32 * 64 = 2048 pages).
+// Lets Rust's `check_framebuffers` skip the C++ FFI + 128 KiB `std::vector<bool>` scan on clean pages.
+#[unsafe(no_mangle)]
+pub static G64_UWP_RDRAM_SYNC_ACTIVE: AtomicBool = AtomicBool::new(false);
+#[unsafe(no_mangle)]
+pub static G64_UWP_RDRAM_DIRTY_PAGES: [AtomicU64; 32] = {
+    const ZERO: AtomicU64 = AtomicU64::new(0);
+    [ZERO; 32]
+};
+
+#[inline(always)]
+pub fn rdram_range_may_be_dirty(address: u32, length: u32) -> bool {
+    if !G64_UWP_RDRAM_SYNC_ACTIVE.load(Ordering::Relaxed) || length == 0 {
+        return false;
+    }
+    let start_page = (address >> 12) as usize;
+    if start_page >= 2048 {
+        return false;
+    }
+    let end_page = (address.saturating_add(length - 1) >> 12).min(2047) as usize;
+    let start_word = start_page >> 6;
+    let end_word = end_page >> 6;
+    if start_word == end_word {
+        let count = end_page - start_page + 1;
+        let mask = if count >= 64 {
+            u64::MAX
+        } else {
+            ((1u64 << count) - 1) << (start_page & 63)
+        };
+        return (G64_UWP_RDRAM_DIRTY_PAGES[start_word].load(Ordering::Relaxed) & mask) != 0;
+    }
+    let first_mask = u64::MAX << (start_page & 63);
+    if (G64_UWP_RDRAM_DIRTY_PAGES[start_word].load(Ordering::Relaxed) & first_mask) != 0 {
+        return true;
+    }
+    for word in &G64_UWP_RDRAM_DIRTY_PAGES[(start_word + 1)..end_word] {
+        if word.load(Ordering::Relaxed) != 0 {
+            return true;
+        }
+    }
+    let last_bits = (end_page & 63) + 1;
+    let last_mask = if last_bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << last_bits) - 1
+    };
+    (G64_UWP_RDRAM_DIRTY_PAGES[end_word].load(Ordering::Relaxed) & last_mask) != 0
+}
 
 /// Called once per vertical interrupt. Read by the C++ heartbeat (g64_diag.cpp).
 pub fn note_vi_pulse() {

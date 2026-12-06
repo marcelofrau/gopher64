@@ -55,6 +55,7 @@ struct G64Audio {
     size_t ring_head = 0; // read position
     size_t ring_tail = 0; // write position
     size_t ring_count = 0; // samples currently stored
+    std::atomic<size_t> ring_count_atomic{0}; // lock-free mirror for g64_audio_queued()
 
     // Fractional read cursor for linear resampling.
     double resample_pos = 0.0;
@@ -80,53 +81,57 @@ struct G64Audio {
 // --- ring helpers (call with mutex held) -----------------------------------
 namespace {
 
+constexpr size_t kRingCap = 32768; // power-of-2 (~0.51 s at 32 kHz stereo); enables mask indexing
+constexpr size_t kRingMask = kRingCap - 1;
+
 void ring_push(G64Audio *a, const int16_t *src, size_t samples) {
-    const size_t cap = a->ring.size();
-    if (cap == 0) {
+    if (a->ring.size() != kRingCap || samples == 0) {
         return;
     }
-    // Drop oldest if overflowing, to bound latency (the emulator also limits via queued()).
-    if (samples > cap) {
-        a->overflow_samples += samples - cap;
-        src += (samples - cap);
-        samples = cap;
+    if (samples > kRingCap) {
+        a->overflow_samples += samples - kRingCap;
+        src += (samples - kRingCap);
+        samples = kRingCap;
     }
-    if (samples > cap - a->ring_count) {
-        a->overflow_samples += samples - (cap - a->ring_count);
+    const size_t free_space = kRingCap - a->ring_count;
+    if (samples > free_space) {
+        const size_t drop = samples - free_space;
+        a->overflow_samples += drop;
+        a->ring_head = (a->ring_head + drop) & kRingMask;
+        a->ring_count -= drop;
     }
-    for (size_t i = 0; i < samples; ++i) {
-        a->ring[a->ring_tail] = src[i];
-        a->ring_tail = (a->ring_tail + 1) % cap;
-        if (a->ring_count == cap) {
-            a->ring_head = (a->ring_head + 1) % cap; // overwrite oldest
-        } else {
-            a->ring_count++;
-        }
+    const size_t first = (kRingCap - a->ring_tail) < samples ? (kRingCap - a->ring_tail) : samples;
+    std::memcpy(a->ring.data() + a->ring_tail, src, first * sizeof(int16_t));
+    if (samples > first) {
+        std::memcpy(a->ring.data(), src + first, (samples - first) * sizeof(int16_t));
     }
+    a->ring_tail = (a->ring_tail + samples) & kRingMask;
+    a->ring_count += samples;
+    a->ring_count_atomic.store(a->ring_count, std::memory_order_relaxed);
 }
 
 // Read one interleaved stereo frame (2 samples) at integer offset `frame` from head, without
 // consuming. Returns false if not enough data.
 bool ring_peek_frame(const G64Audio *a, size_t frame, int16_t &l, int16_t &r) {
-    const size_t cap = a->ring.size();
     const size_t sample_index = frame * 2;
     if (sample_index + 1 >= a->ring_count) {
         return false;
     }
-    l = a->ring[(a->ring_head + sample_index) % cap];
-    r = a->ring[(a->ring_head + sample_index + 1) % cap];
+    const size_t idx = (a->ring_head + sample_index) & kRingMask;
+    l = a->ring[idx];
+    r = a->ring[(idx + 1) & kRingMask];
     return true;
 }
 
 // Consume `frames` stereo frames from the head.
 void ring_consume_frames(G64Audio *a, size_t frames) {
-    const size_t cap = a->ring.size();
     size_t samples = frames * 2;
     if (samples > a->ring_count) {
         samples = a->ring_count;
     }
-    a->ring_head = (a->ring_head + samples) % cap;
+    a->ring_head = (a->ring_head + samples) & kRingMask;
     a->ring_count -= samples;
+    a->ring_count_atomic.store(a->ring_count, std::memory_order_relaxed);
 }
 
 } // namespace
@@ -264,8 +269,8 @@ G64Audio *g64_audio_open(int freq, int channels) {
     a->channels = channels;
     a->callback = new G64Audio::VoiceCallback(*a);
 
-    // ~0.5 s of stereo samples; bounds latency and absorbs jitter.
-    a->ring.assign(static_cast<size_t>(freq) * channels / 2, 0);
+    // Fixed power-of-2 ring (~0.51 s at 32 kHz stereo); bounds latency and avoids modulo ops.
+    a->ring.assign(kRingCap, 0);
     a->buffers.resize(kBufferCount);
     for (auto &b : a->buffers) {
         b.assign(kFramesPerBuffer * 2, 0);
@@ -357,8 +362,7 @@ int g64_audio_queued(G64Audio *audio) {
     if (audio == nullptr) {
         return 0;
     }
-    std::lock_guard<std::mutex> lock(audio->mutex);
-    return static_cast<int>(audio->ring_count * sizeof(int16_t));
+    return static_cast<int>(audio->ring_count_atomic.load(std::memory_order_relaxed) * sizeof(int16_t));
 }
 
 int g64_audio_set_format(G64Audio *audio, int freq, int channels) {

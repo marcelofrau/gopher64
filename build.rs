@@ -163,6 +163,9 @@ fn main() {
             if uwp_release {
                 b.define("NDEBUG", None);
             }
+            if arch == "x86_64" {
+                b.flag("-mtune=znver2");
+            }
             b.flag("/FIuwp/compat/g64_uwp_compat.h");
         }
 
@@ -177,6 +180,9 @@ fn main() {
             .define("_XBOX_UWP", None);
         if uwp_release {
             xaudio_build.define("NDEBUG", None);
+        }
+        if arch == "x86_64" {
+            xaudio_build.flag("-mtune=znver2");
         }
         xaudio_build
             .file("uwp/audio/g64_xaudio2.cpp")

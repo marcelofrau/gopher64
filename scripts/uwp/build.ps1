@@ -58,6 +58,7 @@ if ($LASTEXITCODE) { throw "Cargo links generation failed ($LASTEXITCODE)." }
 $cargoProfile = if ($Configuration -eq 'Release') { 'release' } else { 'dev' }
 $cargoArgs = @(
     'rustc', '--locked', '--lib',
+    '--crate-type', 'staticlib',
     '--target', 'x86_64-uwp-windows-msvc',
     '--no-default-features',
     '-Z', 'build-std=std,panic_abort',
@@ -65,9 +66,13 @@ $cargoArgs = @(
     '--config', "profile.$cargoProfile.panic='abort'"
 )
 if ($Configuration -eq 'Release') {
-    $cargoArgs += @('--release', '--config', 'profile.release.codegen-units=1')
+    $cargoArgs += @(
+        '--release',
+        '--config', 'profile.release.codegen-units=1',
+        '--config', "profile.release.lto='fat'"
+    )
 }
-$cargoArgs += @('--', '--crate-type', 'staticlib', '--print', 'native-static-libs')
+$cargoArgs += @('--', '--print', 'native-static-libs')
 
 $previousBootstrap = $env:RUSTC_BOOTSTRAP
 $previousLib = $env:LIB

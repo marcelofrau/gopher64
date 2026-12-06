@@ -346,7 +346,13 @@ pub fn process_rdp_list() -> u64 {
     unsafe { rdp_process_commands() }
 }
 
+#[inline(always)]
 pub fn check_framebuffers(address: u32, length: u32) {
+    // UWP-PORT: L1D-resident 256-byte dirty-page fast-path avoids crossing FFI on clean pages (D-07).
+    #[cfg(target_vendor = "uwp")]
+    if !crate::ui::uwp::diag::rdram_range_may_be_dirty(address, length) {
+        return;
+    }
     unsafe { rdp_check_framebuffers(address, length) }
 }
 
