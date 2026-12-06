@@ -1501,3 +1501,53 @@ below. Never delete history.
   `CommandRing` multi-thread stability, audio underrun/shutdown stability, and shell fixes (`4e9ceb1`);
   requires user F5.
 
+## 2026-12-06 - YODA: Baseline tags + Carbon perf batches 1 (gopher64 CPU) & 2 (`../mesa-uwp` Dozen)
+
+- **Live Xbox verification of `cae2b6b` (`pkg=0.2531.1273.43867`):**
+  - SM64 `2x` (`Sharp Bilinear`, `VSync=On`, busy Bob-omb Battlefield `845 cmds/frame`): **60.0 VI/s**,
+    **0/120 slow frames > 20 ms**, `frame_total=16.79 ms` (max `18.59 ms`), `rdp_cmd=0.43 ms` (down
+    10x from `4.33 ms`), `present=2.96 ms`, `rdp_sync=0.00 ms`.
+  - SM64 `1x` during dialog boxes (`1421 cmds/frame`): dropped to `48.5 VI/s` because `rdp_sync`
+    (`staging_readback` CPU read on `WRITE_COMBINE`) spiked to `3.58 ms avg / 8.30 ms p95 / 10.49 ms max`.
+  - Cruis'n USA `1x` (`52 VI/s`, `cpu/pacing=17.21 ms avg / 26.42 ms p95`) and `2x` (`37.2 VI/s`,
+    `cpu/pacing=18.57 ms`): pure CPU-interpreter ceiling on Zen 2 (`GPU/Dozen = 4.16 ms`).
+- **Safety tags created (local, unpushed):**
+  - `gopher64`: `uwp-pre-perf-batch-20261206` (at `cae2b6b`).
+  - `../mesa-uwp`: `gopher64-pre-perf-batch-20261206` (at `0dba19b733d`).
+- **Batch 1 — `gopher64` (`1334c6e`, from Carbon #2 CPU audit):**
+  - `scripts/uwp/build.ps1`: moved `--crate-type staticlib` before `--` and set
+    `profile.release.lto='fat'` (previously Cargo disabled LTO silently because `rlib` was in `Cargo.toml`).
+  - `.cargo/config.toml` + `build.rs` + `uwp/gopher64-uwp.vcxproj`: added `-Z tune-cpu=znver2`
+    (Rust), `-mtune=znver2` (`clang-cl` x86_64), and `/arch:AVX2` (host Release), keeping `x86-64-v3`
+    ISA compatibility for Intel PCs.
+  - `src/ui/uwp/diag.rs` + `src/ui/video.rs` + `parallel-rdp/interface.cpp`: added a 256-byte
+    L1D-resident 4 KiB dirty-page bitset (`G64_UWP_RDRAM_DIRTY_PAGES[32]`) + `G64_UWP_RDRAM_SYNC_ACTIVE`
+    fast-path in `check_framebuffers` to bypass FFI and the 128 KiB `std::vector<bool>` scan on clean
+    pages, plus `SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST)` on the emulator thread.
+  - `uwp/audio/g64_xaudio2.cpp`: switched ring buffer to power-of-2 `32768` with `std::memcpy` in
+    `ring_push` and lock-free `ring_count_atomic` for `g64_audio_queued()`.
+- **Batch 2 — `../mesa-uwp` (`533a26e1dd8` on `gopher64/dzn-xbox`, from Carbon #1 Mesa audit):**
+  - `src/microsoft/vulkan/dzn_device.c`: dropped `VK_MEMORY_PROPERTY_HOST_COHERENT_BIT` from Memory
+    Type 2 (`HOST_CACHED`) under `_XBOX_UWP`, enabled `allow_write_back = true` (keeping
+    `cache_coherent_uma = false` so uploads/`hidden_rdram`/`tmem` stay `WRITE_COMBINE` while
+    `staging_readback` gets `WRITE_BACK`), implemented `dzn_FlushMappedMemoryRanges` /
+    `dzn_InvalidateMappedMemoryRanges` with 64-byte `_mm_clflush` + `_mm_mfence()`, and gated
+    `EXT_external_memory_host = false` on `_XBOX_UWP`.
+  - `src/microsoft/vulkan/dzn_sync.c`: fast-path `GetCompletedValue()` check before waiting +
+    `__declspec(thread)` reusable Win32 event handle in `dzn_sync_wait`.
+  - `src/microsoft/vulkan/dzn_cmd_buffer.c`: under `_XBOX_UWP`, dropped global `ALIASING(NULL, NULL)`
+    and redundant per-buffer UAV barriers when a global NULL UAV barrier was already emitted.
+  - `src/vulkan/wsi/wsi_common_win32.cpp`: stripped `VK_PRESENT_MODE_IMMEDIATE_KHR` and
+    `ALLOW_TEARING` flags under `_XBOX_UWP`.
+- **Artifacts & Tests on YODA:**
+  - Previous `vulkan_dzn.dll` (`282DC5F2...`) backed up to `out/uwp-dozen/vulkan_dzn.282DC5F2.bak`.
+  - New `out/uwp-dozen/vulkan_dzn.dll` SHA-256: `9FFA84CF0A3ABD1DF4F78E8D95B37C136A5B3988965D54F634D34158CDA3C2F8`.
+  - `scripts/uwp/tests/dozen-storage.tests.ps1` (`DZN_DEBUG=no16bit,nobindless,legacycaps`): **PASS**.
+  - `scripts/uwp/build.ps1 -Configuration Release -SkipDependencies`: **PASS** (`lto='fat'`, `znver2`).
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies -SkipRust -DozenDir out/uwp-dozen`:
+    **PASS** (0 errors, `audit-imports.ps1` clean, package `0.2531.1360.29254`).
+  - `rustfmt --edition 2024 --check` on `src/ui/uwp/diag.rs`, `src/ui/video.rs`, `build.rs`: **PASS**.
+- **Untested:** live Xbox F5 verification of Batch 1 + Batch 2 (`R-02` self-test with `WRITE_BACK`
+  readback, SM64 dialog `rdp_sync` drop, Cruis'n USA / GoldenEye CPU gain, framebuffer effects with
+  256 B dirty-page fast-path); requires user F5.
+
