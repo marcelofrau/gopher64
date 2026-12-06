@@ -219,7 +219,7 @@ impl Config {
             video: Video {
                 upscale: 1,
                 #[cfg(target_vendor = "uwp")]
-                scaling_filter: 0,
+                scaling_filter: 2,
                 ssaa: false,
                 integer_scaling: false,
                 fullscreen: false,

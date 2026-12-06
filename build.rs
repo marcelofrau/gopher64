@@ -148,6 +148,7 @@ fn main() {
     // with clang-cl, force-including the compat header, and without LTO bitcode (the host
     // links the staticlib, not rust-lld). See docs/xbox-port/05 §7. (D-14)
     if uwp {
+        let uwp_release = std::env::var("PROFILE").as_deref() == Ok("release");
         rdp_build.file("uwp/compat/dozen_loader.cpp");
         rdp_build.file("uwp/compat/g64_granite_log.cpp");
         rdp_build.file("uwp/compat/g64_diag.cpp");
@@ -159,17 +160,25 @@ fn main() {
             b.define("GOPHER64_UWP", None);
             b.define("WINAPI_FAMILY", "WINAPI_FAMILY_APP");
             b.define("_XBOX_UWP", None);
+            if uwp_release {
+                b.define("NDEBUG", None);
+            }
             b.flag("/FIuwp/compat/g64_uwp_compat.h");
         }
 
         // UWP-PORT: XAudio2 backend replacing SDL's deadlocking WASAPI path. (D-08)
-        cc::Build::new()
+        let mut xaudio_build = cc::Build::new();
+        xaudio_build
             .cpp(true)
             .std("c++20")
             .flag(opt_flag)
             .define("GOPHER64_UWP", None)
             .define("WINAPI_FAMILY", "WINAPI_FAMILY_APP")
-            .define("_XBOX_UWP", None)
+            .define("_XBOX_UWP", None);
+        if uwp_release {
+            xaudio_build.define("NDEBUG", None);
+        }
+        xaudio_build
             .file("uwp/audio/g64_xaudio2.cpp")
             .compile("g64_xaudio2");
         println!("cargo:rustc-link-lib=xaudio2");

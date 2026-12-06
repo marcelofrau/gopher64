@@ -34,12 +34,35 @@ unsafe extern "system" {
     fn CloseHandle(handle: Handle) -> i32;
 }
 
-/// Sleep for approximately `dur`, with sub-millisecond accuracy. Spins the last ~1 ms.
+struct CachedTimer(Handle);
+
+impl Drop for CachedTimer {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static WAIT_TIMER: CachedTimer = CachedTimer(unsafe {
+        CreateWaitableTimerExW(
+            std::ptr::null(),
+            std::ptr::null(),
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS,
+        )
+    });
+}
+
+/// Sleep for approximately `dur`, with sub-millisecond accuracy. Spins the last ~1.8 ms.
 pub fn precise_sleep(dur: std::time::Duration) {
     let start = std::time::Instant::now();
 
-    // Leave a short spin tail so wake-up jitter does not overshoot the deadline.
-    const SPIN_TAIL: std::time::Duration = std::time::Duration::from_micros(1000);
+    // Leave a short spin tail so Xbox wake-up jitter does not overshoot the deadline.
+    const SPIN_TAIL: std::time::Duration = std::time::Duration::from_micros(1800);
     if dur > SPIN_TAIL {
         let wait = dur - SPIN_TAIL;
         if !wait.is_zero() {
@@ -54,25 +77,22 @@ pub fn precise_sleep(dur: std::time::Duration) {
 }
 
 fn wait_on_timer(dur: std::time::Duration) {
-    unsafe {
-        let timer = CreateWaitableTimerExW(
-            std::ptr::null(),
-            std::ptr::null(),
-            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            TIMER_ALL_ACCESS,
-        );
-        if timer.is_null() {
-            // Fall back to std sleep if the timer could not be created.
-            std::thread::sleep(dur);
-            return;
+    let waited = WAIT_TIMER.with(|timer| {
+        if timer.0.is_null() {
+            return false;
         }
         // Negative due time = relative, in 100-ns units.
         let due: i64 = -((dur.as_nanos() / 100) as i64);
-        if SetWaitableTimer(timer, &due, 0, std::ptr::null(), std::ptr::null(), 0) != 0 {
-            WaitForSingleObject(timer, INFINITE);
-        } else {
-            std::thread::sleep(dur);
+        unsafe {
+            if SetWaitableTimer(timer.0, &due, 0, std::ptr::null(), std::ptr::null(), 0) != 0 {
+                WaitForSingleObject(timer.0, INFINITE);
+                true
+            } else {
+                false
+            }
         }
-        CloseHandle(timer);
+    });
+    if !waited {
+        std::thread::sleep(dur);
     }
 }

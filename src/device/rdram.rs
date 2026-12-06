@@ -26,11 +26,24 @@ const RDRAM_ALIGNMENT: usize = 64 * 1024;
 // postcard savestate encoding is preserved (see the round-trip test below). This applies to all
 // platforms and should be proposed upstream by hand; tracked under "Fidelity deviations requiring
 // ongoing review" in docs/xbox-port/00-upstream-fidelity-rules.md.
-#[derive(Default)]
 pub struct AlignedRdram {
-    storage: Vec<u8>,
-    offset: usize,
+    _storage: Vec<u8>,
+    ptr: std::ptr::NonNull<u8>,
     len: usize,
+}
+
+// SAFETY: AlignedRdram uniquely owns `_storage`, and `ptr..ptr+len` always points inside it.
+unsafe impl Send for AlignedRdram {}
+unsafe impl Sync for AlignedRdram {}
+
+impl Default for AlignedRdram {
+    fn default() -> Self {
+        Self {
+            _storage: Vec::new(),
+            ptr: std::ptr::NonNull::dangling(),
+            len: 0,
+        }
+    }
 }
 
 impl AlignedRdram {
@@ -39,15 +52,17 @@ impl AlignedRdram {
             return Self::default();
         }
         // Keep the original Vec allocation so it is freed with its original layout.
-        let storage = vec![
+        let mut storage = vec![
             0;
             len.checked_add(RDRAM_ALIGNMENT - 1)
                 .expect("RDRAM size overflow")
         ];
         let offset = storage.as_ptr().align_offset(RDRAM_ALIGNMENT);
+        // SAFETY: `offset + len <= storage.len()` by construction above.
+        let ptr = unsafe { std::ptr::NonNull::new_unchecked(storage.as_mut_ptr().add(offset)) };
         Self {
-            storage,
-            offset,
+            _storage: storage,
+            ptr,
             len,
         }
     }
@@ -56,14 +71,18 @@ impl AlignedRdram {
 impl Deref for AlignedRdram {
     type Target = [u8];
 
+    #[inline(always)]
     fn deref(&self) -> &[u8] {
-        &self.storage[self.offset..self.offset + self.len]
+        // SAFETY: `ptr..ptr+len` is valid for reads for the lifetime of `self._storage`.
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
 }
 
 impl DerefMut for AlignedRdram {
+    #[inline(always)]
     fn deref_mut(&mut self) -> &mut [u8] {
-        &mut self.storage[self.offset..self.offset + self.len]
+        // SAFETY: `ptr..ptr+len` is valid for exclusive writes for the lifetime of `self._storage`.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
     }
 }
 

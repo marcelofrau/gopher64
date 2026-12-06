@@ -181,9 +181,12 @@ size_t G64Audio::resample_locked(int16_t *out, size_t frames) {
     ring_consume_frames(this, consumed);
     resample_pos -= static_cast<double>(consumed);
 
-    // Zero-fill the tail on underrun.
+    // Zero-fill the tail on underrun and mirror upstream's -0.0005 drift nudge down so
+    // freq_ratio cannot stay ratcheted at 1.005 indefinitely.
     if (produced < frames) {
         std::memset(out + produced * 2, 0, (frames - produced) * 2 * sizeof(int16_t));
+        const float next = freq_ratio - 0.0005f;
+        freq_ratio = next < 0.995f ? 0.995f : next;
     }
     underrun_frames += frames - produced;
     return produced;
@@ -438,9 +441,33 @@ void g64_audio_close(G64Audio *audio) {
     if (audio == nullptr) {
         return;
     }
+    // Detach COM voices under the lock, then tear them down outside the lock so
+    // DestroyVoice() cannot AB-BA deadlock with OnBufferEnd() waiting on audio->mutex.
+    IXAudio2SourceVoice *source = nullptr;
+    IXAudio2MasteringVoice *mastering = nullptr;
+    IXAudio2 *engine = nullptr;
+    audio->running.store(false, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lock(audio->mutex);
-        audio->release_locked();
+        source = audio->source;
+        mastering = audio->mastering;
+        engine = audio->engine;
+        audio->source = nullptr;
+        audio->mastering = nullptr;
+        audio->engine = nullptr;
+        audio->in_flight.fill(false);
+        audio->next_buffer = 0;
+    }
+    if (source != nullptr) {
+        source->Stop(0);
+        source->FlushSourceBuffers();
+        source->DestroyVoice();
+    }
+    if (mastering != nullptr) {
+        mastering->DestroyVoice();
+    }
+    if (engine != nullptr) {
+        engine->Release();
     }
     delete audio->callback;
     delete audio;

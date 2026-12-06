@@ -151,6 +151,7 @@ struct ProbeRequest {
 };
 std::mutex req_mutex;
 std::condition_variable req_cv;
+std::atomic<bool> req_pending{false};
 ProbeRequest pending_req;
 
 void log_fmt(const char *format, unsigned long long a, unsigned long long b) {
@@ -162,9 +163,10 @@ void log_fmt(const char *format, unsigned long long a, unsigned long long b) {
 int get_blit_mode() {
   int mode = live_blit_mode.load();
   if (mode >= 0) return mode;
-  const char *value = std::getenv("G64_PRESENT_COPY");
+  char val[16] = {};
+  const DWORD n = GetEnvironmentVariableA("G64_PRESENT_COPY", val, sizeof(val));
   // Default 0 (direct): 2026-12-03 live probe proved RTV->SRV blit is clean (0 mismatches).
-  const int initial = (value && std::strcmp(value, "1") == 0) ? 1 : 0;
+  const int initial = (n == 1 && val[0] == '1') ? 1 : 0;
   int expected = -1;
   if (live_blit_mode.compare_exchange_strong(expected, initial)) {
     gopher64_uwp_log_native(initial ? "present-copy: on (G64_PRESENT_COPY=1)"
@@ -1160,6 +1162,7 @@ void g64_uwp_perf_add_rdp_sync(uint64_t start_qpc) {
 void g64_uwp_probe_tick(Vulkan::Device &device, RDP::CommandProcessor &processor,
                         const RDP::ScanoutOptions &options, const Vulkan::ImageHandle &blit_src,
                         Vulkan::Program *program, const uint8_t *rdram, uint32_t rdram_size) {
+  if (!req_pending.load(std::memory_order_acquire)) return;
   std::unique_lock<std::mutex> lock(req_mutex);
   if (!pending_req.active || pending_req.done) return;
   const std::string kind = pending_req.kind;
@@ -1512,9 +1515,11 @@ int g64_uwp_probe_exec(const char *kind, const char *arg, uint32_t offset, uint3
   pending_req.arg = arg ? arg : "";
   pending_req.offset = offset;
   pending_req.len = len;
+  req_pending.store(true, std::memory_order_release);
 
   const bool finished = req_cv.wait_for(lock, std::chrono::milliseconds(3000),
                                         [] { return pending_req.done; });
+  req_pending.store(false, std::memory_order_release);
   if (!finished) {
     pending_req.active = false;
     return -1; // timeout / no active game frame

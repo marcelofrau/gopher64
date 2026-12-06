@@ -21,6 +21,11 @@ inline const char* g64_uwp_rdp_getenv(const char* name) {
         return "1";
     }
     if (g64_uwp_disable_subgroup && std::strcmp(name, "PARALLEL_RDP_SUBGROUP") == 0) return "0";
+    if (std::strcmp(name, "PARALLEL_RDP_SINGLE_THREADED_COMMAND") == 0) {
+        char ov[8] = {};
+        if (GetEnvironmentVariableA("G64_SINGLE_THREADED_RDP", ov, sizeof(ov)) == 1 && ov[0] == '1') return "1";
+        return "0";
+    }
     if (std::strcmp(name, "PARALLEL_RDP_ALLOW_EXTERNAL_HOST") == 0)
         return "0";
 

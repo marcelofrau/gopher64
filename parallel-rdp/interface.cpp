@@ -18,6 +18,7 @@
 #include "../uwp/compat/rdp_environment.h"
 #include "../uwp/compat/g64_diag.h"
 #include "../uwp/compat/g64_sharp_bilinear_spirv.h"
+#include "thread_id.hpp"
 extern "C" PFN_vkGetInstanceProcAddr g64_uwp_dozen_loader();
 extern "C" void gopher64_uwp_log_native(const char *message);
 extern "C" void g64_uwp_install_granite_logger();
@@ -536,7 +537,13 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
     rdp_close();
     return false;
   }
+#ifdef GOPHER64_UWP
+  // UWP-PORT: 2 Granite thread slots (slot 0 = CommandRing worker, slot 1 = emulator thread)
+  // plus 3 PerFrame contexts so CPU does not stall on frame N-1 GPU fences. (D-07)
+  if (!wsi->init_simple(2, handles)) {
+#else
   if (!wsi->init_simple(1, handles)) {
+#endif
     LOGE("Failed to init parallel-rdp.\n");
 // UWP-PORT: Dozen WSI integration and native logging (D-07)
 #ifdef GOPHER64_UWP
@@ -548,6 +555,8 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
 
 // UWP-PORT: log raw versus Granite storage features before RDP construction (D-07).
 #ifdef GOPHER64_UWP
+  Util::register_thread_index(1);
+  wsi->get_device().init_frame_contexts(3);
   g64_uwp_log_storage_features(vkGetPhysicalDeviceFeatures2,
                                wsi->get_device().get_physical_device(),
                                wsi->get_device().get_device_features().device_api_core_version,
@@ -626,11 +635,11 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
 // UWP-PORT: FPS OSD toggle via G64_SHOW_FPS (default on) + startup hotkey toast (D-07, D-12)
 #ifdef GOPHER64_UWP
   {
-    const char *show_fps = std::getenv("G64_SHOW_FPS");
+    const char *show_fps = g64_uwp_rdp_getenv("G64_SHOW_FPS");
     display_fps = !(show_fps && show_fps[0] == '0');
   }
   {
-    const char *title = std::getenv("G64_GAME_TITLE");
+    const char *title = g64_uwp_rdp_getenv("G64_GAME_TITLE");
     std::string hint = (title && *title) ? (std::string(title) + "\n") : std::string();
     hint += "View: Menu  |  View + LB/RB: Save / Load";
     messages.push(Message{hint, static_cast<uint64_t>(MESSAGE_LONG), Vulkan::ImageHandle()});

@@ -64,7 +64,9 @@ $cargoArgs = @(
     '--config', (Join-Path $repoRoot '.cargo/uwp-links.toml'),
     '--config', "profile.$cargoProfile.panic='abort'"
 )
-if ($Configuration -eq 'Release') { $cargoArgs += '--release' }
+if ($Configuration -eq 'Release') {
+    $cargoArgs += @('--release', '--config', 'profile.release.codegen-units=1')
+}
 $cargoArgs += @('--', '--crate-type', 'staticlib', '--print', 'native-static-libs')
 
 $previousBootstrap = $env:RUSTC_BOOTSTRAP

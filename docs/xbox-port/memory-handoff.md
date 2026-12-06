@@ -1463,3 +1463,41 @@ below. Never delete history.
   and D-pad grid scrolling; MSIX rebuild deferred until Carbon's background performance audit
   completes.
 
+## 2026-12-06 - YODA: Xbox performance & stability optimization batch (Carbon audit)
+
+- **Intent:** recover frame time on Xbox Series (especially `2x` Bob-omb Battlefield 47.6 VI/s and
+  heavy `1x` 49 VI/s) and fix port-induced audio/shutdown bugs identified by Carbon's read-only audit.
+- **Changes:**
+  - `uwp/compat/rdp_environment.h` + `parallel-rdp/interface.cpp`:
+    - Enabled multi-threaded `CommandRing` worker on UWP (`PARALLEL_RDP_SINGLE_THREADED_COMMAND=0`,
+      with `G64_SINGLE_THREADED_RDP=1` escape hatch), `wsi->init_simple(2, handles)`, and
+      `Util::register_thread_index(1)` on the emulator thread (slot 0 = `CommandRing`, slot 1 = emulator).
+    - Enabled 3 `PerFrame` contexts (`wsi->get_device().init_frame_contexts(3)`) to avoid stalling
+      on frame `N-1` GPU fences in `wsi->begin_frame()`.
+    - Replaced `std::getenv` in UWP `rdp_init` (`G64_SHOW_FPS`, `G64_GAME_TITLE`) with
+      `g64_uwp_rdp_getenv`.
+  - `scripts/uwp/build.ps1`: added `--config profile.release.codegen-units=1` for UWP Release staticlib.
+  - `build.rs`: defined `NDEBUG` on UWP Release C/C++ builds (`parallel-rdp`, `volk`, `rcheevos`, `g64_xaudio2`).
+  - `src/device/rdram.rs`: stored pre-aligned `NonNull<u8>` + `len` in `AlignedRdram` with
+    `#[inline(always)]` on `deref`/`deref_mut` to eliminate per-access bounds checks.
+  - `src/ui/uwp/time.rs`: cached waitable timer handle in a `thread_local!` (`CachedTimer`) and
+    bumped `SPIN_TAIL` to `1800` µs.
+  - `uwp/audio/g64_xaudio2.cpp`:
+    - Fixed AB-BA shutdown deadlock in `g64_audio_close` by detaching `source`/`mastering`/`engine`
+      under `audio->mutex` and calling `Stop`/`FlushSourceBuffers`/`DestroyVoice`/`Release` outside.
+    - Mirrored upstream `-0.0005` `freq_ratio` nudge down on underrun in `resample_locked` so ratio
+      cannot stay ratcheted at `1.005`.
+  - `uwp/compat/g64_diag.cpp`: added atomic `req_pending` fast-path in `g64_uwp_probe_tick` (zero
+    per-frame mutex lock when idle) and replaced `std::getenv("G64_PRESENT_COPY")` with
+    `GetEnvironmentVariableA`.
+  - `src/ui/config.rs`: set `Sharp Bilinear` (`2`) as default `scaling_filter` for fresh UWP
+    configs while keeping `#[serde(default)]` = `0` (`Nearest`) for old configs.
+- **Tests on YODA:**
+  - `scripts/uwp/build.ps1 -Configuration Release -SkipDependencies`: PASS (`codegen-units=1`, `NDEBUG`).
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies -SkipRust -DozenDir out/uwp-dozen`:
+    PASS (0 errors, 1 expected `APPX0006` warning, `audit-imports.ps1` clean, package `0.2531.1272.42728`).
+  - `rustfmt --edition 2024 --check`: clean on `src/device/rdram.rs`, `src/ui/uwp/time.rs`, `build.rs`.
+- **Untested:** live Xbox F5 verification of `1x` and `2x` SM64 Bob-omb Battlefield `/perf` gains,
+  `CommandRing` multi-thread stability, audio underrun/shutdown stability, and shell fixes (`4e9ceb1`);
+  requires user F5.
+
