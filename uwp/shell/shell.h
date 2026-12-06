@@ -152,6 +152,12 @@ private:
     // GameDetails editing state
     bool editing_description_ = false;
     char desc_buf_[1024] = {};
+    // Home details-card description vertical marquee & R-stick scroll state
+    std::string desc_scroll_key_;
+    float desc_scroll_y_ = 0.0f;
+    float desc_scroll_pause_ = 2.0f;
+    int desc_scroll_dir_ = 1;
+    float desc_manual_hold_ = 0.0f;
     // RetroAchievements & controller on-screen keyboard state
     int trophy_filter_ = 0;  // 0 = All, 1 = Unlocked, 2 = Locked
     OskTarget osk_target_ = OskTarget::None;

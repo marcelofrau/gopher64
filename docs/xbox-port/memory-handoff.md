@@ -1442,3 +1442,24 @@ below. Never delete history.
 - **Untested:** live Xbox F5 confirmation that `env.txt` is ignored and no VI BMP dumps happen on
   a fresh boot; `2x` optimization experiments remain pending.
 
+## 2026-12-06 - YODA: Shell fixes (MRC/Star Fox 64 covers, description marquee + R-Stick, grid focus bug)
+
+- **Changes:**
+  - `uwp/shell/metadata.cpp`: added CamelCase word splitting (e.g. `StarFox 64` -> `Star Fox 64`),
+    `"Multi "` -> `"Multi-"` hyphenation, and GoodN64/internal-header aliases (`MRC` /
+    `MRC - Multi Racing Championship` -> `MRC - Multi-Racing Championship`, `STARFOX64` -> `Star Fox 64`),
+    verified against Libretro `Named_Boxarts` HTTP 200 responses.
+  - `uwp/shell/shell.{h,cpp}`:
+    - Fixed game-grid D-pad scroll enlarging extra tiles: removed unconditional `ImGui::IsItemHovered()`
+      from tile focus (now only moves focus on active mouse motion, and suppresses stale focus on the
+      departing tile during `grid_moved_this_frame`).
+    - Added smooth vertical auto-marquee (2 s pause at top/bottom, 24 px/s) + on-demand R-Stick
+      vertical scroll (`ImGuiKey_GamepadRStickUp/Down`, 3 s auto-pause after manual input) + subtle
+      scrollbar indicator and `R-Stick: Scroll Description` footer hint on the Home details card.
+- **Tests on YODA:**
+  - `scripts/uwp/shell-preview.ps1`: PASS (`ra_test` passed; visually verified `shell-07-home.png`
+    and `shell-15-home-scrolled.png` showing single enlarged tile).
+- **Untested:** live Xbox F5 verification of MRC/Star Fox 64 cover refresh (`X`), R-Stick scrolling,
+  and D-pad grid scrolling; MSIX rebuild deferred until Carbon's background performance audit
+  completes.
+

@@ -362,6 +362,35 @@ std::vector<std::string> build_libretro_candidates(const Game& game) {
                 names.push_back(base.substr(0, sp) + " - " + base.substr(sp + 1));
             }
         }
+        // Split CamelCase words (e.g. "StarFox 64" -> "Star Fox 64", "WaveRace" -> "Wave Race").
+        {
+            std::string split;
+            split.reserve(base.size() + 4);
+            for (size_t i = 0; i < base.size(); ++i) {
+                if (i > 0 && std::islower(static_cast<unsigned char>(base[i - 1])) &&
+                    std::isupper(static_cast<unsigned char>(base[i]))) {
+                    split.push_back(' ');
+                }
+                split.push_back(base[i]);
+            }
+            if (split != base) names.push_back(split);
+        }
+        // Hyphenate "Multi " -> "Multi-" (e.g. "MRC - Multi Racing Championship" -> "MRC - Multi-Racing Championship").
+        if (const size_t mp = base.find("Multi "); mp != std::string::npos) {
+            std::string hyph = base;
+            hyph.replace(mp, 6, "Multi-");
+            names.push_back(hyph);
+        }
+        // Known GoodN64 / internal-header aliases whose No-Intro boxart uses a different canonical title.
+        {
+            const std::string low = to_lower_ascii(base);
+            if (low == "mrc" || low == "multi racing championship" || low == "multi-racing championship" ||
+                low == "mrc - multi racing championship") {
+                names.push_back("MRC - Multi-Racing Championship");
+            } else if (low == "starfox64" || low == "starfox 64") {
+                names.push_back("Star Fox 64");
+            }
+        }
 
         // Preferred region suffixes: USA & multi-language USA/Europe BEFORE Japan so US/EU ROMs never fall back to Japan boxart.
         static const char* const kUsaTags[] = {"(USA)", "(USA) (En,Fr)", "(USA) (En,Es)", "(USA) (En,Fr,Es)",

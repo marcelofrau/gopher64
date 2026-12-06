@@ -851,8 +851,14 @@ Action Shell::draw_games(float t, bool busy) {
             nav_focused_game_ = ~0ull;
             game_focus_pending_ = false;
         }
-        const bool nav_focused = ImGui::IsItemFocused();
-        const bool focused = nav_focused || ImGui::IsItemHovered();
+        const ImGuiIO& grid_io = ImGui::GetIO();
+        const bool mouse_moved = (std::fabs(grid_io.MouseDelta.x) + std::fabs(grid_io.MouseDelta.y)) > 0.5f;
+        if (mouse_moved && ImGui::IsItemHovered() && !ImGui::IsItemFocused() && !grid_moved_this_frame) {
+            focus_last_item();
+            selected_game_ = i;
+        }
+        const bool nav_focused = ImGui::IsItemFocused() && (!grid_moved_this_frame || i == selected_game_);
+        const bool focused = nav_focused;
         if (nav_focused && !grid_moved_this_frame && i != nav_focused_game_) {
             nav_focused_game_ = i;
             if (row < grid_top_row_) grid_top_row_ = row;
@@ -1033,20 +1039,75 @@ void Shell::draw_details_card(const Game& game, float alpha) {
     }
     if (metadata_.is_scraping(metadata_key(game))) draw_pill("Fetching...", 232, 80, 24);
 
-    // Description (clipped cleanly above the hint row).
+    // Description with smooth vertical marquee + on-demand R-stick scrolling.
     const std::string desc =
         meta.description.empty()
             ? "No description yet. Press Y to view trophies, edit players, rating, description, or choose a cover."
             : meta.description;
-    draw->PushClipRect(at(708, 822), at(1716, 964), true);
-    draw->AddText(font_, 26.0f * scale_, at(708, 824),
+    const std::string desc_key = metadata_key(game);
+    if (desc_key != desc_scroll_key_) {
+        desc_scroll_key_ = desc_key;
+        desc_scroll_y_ = 0.0f;
+        desc_scroll_pause_ = 2.0f;
+        desc_scroll_dir_ = 1;
+        desc_manual_hold_ = 0.0f;
+    }
+    const ImVec2 desc_min = at(708, 822);
+    const ImVec2 desc_max = at(1716, 964);
+    const float desc_wrap_w = 1004.0f * scale_;
+    const float desc_font_sz = 26.0f * scale_;
+    const ImVec2 desc_sz = font_->CalcTextSizeA(desc_font_sz, FLT_MAX, desc_wrap_w, desc.c_str());
+    const float view_h_canvas = (desc_max.y - desc_min.y) / scale_;
+    const float max_scroll = std::max(0.0f, desc_sz.y / scale_ - view_h_canvas + 8.0f);
+    if (max_scroll > 1.0f) {
+        const float dt = std::min(ImGui::GetIO().DeltaTime, 0.1f);
+        const float r_down = ImGui::GetKeyData(ImGuiKey_GamepadRStickDown)->AnalogValue;
+        const float r_up = ImGui::GetKeyData(ImGuiKey_GamepadRStickUp)->AnalogValue;
+        const float r_axis = r_down - r_up;
+        if (std::fabs(r_axis) > 0.15f) {
+            desc_scroll_y_ = std::clamp(desc_scroll_y_ + r_axis * 220.0f * dt, 0.0f, max_scroll);
+            desc_manual_hold_ = 3.0f;
+        } else if (desc_manual_hold_ > 0.0f) {
+            desc_manual_hold_ = std::max(0.0f, desc_manual_hold_ - dt);
+        } else if (desc_scroll_pause_ > 0.0f) {
+            desc_scroll_pause_ = std::max(0.0f, desc_scroll_pause_ - dt);
+        } else {
+            desc_scroll_y_ += static_cast<float>(desc_scroll_dir_) * 24.0f * dt;
+            if (desc_scroll_y_ >= max_scroll) {
+                desc_scroll_y_ = max_scroll;
+                desc_scroll_dir_ = -1;
+                desc_scroll_pause_ = 2.0f;
+            } else if (desc_scroll_y_ <= 0.0f) {
+                desc_scroll_y_ = 0.0f;
+                desc_scroll_dir_ = 1;
+                desc_scroll_pause_ = 2.0f;
+            }
+        }
+        // Subtle vertical scrollbar indicator on the right edge of the description box.
+        const float track_h = desc_max.y - desc_min.y;
+        const float thumb_h = std::max(18.0f * scale_, track_h * (view_h_canvas / (view_h_canvas + max_scroll)));
+        const float thumb_y = desc_min.y + (track_h - thumb_h) * (desc_scroll_y_ / max_scroll);
+        draw->AddRectFilled(at(1722, 824), at(1726, 962), rgba(40, 52, 80, 0.14f * alpha), 2.0f * scale_);
+        draw->AddRectFilled(ImVec2(at(1722, 0).x, thumb_y), ImVec2(at(1726, 0).x, thumb_y + thumb_h),
+                            rgba(40, 52, 80, 0.45f * alpha), 2.0f * scale_);
+    } else {
+        desc_scroll_y_ = 0.0f;
+    }
+    draw->PushClipRect(desc_min, desc_max, true);
+    draw->AddText(font_, desc_font_sz, at(708, 824.0f - desc_scroll_y_),
                   meta.description.empty() ? rgba(40, 52, 80, 0.55f * alpha) : rgba(40, 52, 80, 0.9f * alpha),
-                  desc.c_str(), nullptr, 1004.0f * scale_);
+                  desc.c_str(), nullptr, desc_wrap_w);
     draw->PopClipRect();
 
     // Footer controls hint with Xbox button glyphs.
     draw_hint_bar(draw, font_, at(464, 974), scale_, alpha,
                   {{PadBtn::A, "Play"}, {PadBtn::Y, "Details & Trophies"}, {PadBtn::X, "Refresh"}});
+    if (max_scroll > 1.0f) {
+        const char* rs_hint = "R-Stick: Scroll Description";
+        const ImVec2 rsz = font_->CalcTextSizeA(22.0f * scale_, FLT_MAX, 0.0f, rs_hint);
+        draw->AddText(font_, 22.0f * scale_, ImVec2(at(1726, 0).x - rsz.x, at(0, 978).y),
+                      rgba(40, 52, 80, 0.65f * alpha), rs_hint);
+    }
 }
 
 void Shell::open_game_details(size_t game_index) {
