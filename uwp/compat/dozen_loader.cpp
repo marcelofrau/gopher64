@@ -45,11 +45,18 @@ extern "C" PFN_vkGetInstanceProcAddr g64_uwp_dozen_loader() {
         return nullptr;
     }
     // shortcut: hardcoded DZN_DEBUG=no16bit,nobindless so PC reproduces Xbox native16=0 + non-bindless + non-subgroup during bring-up, remove after P3 validation
-    // Flags already set (host PC-parity default or LocalState/env.txt) are appended, not replaced.
+    // Flags already set (e.g. host PC-parity legacycaps) are preserved without duplicating on relaunch.
     std::wstring dzn_debug = L"no16bit,nobindless";
     wchar_t extra[256] = {};
     const DWORD extra_length = GetEnvironmentVariableW(L"DZN_DEBUG", extra, 256);
-    if (extra_length && extra_length < 256) dzn_debug += std::wstring(L",") + extra;
+    if (extra_length && extra_length < 256) {
+        const std::wstring existing(extra, extra_length);
+        if (existing.find(dzn_debug) != std::wstring::npos) {
+            dzn_debug = existing;
+        } else {
+            dzn_debug += L"," + existing;
+        }
+    }
     char dzn_debug_utf8[512] = {};
     std::snprintf(dzn_debug_utf8, sizeof(dzn_debug_utf8), "%ls", dzn_debug.c_str());
     if (!SetEnvironmentVariableW(L"DZN_DEBUG", dzn_debug.c_str())) {

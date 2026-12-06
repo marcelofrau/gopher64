@@ -1412,3 +1412,33 @@ below. Never delete history.
 - **Untested:** live HTTP queries (`/status`, `/config`, `/perf`, `probe.ps1 diag`) against a
   running Xbox F5 session; requires user F5.
 
+## 2026-12-06 - YODA: Live Xbox perf/filter verification + stop loading stale `env.txt`
+
+- **Live Xbox measurements (SM64, Release, `pkg=0.2531.1232.19445`, queried via live probe):**
+  - **Sharp Bilinear (`filter=2`):** toggled live via `/mode?scaling_filter=2`; compiled once
+    (`25.1 ms` one-frame spike), then ran at `0.09 ms` p50 (`0.12 ms` p95), matching Nearest/Bilinear.
+    User compared `0`/`1`/`2` on TV and confirmed Sharp Bilinear looks best.
+  - **Audio stutter root cause in first 30 s:** stale `LocalState/env.txt` on Xbox still set
+    `G64_VI_DUMP_FRAMES=300,600,900,1200,1800`, causing 5 BMP dumps (`underrun=2738`/`656`) on top
+    of initial shader compile stalls (~410 ms compute + 5 graphics compiles). After frame 1800 in
+    `1x` / light `2x`, audio settled at `underrun=0` for 20+ seconds straight.
+  - **SM64 Bob-omb Battlefield `1x` vs `2x` (`/perf` 120-frame window):**
+    - `1x` (`640x240`): **60.0 VI/s** (`frame_total=16.69 ms`, `rdp_cmd=1.50 ms`, `scanout=1.46 ms`,
+      `blit=0.09 ms`, `present=3.97 ms`, `cpu/pacing=9.67 ms`, `rdp_sync=0.00 ms`).
+    - `2x` (`1280x480`): **44.0–47.6 VI/s** (`frame_total=20.90 ms avg / 27.02 ms p95`,
+      `rdp_cmd=4.33 ms avg / 7.11 ms p95` — ~3x higher, `scanout=1.92 ms`, `present=2.65–4.54 ms`
+      with `9.90 ms` spikes, `cpu/pacing=11.67 ms` with no sleep, `rdp_sync=0.00 ms`, causing audio
+      underruns because emulation fell below 60 VI/s).
+  - Observed `DZN_DEBUG` duplicating `no16bit,nobindless` on in-process game relaunch.
+- **Changes:**
+  - `uwp/host/main.cpp`: removed `host_log_apply_env_file(root_path / L"env.txt")` so stale
+    `LocalState/env.txt` files on Xbox are ignored (live HTTP `/mode` + GUI settings replace it).
+  - `uwp/compat/dozen_loader.cpp`: avoid duplicating `no16bit,nobindless` in `DZN_DEBUG` across
+    in-process game launches.
+- **Tests on YODA:**
+  - `scripts/uwp/build.ps1 -Configuration Release -SkipDependencies`: PASS.
+  - `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies -SkipRust -DozenDir out/uwp-dozen`:
+    PASS (0 errors, `audit-imports.ps1` clean, package `0.2531.1246.17800`).
+- **Untested:** live Xbox F5 confirmation that `env.txt` is ignored and no VI BMP dumps happen on
+  a fresh boot; `2x` optimization experiments remain pending.
+
