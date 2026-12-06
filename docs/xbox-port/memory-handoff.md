@@ -1551,3 +1551,20 @@ below. Never delete history.
   readback, SM64 dialog `rdp_sync` drop, Cruis'n USA / GoldenEye CPU gain, framebuffer effects with
   256 B dirty-page fast-path); requires user F5.
 
+## 2026-12-07 - YODA: Live Xbox validation of Batch 1+2 + VR4300 Dynarec plan (doc 26)
+
+- **Live Xbox verification (`pkg=0.2531.1413.16783`, `vulkan_dzn.dll` `9FFA84CF...`):**
+  - Boot integrity: **`R-02 cpu-write visibility: ok (16384 words)`**, `ssbo16_plain: 0/64`,
+    `ssbo16: 0/64/0/64/0/64` — `WRITE_BACK` `HOST_CACHED` readback + `_mm_clflush` verified on Xbox.
+  - GoldenEye 007 (`1x`, `2154 cmds/frame`): `rdp_sync` dropped to **`0.04 ms` avg (`0.28 ms` p95)**,
+    proving the Mesa `WRITE_BACK` fix eliminated readback stalls; ran `43.2 VI/s` (`cpu/pacing = 16.07 ms avg / 20.15 ms p50`).
+  - Cruis'n USA (`1x` race, `5760 cmds/frame`): `37.5 VI/s` (`cpu/pacing = 20.63 ms avg`, `GPU/Dozen = 6.53 ms`).
+  - Confirmed external ceiling: CPU-extreme titles hit single-core Zen 2 pure-interpreter limits;
+    further meaningful gains for those titles require a VR4300 dynarec.
+- **Changes:**
+  - Added [26 — x86_64 Dynarec (JIT) Feasibility & Engineering Plan](26-dynarec-plan.md) (from
+    Carbon's read-only audit) and indexed it in `docs/xbox-port/README.md`.
+- **Tests:** none for doc 26 (documentation-only; deferred post-stabilization).
+- **Remaining:** user game QA pass on the current stabilization build (SM64 dialogs, MRC/Star Fox 64
+  covers, marquee/grid, more titles) before cutting the stable release.
+
