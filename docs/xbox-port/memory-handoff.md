@@ -44,33 +44,25 @@ entries older than the two most recent working days into `handoff-archive/`. Mov
 replace absolute paths with relative descriptions. Then update **Current state** and **History**
 below. Never delete history.
 
-## Current state (2026-11-12)
+## Current state (2026-12-07)
 
-- **PC (YODA, NVIDIA RTX 4070 SUPER, UWP Release | x64):** SM64 runs correctly with the Mesa fork
-  Dozen, using bindless + subgroups (`DZN_DEBUG=no16bit`, DLL `0D3AB0AE...`).
-  - The Xbox-parity configuration `no16bit,nobindless` (DLL `3F06E897...`, commit `797c123548e`) has
-    **not** been run on PC yet.
-  - The `legacycaps` parity from `781f4d9` / Mesa `d0b7c8827ab` is also untested on PC.
-- **Xbox (`SraKmd_arden`):** boot works; all shaders compile; it runs at 60 VI/s; XAudio2 audio
-  plays.
-  - **Open blocker:** the image is deterministically distorted. Vertical placement is right, but
-    each scanline is scrambled horizontally into coloured bands.
-  - **Two candidate root causes are fixed but untested:** Mesa `c0ea943b3b1`, F1 + F2 in doc 23 §5.
-  - **Next step:** follow [23 — Xbox visual distortion plan](23-xbox-visual-distortion-plan.md) §7
-    in order (Step 0, P1, X1, ...).
-- **Mesa fork:** `marcelofrau/mesa-uwp`, branch `gopher64/dzn-xbox`.
-  - Published up to `797c123548e`.
-  - Local commits on W11-4NSYSB4, waiting for the user to approve a push:
-    - `d0b7c8827ab`: `G64-DZN-CAPS` + `legacycaps`;
-    - `99ebfcfba5a`: `G64-DZN-FMT`;
-    - `0d5764304ac`: `DZN_G64_MAX_SHADER_MODEL`;
-    - `c0ea943b3b1`: sync2 layouts in legacy barriers + `*_ARRAY` views, toggle `DZN_G64_DISABLE_FIX`.
-  - Build recipe: [22 §Reconstructing](22-dozen-storage-investigation.md#reconstructing-the-experimental-driver).
-- **gopher64 `uwp/main`:** the local commits `b9049ac`, `781f4d9`, `6a7962c` and `2218981`, plus
-  the doc 23 commit, are not pushed yet.
-- **P5 shell (2026-12-04, YODA):** Settings (3 `LB`/`RB` tabs), Input (deadzone, Transfer Pak),
-  config string ABI, `G64_SHOW_FPS`, top-left OSD toast card and `View` tap-to-exit are in; the
-  D-pad game-grid fix is preview-verified only. Live PC/Xbox F5 testing is pending: user F5.
+- **Xbox (`SraKmd_arden`, UWP Release | x64, `Gopher64UWP.slnx`):** **stabilization phase — pixel-perfect and fast.**
+  - Visual distortion is **CLOSED / FIXED** (Mesa `0dba19b733d` DXIL `atomicBinOp`/`atomicCompareExchange` `readnone` fix + `G64_UBERSHADER=0`).
+  - Live-verified on retail Xbox (`pkg=0.2531.1413.16783`, `vulkan_dzn.dll` `9FFA84CF...`):
+    - **Boot probes:** `R-02` ok (16384 words), `ssbo16_plain` 0/64, `ssbo16` 0/64/0/64/0/64.
+    - **SM64 `2x` (`Sharp Bilinear`, `VSync=On`, busy Bob-omb Battlefield):** **60.0 VI/s**, 0/120 slow frames > 20 ms (`rdp_cmd=0.43 ms`, `rdp_sync=0.00 ms`).
+    - **Readback stalls eliminated:** Mesa `533a26e1dd8` (`HOST_CACHED` `WRITE_BACK` + `_mm_clflush`) dropped `rdp_sync` to `0.04 ms` avg (`0.28 ms` p95).
+    - **Audio & shell verified by user on console:** XAudio2 clean (`env.txt` ignored, zero BMP dumps, shutdown deadlock fixed, power-of-2 ring + underrun drift fix), Sharp Bilinear (`0.09 ms`, default for new configs), CRT option right below Scaling Filter, MRC & Star Fox 64 covers, description vertical marquee + R-Stick scroll, D-pad grid single-tile focus fix, in-RAM menu Resume.
+  - **Known external ceiling:** CPU-extreme games (GoldenEye 007 ~43 VI/s, Cruis'n USA ~37.5 VI/s) hit single-core Zen 2 pure-interpreter limits (`GPU/Dozen` is only ~4–7 ms). Deferred to post-stabilization VR4300 dynarec ([26 — Dynarec plan](26-dynarec-plan.md)).
+- **Mesa fork (`../mesa-uwp`, `marcelofrau/mesa-uwp`, branch `gopher64/dzn-xbox`):**
+  - Active `out/uwp-dozen/vulkan_dzn.dll` SHA-256: `9FFA84CF0A3ABD1DF4F78E8D95B37C136A5B3988965D54F634D34158CDA3C2F8` (commit `533a26e1dd8`, local ahead 1 of `origin`, not pushed; local safety tag `gopher64-pre-perf-batch-20261206` at `0dba19b733d`; previous `282DC5F2...` backed up at `out/uwp-dozen/vulkan_dzn.282DC5F2.bak`).
+  - Verified with `scripts/uwp/tests/dozen-storage.tests.ps1` (`no16bit,nobindless,legacycaps`) PASS and live Xbox `R-02` PASS.
+- **gopher64 (`uwp/main`):**
+  - Clean working tree, local commits ahead of `origin/uwp/main` (not pushed; local safety tag `uwp-pre-perf-batch-20261206` at `cae2b6b`).
+  - Live HTTP probe (port 8765) supports `/status`, `/config`, `/perf[?reset=1]`, `/logs`, `/mode` (including `scaling_filter`), `/analyze`, `/dump`, `/mem`, `/probe`, plus `scripts/uwp/probe.ps1 diag`.
+- **Next session roadmap:**
+  1. Complete stabilization QA across more N64 games and polish any remaining issues before cutting the stable release (and push when user approves).
+  2. Post-stabilization features (documented & parked): [25 — Netplay plan](25-netplay-plan.md) and [26 — x86_64 VR4300 Dynarec plan](26-dynarec-plan.md).
 - **Machine rules:**
   - W11-4NSYSB4 is corporate. Never launch the emulator, a ROM or any game window there; only builds
     and headless checks.
@@ -1567,4 +1559,25 @@ below. Never delete history.
 - **Tests:** none for doc 26 (documentation-only; deferred post-stabilization).
 - **Remaining:** user game QA pass on the current stabilization build (SM64 dialogs, MRC/Star Fox 64
   covers, marquee/grid, more titles) before cutting the stable release.
+
+## 2026-12-07 - YODA: End-of-session handoff checkpoint
+
+- **User confirmation on retail Xbox (`pkg=0.2531.1413.16783`, `vulkan_dzn.dll` `9FFA84CF...`):**
+  all items requested across this campaign (Sharp Bilinear, CRT row placement, `env.txt` ignored,
+  enriched `/perf` + `/config` live probe, MRC/Star Fox 64 covers, description vertical marquee +
+  R-Stick scroll, D-pad grid single-tile focus fix, `CommandRing` multi-threading + 3 frame
+  contexts + fat LTO + `znver2` tuning + 256 B RDRAM dirty fast-path + XAudio2 fixes + Mesa
+  `HOST_CACHED` `WRITE_BACK` readback) are **tested and working cleanly** on Xbox.
+- **Only remaining known performance gap:** CPU-intensive N64 titles (GoldenEye 007, Cruis'n USA)
+  hitting the single-core Zen 2 pure-interpreter ceiling — explicitly parked for post-stabilization
+  VR4300 dynarec ([26 — Dynarec plan](26-dynarec-plan.md)).
+- **Repo state (both clean, unpushed):**
+  - `gopher64` (`uwp/main`): ahead of `origin/uwp/main` (through this handoff commit), local safety
+    tag `uwp-pre-perf-batch-20261206` at `cae2b6b`.
+  - `../mesa-uwp` (`gopher64/dzn-xbox`): ahead 1 (`533a26e1dd8`), local safety tag
+    `gopher64-pre-perf-batch-20261206` at `0dba19b733d`.
+- **Canonical VS entry:** `Gopher64UWP.slnx` (Release | x64) at repository root.
+- **Next session:** continue game compatibility QA for the stabilization release, push both repos
+  once user approves, then pick up [25 — Netplay](25-netplay-plan.md) and/or
+  [26 — Dynarec](26-dynarec-plan.md).
 
