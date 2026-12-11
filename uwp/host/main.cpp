@@ -8,6 +8,7 @@
 #include <ppltasks.h>
 #include <share.h>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -179,6 +180,47 @@ std::string run_probe(const std::filesystem::path& root) {
     const int result = run_rust(utf8(missing.wstring()));
     return "Rust probe returned " + std::to_string(result) + " (expected 1: ROM not found).";
 }
+
+bool run_jit_smoke() {
+    // shortcut: fixed x64 arithmetic only; a guest-instruction emitter belongs to step 1b.
+    constexpr unsigned char code[] = {0x8B, 0xC1, 0x83, 0xC0, 0x2A, 0xC3}; // mov eax, ecx; add eax, 42; ret
+    void* memory = VirtualAllocFromApp(nullptr, sizeof(code), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!memory) {
+        log("jit-smoke: FAIL step=VirtualAllocFromApp gle=" + std::to_string(GetLastError()));
+        return false;
+    }
+
+    std::memcpy(memory, code, sizeof(code));
+    ULONG old_protection = 0;
+    const char* failed_step = nullptr;
+    DWORD error = 0;
+    int result = 0;
+    if (!VirtualProtectFromApp(memory, sizeof(code), PAGE_EXECUTE_READ, &old_protection)) {
+        failed_step = "VirtualProtectFromApp";
+        error = GetLastError();
+    } else if (old_protection != PAGE_READWRITE) {
+        failed_step = "old protection";
+        error = old_protection;
+    } else if (!FlushInstructionCache(GetCurrentProcess(), memory, sizeof(code))) {
+        failed_step = "FlushInstructionCache";
+        error = GetLastError();
+    } else {
+        using JitFunction = int (*)(int);
+        result = reinterpret_cast<JitFunction>(memory)(100);
+        if (result != 142) failed_step = "result";
+    }
+
+    const bool freed = VirtualFree(memory, 0, MEM_RELEASE) != 0;
+    const DWORD free_error = freed ? 0 : GetLastError();
+    if (failed_step) {
+        log("jit-smoke: FAIL step=" + std::string(failed_step) + " error=" + std::to_string(error) +
+            " ret=" + std::to_string(result));
+    }
+    if (!freed) log("jit-smoke: FAIL step=VirtualFree gle=" + std::to_string(free_error));
+    if (failed_step || !freed) return false;
+    log("jit-smoke: PASS (ret=142)");
+    return true;
+}
 }
 
 int main(int, char**) {
@@ -249,6 +291,18 @@ int main(int, char**) {
     }
     gopher64_uwp_set_log_callback(rust_log);
     gopher64_uwp_set_root(root_utf8.c_str());
+
+    std::error_code jit_error;
+    if (std::filesystem::exists(root_path / L"jit-smoke.txt", jit_error)) {
+        if (!run_jit_smoke()) {
+            close_log();
+            return 1;
+        }
+    } else if (jit_error) {
+        log("jit-smoke: FAIL step=marker error=" + jit_error.message());
+        close_log();
+        return 1;
+    }
 
     std::error_code probe_error;
     if (std::filesystem::exists(root_path / L"p3-dozen-probe.txt", probe_error)) {

@@ -95,7 +95,7 @@ cargo clippy --no-default-features -- -Dwarnings
 - **Pure interpreter.**
   - CPU and RSP instructions dispatch through function-pointer tables (`cpu.rs`, `cpu_instructions.rs`, `rsp_*`).
   - Memory accesses dispatch through per-64 KiB function-pointer tables (`memory.rs`: `memory_map_read`, `memory_map_write`, `fast_read`).
-  - The current implementation has no JIT or executable memory. A UWP-only dynarec is planned in `docs/xbox-port/26-dynarec-checklist.md`; no implementation or hardware gate has passed.
+  - The emulator core has no JIT or executable-memory code. The UWP host has an opt-in W^X arithmetic smoke test for `docs/xbox-port/26-dynarec-checklist.md` step 0b; retail Xbox execution and the dynarec hardware gate remain untested.
 - **Timing.** An event scheduler (`events.rs`: `create_event`, `trigger_event`) drives interrupts and DMA completion against the CPU cycle count. `vi.rs` paces frames with `spin_sleep`.
 
 ### Renderer (C++ via FFI)

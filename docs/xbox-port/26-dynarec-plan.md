@@ -22,8 +22,8 @@
 ### 1.1 Manifest Capability (`uwp/Package.appxmanifest.in`)
 
 - `xmlns:rescap` and `IgnorableNamespaces="uap rescap"` are **already declared** (`uwp/Package.appxmanifest.in:4-5`).
-- `<Capabilities>` (`uwp/Package.appxmanifest.in:29-36`) currently declares `internetClient`, `privateNetworkClientServer`, `uap:removableStorage`, `rescap:runFullTrust`, `rescap:broadFileSystemAccess`, and `rescap:expandedResources`.
-- **`codeGeneration` is NOT present yet.** Add one line inside `<Capabilities>`:
+- `<Capabilities>` (`uwp/Package.appxmanifest.in`) declares `internetClient`, `privateNetworkClientServer`, `uap:removableStorage`, `rescap:runFullTrust`, `rescap:broadFileSystemAccess`, `rescap:expandedResources` and, since 0b, `rescap:codeGeneration`.
+- **0b package verification on YODA:** the built Release MSIX declares `rescap:codeGeneration` exactly once:
   ```xml
   <rescap:Capability Name="codeGeneration" />
   ```
@@ -52,7 +52,7 @@
 ### 1.4 `audit-imports.ps1` & Win64 ABI Requirements
 
 - **Import audit:** `scripts/uwp/audit-imports.ps1:28-29` blocks desktop/debug CRT DLLs. `uwp/gopher64-uwp.vcxproj:60` already links `windowsapp.lib`. The `api-ms-win-core-memory-l1-1-*` and `api-ms-win-core-processthreads-l1-1-1.dll` imports **pass `audit-imports.ps1` unchanged**.
-- **FFI link rule:** Bind these 4 APIs in Rust via `#[link(name = "windowsapp")] unsafe extern "system"` under `cfg(target_vendor = "uwp")` (standard `kernel32` `VirtualAlloc`/`VirtualProtect` on desktop for PC lockstep tests).
+- **Later Rust FFI link rule (if the compiler reaches Phase 1):** Bind these 4 APIs in Rust via `#[link(name = "windowsapp")] unsafe extern "system"` under `cfg(target_vendor = "uwp")` (standard `kernel32` `VirtualAlloc`/`VirtualProtect` on desktop for PC lockstep tests). The opt-in Phase 0 smoke runs in the existing C++ host instead; no Rust JIT API binding is needed for it.
 - **Win64 stack & unwind:** UWP builds with `-Zbuild-std=std,panic_abort`, so dynamic `.pdata` unwind registration is unnecessary as long as Rust helper trampolines are `extern "C"` with `panic = "abort"`. The JIT prologue must keep `RSP` 16-byte aligned and reserve 32 bytes of Win64 shadow space before every `call`.
 
 ---
@@ -73,7 +73,7 @@ Every iteration of `device::cpu::run` (`src/device/cpu.rs:253-307`) executes:
 ### 2.2 VR4300 vs RSP Cost
 
 - **RSP (`src/device/rsp_cpu.rs:126-192`):** Pre-decodes all 1,024 IMEM instructions on SP DMA, has no virtual addressing/cache tags, and runs vector ops on x86-64-v3 AVX2/SSSE3 intrinsics.
-- **VR4300:** ~75–85% of CPU time (~13–17 ms in GoldenEye / Cruis'n USA). Phases 1–3 target **VR4300 only**; Phase 0 adds a 6-line timer around `rsp_cpu::run` (`src/device/rsp_interface.rs:474`) to confirm the exact `vr4300_ms` vs `rsp_ms` split on retail Xbox.
+- **VR4300 hypothesis:** ~75–85% of CPU time (~13–17 ms in GoldenEye / Cruis'n USA) is unmeasured, not an isolated VR4300 timing result. Phases 1–3 would target **VR4300 only**. Phase 0c proposes RSP, pacing and renderer aggregate timers; the remaining interval stays a residual, not an exact `vr4300_ms` split.
 
 ### 2.3 Rust x86_64 Codegen Backend Choice
 
@@ -95,8 +95,8 @@ Every iteration of `device::cpu::run` (`src/device/cpu.rs:253-307`) executes:
 
 ### Phase 0 — Xbox `codeGeneration` W^X Smoke Test & VR4300/RSP Split Telemetry (~0.5–1 day, ~150 LoC)
 1. Add `<rescap:Capability Name="codeGeneration" />` to `uwp/Package.appxmanifest.in`.
-2. Add a 6-line timer around `rsp_cpu::run` (`src/device/rsp_interface.rs:474`) exposed as `rsp_ms` in `/perf` so `vr4300_ms` vs `rsp_ms` is measured live on Xbox.
-3. Implement `src/ui/uwp/dynarec/mem.rs` (`VirtualAllocFromApp` -> write 16-byte `mov eax, ecx; add eax, 42; ret` -> `VirtualProtectFromApp(PAGE_EXECUTE_READ)` -> `FlushInstructionCache` -> call -> `VirtualFree`).
+2. Measure RSP wall time around `rsp_cpu::run` (`src/device/rsp_interface.rs:474`) and separate pacing and renderer waits; label the remainder as CPU plus unmeasured work, not isolated `vr4300_ms` (see checklist 0c).
+3. Use an opt-in `LocalState/jit-smoke.txt` marker in the existing C++ host (`uwp/host/main.cpp`): `VirtualAllocFromApp` -> write the fixed six-byte `mov eax, ecx; add eax, 42; ret` -> `VirtualProtectFromApp(PAGE_EXECUTE_READ)` -> `FlushInstructionCache` -> call -> `VirtualFree`. Keep the actual dynarec memory layer for the later compiler phase.
 4. Verify `audit-imports.ps1` passes and retail Xbox logs `jit-smoke: PASS (ret=142)`.
 
 ### Phase 1 — Minimal Basic-Block VR4300 JIT + Universal Interpreter Trampoline (~5–7 days, ~1,400–1,800 LoC)
