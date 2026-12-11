@@ -52,7 +52,7 @@ flowchart LR
 
 | # | Document | What it covers |
 |---|----------|----------------|
-| 00 | [**Upstream fidelity rules**](00-upstream-fidelity-rules.md) | Binding rules (R1–R11) that keep the fork mergeable with upstream; hook inventory; diff budget; PR checklist |
+| 00 | [**Upstream fidelity rules**](00-upstream-fidelity-rules.md) | Binding rules (R1–R11) that keep the fork mergeable with upstream; hook inventory; incremental drift review (D-19); PR checklist |
 | 01 | [Context & goals](01-context-and-goals.md) | Goals, non-goals, Xbox Dev Mode constraints, success criteria |
 | 02 | [Architecture](02-architecture.md) | Component, build, runtime, threading, boot and frame diagrams; repo layout |
 | 03 | [Decision records](03-decisions.md) | Every architectural decision (D-01…), alternatives considered, rationale |

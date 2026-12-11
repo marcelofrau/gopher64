@@ -30,7 +30,7 @@ You review the gopher64 Xbox/UWP fork for compliance with `docs/xbox-port/00-ups
    - It doesn't make version or feature changes to shared dependency tables (R6). It doesn't hand-edit `Cargo.lock`.
    - It adds no new files under `src/compat/`, which is upstream-owned.
    - It introduces no absolute machine paths (R11). Siblings are `../<repo>`; generated files with absolute paths are git-ignored.
-4. Check the diff budget: at most 20 upstream files and at most 400 changed lines (R10). Check that the hook inventory table in `00-upstream-fidelity-rules.md` matches reality.
+4. Report cumulative R10 upstream files and added/deleted lines plus the incremental files and lines in the proposed change (D-19). The old 20/400 ceilings are not pass/fail gates. Check the inventory, new hunk necessity and any new rule exceptions.
 5. Check commit hygiene on `main..HEAD`:
    - messages are prefixed `uwp:`, or the merge commit is `Merge upstream …`
    - the decision ID is referenced
@@ -45,7 +45,7 @@ Return a concise report:
 
 - **Verdict**: PASS or FAIL.
 - **Violations**: rule ID, `file:line`, what is wrong, and the minimal fix.
-- **Budget**: files and lines touched in upstream-owned files, against the limits.
+- **Drift**: cumulative and incremental upstream-owned files and added/deleted lines (R10/D-19).
 - **Inventory drift**: hooks missing from the inventory table, or listed but not present.
 
 Do not report style opinions that the rules don't cover.

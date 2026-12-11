@@ -25,7 +25,7 @@ The port's plan, decisions, risks and checklist live in `docs/xbox-port/`. Start
 - **Desktop and Android behaviour is unchanged.** Config, save and savestate formats stay identical.
 - **Dependencies.** Dependencies, `Cargo.lock` and `rust-toolchain.toml` follow upstream. UWP-only dependency differences go in a `[target.'cfg(target_vendor = "uwp")'.dependencies]` table.
 - **Syncing.** Sync with `git merge main` into `uwp/main`. Never rebase or force-push `uwp/main`.
-- **Diff budget.** Stay within 20 upstream files and 400 lines.
+- **Upstream diff review.** R10 measures cumulative and per-change drift; review each new upstream hunk and update the inventory. The former 20-file/400-line ceilings are not pass/fail gates (D-19).
 - **Commit messages.** Prefix port commits with `uwp:` and reference the decision ID they implement.
 - **No upstream PRs.** Upstream's README forbids PRs that are vibe-coded or co-authored by AI agents. Never open PRs or issues against `gopher64/gopher64` from agent-written code. Upstreaming candidates are only *proposals*, and the maintainer of this fork writes them by hand.
 - **No absolute machine paths.** Docs, scripts, agents and config never contain absolute paths. The workspace is the parent directory, so refer to sibling repos as `../Ymir`, `../mesa-uwp`, `../SDL3-uwp`, and so on. Paths inside this repo are relative to the repo root.
@@ -36,8 +36,9 @@ The port's plan, decisions, risks and checklist live in `docs/xbox-port/`. Start
 
 ## Project agents (`.claude/agents/` and `.opencode/agents/`)
 
-The same three agents exist for both harnesses; `.claude/agents/` is the Claude Code copy and
-`.opencode/agents/` is the OpenCode copy. Keep them in sync when either changes.
+The three agents below exist in both harnesses; keep their shared rules in sync.
+OpenCode also has port-specific `g64-*` agents. See
+`docs/xbox-port/24-opencode-agents-and-models.md` for their roles and model assignments.
 
 - `fidelity-reviewer`: read-only check of a diff against the fidelity rules. Run it before every commit or PR to `uwp/main`, and after every sync.
 - `upstream-sync`: fetches, fast-forwards `main`, merges into `uwp/main` and runs the checks. It never pushes; it hands you the push commands for approval.
@@ -94,7 +95,7 @@ cargo clippy --no-default-features -- -Dwarnings
 - **Pure interpreter.**
   - CPU and RSP instructions dispatch through function-pointer tables (`cpu.rs`, `cpu_instructions.rs`, `rsp_*`).
   - Memory accesses dispatch through per-64 KiB function-pointer tables (`memory.rs`: `memory_map_read`, `memory_map_write`, `fast_read`).
-  - There is no JIT and no executable memory.
+  - The current implementation has no JIT or executable memory. A UWP-only dynarec is planned in `docs/xbox-port/26-dynarec-checklist.md`; no implementation or hardware gate has passed.
 - **Timing.** An event scheduler (`events.rs`: `create_event`, `trigger_event`) drives interrupts and DMA completion against the CPU cycle count. `vi.rs` paces frames with `spin_sleep`.
 
 ### Renderer (C++ via FFI)

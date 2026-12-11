@@ -1,6 +1,6 @@
 # 00 — Upstream Fidelity Rules (mandatory)
 
-> **These rules override convenience.** Every change on `uwp/main` must follow them. If a task seems to require breaking a rule, stop and record a decision in [03-decisions.md](03-decisions.md) first.
+> **These rules override convenience.** Every new change on `uwp/main` must follow them. Historical exceptions are recorded below, not permission to extend them. If a task needs another exception, stop and record a decision in [03-decisions.md](03-decisions.md) first.
 
 ## Why
 
@@ -12,8 +12,8 @@ flowchart TB
         CORE["src/device/** · savestates · cheats · netplay logic<br/>parallel-rdp submodule · rcheevos submodule"]
         UI["src/ui/** · build.rs · Cargo.toml · interface.cpp"]
     end
-    subgraph HOOKS["Hook points (tiny, cfg-gated, marked UWP-PORT)"]
-        H["≈ 15 upstream files touched<br/>one-line delegations · cfg tables · #ifdef blocks"]
+    subgraph HOOKS["Upstream-owned changes (new work: tiny, cfg-gated hooks)"]
+        H["18 upstream files at D-19 baseline<br/>UWP hooks plus recorded exceptions"]
     end
     subgraph OWN["Port-owned files (upstream never touches)"]
         O["uwp/** · scripts/uwp/** · src/ui/uwp/**<br/>docs/xbox-port/** · .github/workflows/uwp.yml · CLAUDE.md"]
@@ -28,7 +28,7 @@ flowchart TB
 
 - `main` is a **fast-forward-only mirror** of `upstream/main`. No port commit ever lands on `main`.
 - When our code and upstream disagree, **upstream wins**. We adapt our hook, never upstream's logic.
-- We do not "fix", refactor, rename, reorder, reformat or modernise upstream code on `uwp/main`. Bugs we find in upstream code are reported or fixed **upstream** (PR to `gopher64/gopher64`), then pulled in by a sync.
+- We do not "fix", refactor, rename, reorder, reformat or modernise upstream code on `uwp/main`. Propose generic upstream fixes to the fork maintainer for human-written submission (R8), then pull accepted fixes in through a sync. Historical exceptions are listed below.
 
 ### R2 — New files over edits
 
@@ -61,7 +61,7 @@ When an upstream file must change:
      PFN_vkGetInstanceProcAddr gipa = g64_uwp_load_dozen();
    #else
    ```
-   `git grep -n "UWP-PORT"` must list **every** change to upstream files.
+   `git grep -n "UWP-PORT"` must list every **new hook** in upstream files. The recorded historical non-gated exceptions below remain visible in the cumulative diff.
 4. **No interleaving.** Hook blocks are contiguous; never sprinkle `cfg` across many lines of an upstream function. If that seems necessary, the function needs a delegation point instead (and possibly an upstream PR adding one — R8).
 5. **Formatting.** Format only the lines we touch. No `.clang-format` exists upstream → never run clang-format on upstream C/C++ files. Rust: upstream enforces `rustfmt` — our hunks must already be rustfmt-clean so `cargo fmt --check` produces no diff on upstream lines.
 
@@ -108,7 +108,7 @@ If a change would make sense for upstream (Cargo features for netplay/discord, a
 - A commit that touches an upstream file touches **only** the hook needed for its purpose, and its message names the decision (`D-xx`) it implements.
 - No unrelated changes in sync merge commits.
 
-### R10 — Keep the diff measurable
+### R10 — Measure drift; review each increment
 
 The upstream-file diff is tracked in the inventory below and checked on every sync:
 
@@ -122,7 +122,12 @@ git diff --stat main...uwp/main -- . \
 git grep -n "UWP-PORT"
 ```
 
-**Budget:** ≤ 20 upstream files touched and ≤ 400 changed lines in upstream files. Exceeding the budget requires a decision record explaining why.
+For exact per-file insertion/deletion counts, run the same `git diff` command with `--numstat`
+instead of `--stat`. Use the same path exclusions for incremental comparisons.
+
+**Baseline (2026-12-11, local `main...uwp/main`):** 18 upstream-owned files; 1,166 insertions and 104 deletions (1,270 changed lines). The old 400-line ceiling was exceeded and the 20-file ceiling was nearly exhausted; neither is now a pass/fail gate. [D-19](03-decisions.md#d-19) records why.
+
+For **every proposed change**, measure both the cumulative R10 result and the incremental upstream-owned files and added/deleted lines against the pre-change commit. Review each new hunk for necessity, positive UWP gating, marker, delegation, desktop/Android parity, and upstream sync risk; update the inventory when a hook changes. A growing diff is not automatically acceptable: first reuse an existing port-owned seam or remove obsolete hooks. If a new change cannot meet R1–R9 or R11, stop for a specific decision record **before** editing; do not hide it in the historical baseline. The reviewer reports the incremental delta and any violations, not a failure solely because the baseline is over the old limit.
 
 ### R11 — Machine-independent: no absolute paths
 
@@ -134,39 +139,30 @@ The repo must build and work the same on any machine with the workspace layout `
 - Files that must contain absolute paths (Cargo `links` overrides in `.cargo/uwp-links.toml`, CMake caches, `out/`) are **generated** by scripts and **git-ignored**.
 - Check: `git grep -nE '[A-Za-z]:[\\/]'` over port-owned files must return nothing except console-side examples (e.g. `E:\gopher64` drive probes) and documentation of standard install locations via environment variables.
 
-## Hook inventory (planned — update as hooks land)
+## Upstream-file inventory (R10 baseline, 2026-12-11)
 
-Status: ✔ landed (P1 blocks 1–6) · ○ planned (P1 block 8 / P2+).
+Every file below differs from `main`. Counts are insertions/deletions from `git diff --numstat main...uwp/main` with R10 exclusions; update the relevant row after each change. These counts include existing exceptions, not just clean hooks. Port-owned files, including `Gopher64UWP.slnx`, are excluded.
 
-| Upstream file | Hook | Decision | Lines | Status |
-|---------------|------|----------|-------|--------|
-| `Cargo.toml` | Target-specific dependency tables (+ `rustls`/`ring` and `sdl3-sys`/`assert-level-release` in the UWP table only) | D-05, D-09, D-11, D-15 | ~39 | ✔ |
-| `.cargo/config.toml` | `[target.x86_64-uwp-windows-msvc]` section + target CC vars (appended at end) | D-05, D-14 | ~10 | ✔ |
-| `build.rs` | UWP compiler/compatibility setup and port-owned RDP environment wrapper; allowlists `rdp_set_scaling_filter` for the UWP-only final scanout hook; no submodule edits | D-14, D-07, D-02 | growing | ✔ |
-| `.gitignore` | UWP generated output, local links and VS solution directories | D-02 | ~4 | ✔ |
-| `Gopher64UWP.slnx` (new port entry point) | Relative reference to the port-owned native VS project | D-02 | ~10 | ✔ |
-| `src/lib.rs` | `cfg` swap of `mod netplay` to the stub via `#[path]` (block 8 will add the UWP entry module) | D-09, D-02 | ~7 | ✔ |
-| `src/ui.rs` | `mod uwp`; `get_dirs()` delegation; `WEB_CLIENT` cfg; UWP SDL input hints | D-10, D-11, D-04 | growing | ✔ |
-| `src/ui/input.rs` | UWP-only gamepad init, hotplug and diagnostic delegates into the port | D-04 | growing | ✔ (PC controller untested) |
-| `src/ui/audio.rs` | Gated `use … as aud` alias at the top selecting the XAudio2 shim (`src/ui/uwp/audio.rs`) on UWP vs `sdl3_sys::audio` elsewhere; call sites are a uniform `aud::` prefix. Fixes the SDL WinRT `SDL_OpenAudioDeviceStream` deadlock. | D-08 | ~32 | ✔ |
-| `src/ui.rs` (Audio.audio_stream) | gated field type: SDL stream vs XAudio2 shim handle | D-08 | ~4 | ✔ |
-| `build.rs` (xaudio2) | compile `uwp/audio/g64_xaudio2.cpp`, link `xaudio2`, bindgen its header (inside the `uwp` block) | D-08 | ~25 | ✔ |
-| `src/ui/video.rs` | UWP error handling/diagnostics and plain SDL window for Mesa CoreWindow WSI; calls `rdp_set_scaling_filter` before `rdp_init` to configure the final scanout sampler | D-14, D-09, D-07, D-02 | growing | ✔ (experimental) |
-| `src/device/vi.rs` | `cfg`-gated call to `ui::uwp::time::precise_sleep` next to the untouched `spin_sleep::sleep`; `cfg`-gated VI pulse count (`ui::uwp::diag::note_vi_pulse`) in `vertical_interrupt_event` for the heartbeat's vi/s | 05 §4, D-07 | ~10 | ✔ |
-| `src/main.rs` | none (desktop only) | — | 0 | — |
-| `src/netplay.rs` | `cfg(not(uwp))` on `mod netplay` in lib.rs; stub in `src/ui/uwp/netplay_stub.rs` | D-09 | — | ✔ |
-| `src/ui/netplay.rs` | none — already `cfg(feature = "gui")`, excluded by `--no-default-features` | D-09 | 0 | ✔ |
-| `src/retroachievements.rs` | Discord `use`/`init_rich_presence` gated + no-op; inner `cfg_attr(uwp, allow(dead_code))` for the Discord-only binding | D-09 | ~19 | ✔ |
-| `src/ui/usb.rs` | Gated | D-09 | ~3 | ○ |
-| `parallel-rdp/interface.cpp` / `interface.hpp` | UWP-only Dozen/WSI diagnostics, subgroup-variant policy hook and gamepad relay; FPS OSD toggle via `G64_SHOW_FPS` (default on, D-07); startup hotkey toast + dark pill backdrop for OSD legibility (D-12); VI-distortion probe hooks (`g64_uwp_vi_probe` before `scanout` in `render_frame`, `g64_uwp_vi_note_register` in `rdp_set_vi_register`; remove after triage); present-copy + live HTTP probe hooks (`g64_uwp_present_copy`, `g64_uwp_probe_tick`, `g64_uwp_note_viewport`, `g64_uwp_blit_sampler`, `g64_uwp_osd_enabled` in `render_frame`, 2026-11-26/12-03 Xbox-distortion test/live-probe); UWP-only `rdp_set_scaling_filter` selects final-scanout Nearest/Bilinear/Sharp Bilinear (`g64_sharp_bilinear_spirv.h`); suspend-teardown remains pending | D-02, D-04, D-07, D-12, D-18 | growing | ✔ (experimental) |
-| `parallel-rdp/wsi_platform.cpp` | UWP-only Mesa CoreWindow surface creation/destruction | D-07 | ~35 | ✔ (PC surface probe) |
-| `src/device.rs` | `run_game`/`get_rom_contents` return-type hardening and `swap_rom` length checks (upstream-PR candidates, not cfg hooks); UWP bring-up diagnostics to the host log; fixed-name staged-ROM handling; in-RAM menu Resume snapshot capture/restore hooks (`ui::uwp::resume::{capture,maybe_restore}`) | — (PR candidates), D-07, D-10, D-14 | ~260 | ✔ |
-| `src/savestates.rs` | `cfg`-gated `capture_in_memory` helper for synchronous in-RAM menu Resume snapshots without touching user slots 0-9 | D-14 | ~18 | ✔ |
-| `src/device/rdram.rs` | `AlignedRdram` replaces the undefined-behavior `alloc_zeroed` + `Vec::from_raw_parts` pattern that crashed the Xbox heap; savestate encoding preserved (upstream-PR candidate, not a cfg hook) | — | ~135 | ✔ |
-| `src/ui/config.rs` | `report_write_error` routed to the host log instead of `eprintln!` on UWP (gated); UWP-only `video.scaling_filter` with `serde(default)` for shell Nearest/Bilinear migration | D-10, D-02 | ~45 | ✔ |
-| **Historical P1 b1–6 snapshot (not current total)** | **8 upstream files** | | **~130** | |
-
-Port-owned files added: `scripts/uwp/build-deps.ps1`, `scripts/uwp/gen-links.ps1`, `uwp/compat/g64_uwp_compat.h`, `src/ui/uwp/{mod,time,netplay_stub}.rs`.
+| Upstream-owned file | UWP purpose / exception | + / − |
+|---|---|---:|
+| `.cargo/config.toml` | UWP compiler target (D-05, D-14) | 10 / 0 |
+| `.gitignore` | Generated output exclusions (D-02) | 6 / 0 |
+| `Cargo.toml` | UWP dependency tables (D-05, D-09, D-11, D-15) | 30 / 9 |
+| `build.rs` | UWP native build, Dozen and XAudio2 (D-02, D-07, D-08, D-14) | 99 / 12 |
+| `parallel-rdp/interface.cpp` | Dozen, scanout, OSD and probes (D-02, D-04, D-07, D-12, D-18) | 355 / 1 |
+| `parallel-rdp/interface.hpp` | UWP scanout API (D-07) | 4 / 0 |
+| `parallel-rdp/wsi_platform.cpp` | CoreWindow WSI (D-07, D-18) | 46 / 0 |
+| `src/device.rs` | UWP run/resume and ROM-error handling; non-gated exception below (D-07, D-10, D-14) | 228 / 33 |
+| `src/device/rdram.rs` | Aligned RDRAM; non-gated exception below | 146 / 8 |
+| `src/device/vi.rs` | UWP pacing and VI counter (D-07) | 9 / 0 |
+| `src/lib.rs` | UWP entry/netplay gating (D-02, D-09) | 20 / 1 |
+| `src/retroachievements.rs` | Discord gating (D-09) | 19 / 0 |
+| `src/savestates.rs` | In-RAM menu Resume (D-14) | 21 / 0 |
+| `src/ui.rs` | UWP platform, dirs and audio handle (D-04, D-08, D-10, D-11) | 16 / 1 |
+| `src/ui/audio.rs` | XAudio2 shim selection (D-08) | 32 / 24 |
+| `src/ui/config.rs` | UWP scaling filter and write errors (D-02, D-10) | 44 / 8 |
+| `src/ui/input.rs` | Gamepad delegates (D-04) | 15 / 0 |
+| `src/ui/video.rs` | UWP window, diagnostics and scanout filter (D-02, D-07, D-09, D-14) | 66 / 7 |
 
 ### Fidelity deviations requiring ongoing review
 
@@ -183,9 +179,10 @@ passes: `main` carries no port commits. `main` is 86 upstream commits behind `up
 that is pending sync work, not a purity problem. The R10 command above now excludes
 port-owned non-code additions (`docs/assets/**`, `AGENTS.md`, `Gopher64UWP.slnx`,
 `.claude/**`, `.opencode/**`) so the budget measures only files that exist upstream.
-Current total: 16 upstream files, ~924 changed lines — still over the 400-line budget.
+At that date the total was 16 upstream files and about 924 changed lines. The current R10 baseline is in the inventory above.
 The breach is historical (P2/P3 instrumentation in `device.rs`, `rdram.rs`, `interface.cpp` and
-`video.rs`); reducing it means moving hook bodies into port-owned files once P3 closes.
+`video.rs`); reducing it means reviewing now-obsolete diagnostic hooks without disrupting the
+verified Xbox rendering path.
 
 Some P2/P3 changes committed on this branch are **not pure cfg-only hooks**. A 2026-11-05 cleanup
 pass added the missing `UWP-PORT` markers (C++ Dozen/WSI blocks, `video.rs`/`device.rs` gated
@@ -206,9 +203,8 @@ reproduce on Xbox, which this machine cannot test). What remains to reconcile:
   - `parallel-rdp/interface.cpp`, `wsi_platform.cpp`: Dozen WSI + native-logging blocks now each
     carry a `UWP-PORT` marker; logic unchanged.
   - `src/ui/video.rs`, `src/device.rs`: UWP bring-up diagnostics and the gated error-vs-panic
-    branches now carry markers. These logs are intentionally **kept** while P3 (Dozen on console)
-    is still being validated — they are the console agent's instrumentation. Consolidate once P3
-    passes on Xbox.
+    branches now carry markers. These logs supported P3 console validation; the visual distortion
+    is fixed. Remove only after checking no live diagnostic still depends on them.
   - `uwp/compat/rdp_device_uwp.cpp`: clarified — it does **not** modify the submodule; it is a
     translation unit that `#define`s `getenv` to a Win32 lookup and then `#include`s the unmodified
     submodule `rdp_device.cpp`. `build.rs` compiles it instead of the submodule file on UWP. R4 is
@@ -217,9 +213,9 @@ reproduce on Xbox, which this machine cannot test). What remains to reconcile:
   generated SDL snapshot, not the sibling repo or submodule. Should be upstreamed to the SDL fork,
   not treated as a permanent exemption (owned by the console/VS machine that produced it).
 
-The cumulative upstream diff is over the 400-line budget because of the above; the budget applies
-to clean hooks, and these deviations are tracked here deliberately. See
-[17](17-p2-implementation-handoff.md) for reproduction and remaining validation.
+The cumulative upstream diff exceeded the former 400-line ceiling because of the above.
+These deviations remain tracked, not newly approved; see D-19 and
+[17](17-p2-implementation-handoff.md) for reproduction and historical validation.
 
 ## PR / commit checklist for `uwp/main`
 
@@ -230,4 +226,4 @@ to clean hooks, and these deviations are tracked here deliberately. See
 - [ ] `cargo fmt --check`, both `cargo clippy … -Dwarnings`, `cargo build --release` pass
 - [ ] UWP build + import audit pass
 - [ ] Hook inventory above updated if an upstream file was touched
-- [ ] Diff budget (R10) respected
+- [ ] R10 cumulative and incremental file/line counts recorded; every new upstream hunk justified and inventoried

@@ -5,17 +5,23 @@ description: Query and control a running Gopher64 UWP instance (PC or Xbox) via 
 
 # Gopher64 UWP Live Probe
 
-Use `scripts/uwp/probe.ps1` to inspect logs, memory/pipeline telemetry, pixel statistics, BMP dumps, GPU micro-probes, and live blit/VI modes on a running Gopher64 UWP app (PC or Xbox).
+Use `scripts/uwp/probe.ps1` to inspect logs, performance/config telemetry, pixel statistics, BMP dumps, GPU micro-probes, and live blit/VI modes on a running Gopher64 UWP app (PC or Xbox). The Xbox visual-distortion investigation is closed; blit/VI overrides and the `matrix` action are retained for targeted regression diagnosis, not routine health checks.
 
 ## Rules
-- **Never** deploy, install, or launch the app on Xbox. Only connect after the user confirms the app is running.
-- **Never** hardcode or commit console IP addresses. Pass `-Url http://<ip>:8765` or set `$env:GOPHER64_XBOX_PROBE_URL`.
+- **Never** deploy, install, or launch the app on Xbox. The main agent may connect only after the user confirms the app is running; do not delegate console connections.
+- **Never** hardcode or commit console IP addresses. Set `$env:GOPHER64_XBOX_PROBE_URL` for the console.
 - Default URL when unset is `http://127.0.0.1:8765` (PC Local Machine).
+- Start with read-only `diag`, `status`, `config`, `perf`, or `logs`. `mode` changes live state and `matrix` cycles blit modes 0..4; use them only for a stated diagnostic question and restore the prior mode.
 
 ## Quick Commands
 
 ```powershell
-# Full automated diagnostic sweep (status + r02 + rtv_to_srv + blit modes 0..4)
+# Current status, effective config, and performance without changing modes
+pwsh -NoProfile -File scripts/uwp/probe.ps1 diag
+pwsh -NoProfile -File scripts/uwp/probe.ps1 perf
+pwsh -NoProfile -File scripts/uwp/probe.ps1 config
+
+# Historical distortion regression only: GPU probes + blit modes 0..4
 pwsh -NoProfile -File scripts/uwp/probe.ps1 matrix
 
 # Host + core telemetry (RAM, fps, vi/s, VI regs, scale_image metadata, active mode)

@@ -12,7 +12,7 @@ Gopher64 is one of the most accurate N64 emulators available: a cycle-aware inte
 | G-2 | Keep the emulator core and parallel-rdp **unmodified** in behaviour (same accuracy as desktop) | No `cfg` changes inside `src/device/**` beyond strictly necessary; parallel-rdp submodule untouched |
 | G-3 | Gamepad-first experience on a TV (no keyboard/mouse required) | Every action reachable with an Xbox controller |
 | G-4 | Saves, save states, config persist across launches and app updates | Files under LocalState / external drive survive reinstall-with-update |
-| G-5 | Stay faithful to and mergeable with upstream `gopher64/gopher64` | Upstream syncs are routine merges with conflicts confined to a handful of `cfg`-gated hooks; enforced by the binding [upstream fidelity rules](00-upstream-fidelity-rules.md) (≤ 20 upstream files / ≤ 400 lines touched); process in [12](12-upstream-sync.md) |
+| G-5 | Stay faithful to and mergeable with upstream `gopher64/gopher64` | Upstream syncs are routine merges; review each new upstream hunk and measure cumulative and incremental drift under [R10](00-upstream-fidelity-rules.md#r10--measure-drift-review-each-increment) (D-19); process in [12](12-upstream-sync.md) |
 | G-6 | Reproducible builds from a clean machine via scripts and CI | `scripts/uwp/build.ps1` + GitHub Actions produce a signed `.msix` bundle |
 | G-7 | Open source, GPL-3.0 like upstream | All code we add is GPL-3.0-compatible; bundled Mesa is MIT, SDL is zlib |
 

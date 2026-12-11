@@ -39,10 +39,11 @@ Check these points mechanically:
 1. **Upstream files touched.** Run:
 
    ```
-   git diff --stat main...HEAD -- . ':(exclude)uwp/**' ':(exclude)scripts/uwp/**' ':(exclude)src/ui/uwp/**' ':(exclude)docs/xbox-port/**' ':(exclude).github/workflows/uwp.yml' ':(exclude)CLAUDE.md' ':(exclude)AGENTS.md' ':(exclude).claude/**' ':(exclude).opencode/**'
+   git diff --stat main...HEAD -- . ':(exclude)uwp/**' ':(exclude)scripts/uwp/**' ':(exclude)src/ui/uwp/**' ':(exclude)docs/xbox-port/**' ':(exclude)docs/assets/**' ':(exclude).github/workflows/uwp.yml' ':(exclude)CLAUDE.md' ':(exclude)AGENTS.md' ':(exclude)Gopher64UWP.slnx' ':(exclude).claude/**' ':(exclude).opencode/**'
    ```
 
-   Also run `git status --short`.
+   Also run `git status --short`. Compare the proposed change against its pre-change commit; do
+   not confuse the cumulative `main...HEAD` diff with the incremental working-tree delta.
 2. **Each hunk in an upstream file.** It must:
    - be gated by `#ifdef GOPHER64_UWP`, `cfg(target_vendor = "uwp")` or
      `CARGO_CFG_TARGET_VENDOR == "uwp"`;
@@ -70,7 +71,8 @@ Check these points mechanically:
 Output, in at most 25 lines:
 - **Verdict:** PASS or FAIL.
 - **Violations:** rule, `file:line`, and the minimal fix.
-- **Budget:** files and lines against the 20/400 limit. The budget is already over for historical
-  reasons, so report only what this diff adds.
+- **Drift (R10/D-19):** cumulative upstream files and added/deleted lines, plus the incremental
+  files and added/deleted lines in this change. Flag unneeded growth, missing inventory updates,
+  or new rule exceptions; the former 20/400 ceilings are not pass/fail gates.
 
 You are advisory: the main agent verifies before committing.

@@ -18,7 +18,7 @@ For code changes, run the focused regression and existing `cargo test --lib --lo
 
 ### 0 — Prove the platform and establish a baseline
 
-- [ ] **0a — Hook budget.** Run R10 from [the fidelity rules](00-upstream-fidelity-rules.md). Record the cumulative and proposed incremental diff. The documented branch already exceeds 400 lines; resolve the decision record and inventory before changing upstream code.
+- [ ] **0a — Hook inventory.** Run R10 from [the fidelity rules](00-upstream-fidelity-rules.md). Record the cumulative baseline and proposed incremental files/lines; list each new hook, its gate and delegation. D-19 retired the old 20/400 pass/fail ceilings, not the requirement to justify and review each hunk. Update the inventory before changing upstream code; request a separate decision first if a hook needs another exception.
 - [ ] **0b — Package smoke.** In the existing host, add the manifest capability and an opt-in fixed arithmetic self-test. Use the documented write-then-execute lifecycle, check each result, free on every exit. Verify final manifest, import audit, normal interpreter boot and `jit-smoke: PASS (ret=142)` on retail Xbox. If denied, log the failing operation and error; stop here. Do not relax page protections.
 - [ ] **0c — Timing.** Instrument the existing CPU/RSP paths with opt-in aggregate timers. Separate RSP, pacing and renderer waits; identify any remainder as residual. Compare instrumentation off/on in the same scene. Record three equal-duration warmed runs per game at 1×, VI/s and frame-time p50/p95. If VR4300 is not a material cost, return to the user before building the compiler.
 

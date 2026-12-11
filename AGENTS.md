@@ -10,7 +10,7 @@
 ## OpenCode
 
 - OpenAI model assignments and the per-step routine are in `docs/xbox-port/24-opencode-agents-and-models.md`.
-- Delegate to the project subagents in `.opencode/agents/`:
+- When delegation is available, use the project subagents in `.opencode/agents/` for bounded tasks:
   - `g64-scout`: lookups;
   - `g64-researcher`: prior art;
   - `g64-builder`: builds and tests;
@@ -18,3 +18,4 @@
   - `g64-log-reader`: run logs;
   - `g64-scribe`: the handoff entry.
 - Writing code and taking decisions stay with the main agent. Check what a subagent claims in the cited file before using it.
+- If delegation is unavailable or conflicts with the active harness, do the check directly; never treat an agent verdict as a substitute for evidence.

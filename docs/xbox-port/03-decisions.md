@@ -22,6 +22,7 @@ Lightweight ADRs. Each record: **context → decision → alternatives → conse
 | [D-16](#d-16) | Branching: `uwp/main` on the fork, `main` mirrors upstream | Proposed |
 | [D-17](#d-17) | Mesa base: SternXD mesa-uwp 26.2.2 + ported Xbox-hardening patch series | Proposed |
 | [D-18](#d-18) | Presentation: Mesa CoreWindow WSI first, external-image D3D12 presenter as fallback | Proposed |
+| [D-19](#d-19) | Review incremental upstream drift against a measured baseline | Accepted (process) |
 
 ---
 
@@ -322,3 +323,16 @@ Surface: `VK_KHR_surface` + `VK_KHR_win32_surface`, `vkCreateWin32SurfaceKHR` wi
 **Decision.** Option A (Mesa WSI) for P3. If A fails (no swapchain, pacing problems, lifecycle issues, HDR later), switch to option B: Granite external swapchain + `VK_KHR_external_memory_win32` images + a host-side D3D12 CoreWindow presenter (the OnyxEMU/gow3 design). Option C (CPU readback to an SDL texture) is a bring-up/debug tool only.
 
 **Consequences.** Keep `interface.cpp` WSI changes behind a small abstraction (`g64_present_mode`) so swapping A↔B touches one file.
+
+---
+
+<a id="d-19"></a>
+## D-19 — Review incremental upstream drift against a measured baseline
+
+**Context.** R10 originally capped the cumulative port diff at 20 upstream files and 400 changed lines. On 2026-12-11, `main...uwp/main` already had 18 files, 1,166 insertions and 104 deletions (1,270 changed lines). The old line limit cannot distinguish a new unsafe change from the already documented non-gated fixes and diagnostic hooks; the file limit leaves only two slots for the planned VR4300 work.
+
+**Decision.** Keep the R10 upstream-owned path inventory and record both cumulative counts and each proposed incremental delta. Review every new upstream hunk for necessity, positive UWP gating, `UWP-PORT` marker, port-owned delegation, unchanged desktop/Android behavior, and merge risk. Prefer removing an obsolete hook or using an existing seam before adding a new one. Do not reject a change solely because the historical cumulative diff exceeds 20 files or 400 lines. Any new exception to the other fidelity rules still needs a specific decision record before code changes. Re-measure the baseline after each upstream sync.
+
+**Alternatives.** Keep the 20/400 pass/fail ceiling (blocks all new work without reducing already committed and working code first); remove all diff measurement (hides merge risk); reset the baseline without recording incremental changes (silently grows the fork).
+
+**Consequences.** No prior exception is retroactively approved. Reviewers report counts and violations separately. The inventory and sync checks stay mandatory; a dynarec hook is not approved by this process decision alone.

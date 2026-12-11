@@ -9,11 +9,11 @@
 
 ## Executive Summary
 
-**Candidate design:** preserve the interpreter, fork budget decisions and existing savestates. None of the speedups, CPU percentages, hook counts or JIT compatibility claims below are measured results.
+**Candidate design:** preserve the interpreter, fork fidelity rules and existing savestates. None of the speedups, CPU percentages, hook counts or JIT compatibility claims below are measured results.
 
 1. **Phase 0 tests whether Xbox UWP Dev Mode permits x86_64 JIT** when `<rescap:Capability Name="codeGeneration" />` is added to `uwp/Package.appxmanifest.in` and executable memory uses strict **W^X** transitions (`VirtualAllocFromApp` `PAGE_READWRITE` -> `VirtualProtectFromApp` `PAGE_EXECUTE_READ` -> `FlushInstructionCache`). `PAGE_EXECUTE_READWRITE` is rejected by `VirtualProtectFromApp`. All required symbols already resolve through `windowsapp.lib` into `api-ms-win-core-*` forwarders that pass `scripts/uwp/audit-imports.ps1` unchanged.
 2. **Hypothesis: VR4300 dominates CPU time, with additional TLB lookup cost in Rareware titles.** GoldenEye 007 (`43.2 VI/s`, `other_ms = 16.07 ms avg / 20.15 ms p50`) executes game code from TLB-mapped virtual addresses (`0x7F00_0000..0x7FFF_FFFF`), causing `FxHashMap<u64, TlbLut>` lookups (`src/device/tlb.rs:254,261`) on **every instruction fetch** plus loads/stores. RSP already pre-decodes IMEM and uses AVX2/SSSE3 intrinsics (`-C target-cpu=x86-64-v3 -Z tune-cpu=znver2`). Phases 1–3 should target **VR4300 only**.
-3. **Zero `Device` layout or savestate churn.** Rust 1.99.1 supports compile-time `std::mem::offset_of!(device::Device, ...)`, so the JIT can address `Device` fields directly without adding `#[repr(C)]` to upstream structs. Keeping JIT state external to `Device` (owned by `src/ui/uwp/dynarec/`) preserves byte-identical `postcard` savestates by design; exact hook count and budget approval remain open.
+3. **Zero `Device` layout or savestate churn.** Rust 1.99.1 supports compile-time `std::mem::offset_of!(device::Device, ...)`, so the JIT can address `Device` fields directly without adding `#[repr(C)]` to upstream structs. Keeping JIT state external to `Device` (owned by `src/ui/uwp/dynarec/`) preserves byte-identical `postcard` savestates by design; exact hooks still need D-19 incremental review.
 
 ---
 
@@ -86,8 +86,8 @@ Every iteration of `device::cpu::run` (`src/device/cpu.rs:253-307`) executes:
 ### 2.4 Preserving 100% Savestate & Upstream Fidelity
 
 - Use compile-time `std::mem::offset_of!(device::Device, ...)` (stable in Rust 1.99.1) — zero `#[repr(C)]` churn on upstream structs.
-- All JIT state lives outside `Device` in `src/ui/uwp/dynarec/` (excluded from the R10 upstream diff budget); `postcard` savestates and UWP in-RAM menu Resume stay byte-identical.
-- Candidate hook sites (count distinct files and the cumulative R10 diff before coding) (`cpu.rs`, `cpu_instructions.rs`, `rdram.rs`, `pi.rs`/`rsp_interface.rs`/`si.rs`, `tlb.rs`/`cop0.rs`, `savestates.rs`/`cheats.rs`).
+- All JIT state lives outside `Device` in `src/ui/uwp/dynarec/` (excluded from the R10 upstream-owned diff); `postcard` savestates and UWP in-RAM menu Resume stay byte-identical.
+- Candidate hook sites (count cumulative and incremental R10 files/lines and review each new hunk before coding) (`cpu.rs`, `cpu_instructions.rs`, `rdram.rs`, `pi.rs`/`rsp_interface.rs`/`si.rs`, `tlb.rs`/`cop0.rs`, `savestates.rs`/`cheats.rs`).
 
 ---
 
