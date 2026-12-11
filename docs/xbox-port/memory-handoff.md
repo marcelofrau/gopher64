@@ -1581,3 +1581,10 @@ below. Never delete history.
   once user approves, then pick up [25 — Netplay](25-netplay-plan.md) and/or
   [26 — Dynarec](26-dynarec-plan.md).
 
+
+## 2026-12-11 (YODA) | Windows Codex CLI hooks
+
+- Investigated hook failures across Codex CLI 0.174.0 sessions. Reproduced Peon Ping exiting 1 when an outer PowerShell expanded variables in its inline command. Updated all seven registrations in the backed-up global hook file to use an encoded PowerShell command.
+- Reproduced RTK 1.2.1 returning a Claude-format command rewrite without Codex's required decision field. Switched its Bash hook to RTK's native Codex mode and verified its JSON rewrite. No project hook, permission policy, or console setup was changed.
+- Direct hook checks in PowerShell and CMD passed after the fixes. The first read-only CLI smoke turn completed, but Git ran outside the repository in its sandbox. A second turn ran a harmless PowerShell command successfully and replied with a greeting. No new legacy notification failure appeared in the logs reviewed.
+- Older Computer Use notification paths were missing. The currently configured executable exists. End-to-end execution of the changed hooks after interactive trust review, the interactive resume picker, and Xbox runtime were untested.
