@@ -9,7 +9,7 @@
 
 ## OpenCode
 
-- Models, quota and the per-step routine are in `docs/xbox-port/24-opencode-agents-and-models.md`. The main agent should be `opencode-go/glm-5.3`.
+- OpenAI model assignments and the per-step routine are in `docs/xbox-port/24-opencode-agents-and-models.md`.
 - Delegate to the project subagents in `.opencode/agents/`:
   - `g64-scout`: lookups;
   - `g64-researcher`: prior art;

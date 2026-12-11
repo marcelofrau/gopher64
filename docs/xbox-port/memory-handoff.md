@@ -44,7 +44,9 @@ entries older than the two most recent working days into `handoff-archive/`. Mov
 replace absolute paths with relative descriptions. Then update **Current state** and **History**
 below. Never delete history.
 
-## Current state (2026-12-07)
+## Current state (2026-12-11)
+
+- Dynarec design reviewed; [execution checklist](26-dynarec-checklist.md) is ready for approval, starting at 0a. No JIT implementation or hardware gate has passed. OpenCode project agents now use the OpenAI assignments in [doc 24](24-opencode-agents-and-models.md).
 
 - **Xbox (`SraKmd_arden`, UWP Release | x64, `Gopher64UWP.slnx`):** **stabilization phase — pixel-perfect and fast.**
   - Visual distortion is **CLOSED / FIXED** (Mesa `0dba19b733d` DXIL `atomicBinOp`/`atomicCompareExchange` `readnone` fix + `G64_UBERSHADER=0`).
@@ -1588,3 +1590,20 @@ below. Never delete history.
 - Reproduced RTK 1.2.1 returning a Claude-format command rewrite without Codex's required decision field. Switched its Bash hook to RTK's native Codex mode and verified its JSON rewrite. No project hook, permission policy, or console setup was changed.
 - Direct hook checks in PowerShell and CMD passed after the fixes. The first read-only CLI smoke turn completed, but Git ran outside the repository in its sandbox. A second turn ran a harmless PowerShell command successfully and replied with a greeting. No new legacy notification failure appeared in the logs reviewed.
 - Older Computer Use notification paths were missing. The currently configured executable exists. End-to-end execution of the changed hooks after interactive trust review, the interactive resume picker, and Xbox runtime were untested.
+
+## 2026-12-11 - YODA: OpenCode agent model assignments
+
+- Intent: record model assignments for the nine repository OpenCode agent definitions.
+- Changes: updated doc 24 and `AGENTS.md`; model identifiers and variants were catalog-verified.
+- Assignments: Luna low for scout, builder, and scribe; Sol medium for both researchers
+  and log-reader; Astra high for fidelity roles and upstream-sync.
+- Evidence: caller reported the nine definitions and catalog verification.
+- Tests: no builds or Xbox tests; runtime of all nine agents is untested.
+- Failed attempt: the original scout could not start with the unavailable Go model. The replacement scout returned source locations.
+- Pending: runtime verification of all nine agents. No emulator changes; no push.
+
+## 2026-12-11 - YODA: VR4300 implementation checklist
+
+- Reviewed the December 7 handoff and doc 26 against the CPU retirement loop, cache fetch and frame residual calculation. Moved differential testing ahead of optimization and made hardware feasibility an open gate.
+- R10 against local `main`: 18 files, 1,166 insertions, 104 deletions. Resolve incremental hooks before coding. First task: checklist 0a.
+- Verification: `opencode debug agents --standalone` resolved all nine provider/model/variant triples. No emulator build, ROM run or Xbox test; documentation and agent routing only.

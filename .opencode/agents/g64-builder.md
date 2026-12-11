@@ -1,7 +1,7 @@
 ---
 description: Cheap build-and-test runner for the gopher64 UWP port. Runs the named build or test (cargo checks, UWP staticlib, Dozen MSBuild, build-host.ps1, scripts/uwp/tests) and returns pass/fail, the first real error and the artifact hashes instead of the full output. Never edits, commits, deploys or launches anything.
 mode: subagent
-model: opencode-go/glm-5.3-flash
+model: openai/gpt-6-luna#low
 steps: 25
 permissions:
   - action: edit

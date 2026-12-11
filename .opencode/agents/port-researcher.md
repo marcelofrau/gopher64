@@ -1,6 +1,7 @@
 ---
 description: Read-only researcher that finds how a UWP/Xbox Dev Mode problem was already solved, either in the workspace's reference ports or in public Dozen-on-Xbox projects. Use it for questions like "how did Ymir do X", "does mesa-uwp handle Y", or "how do OnyxEMU/rpcs3-xbox load or present Dozen".
 mode: subagent
+model: openai/gpt-6.2-sol#medium
 permission:
   edit: deny
   write: deny

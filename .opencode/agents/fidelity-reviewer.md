@@ -1,6 +1,7 @@
 ---
 description: Reviews changes on the uwp/* branches against the fork's upstream fidelity rules (docs/xbox-port/00-upstream-fidelity-rules.md). Use before every commit or PR to uwp/main, and after every upstream sync merge.
 mode: subagent
+model: openai/gpt-6.2-astra#high
 temperature: 0
 permission:
   edit: deny

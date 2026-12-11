@@ -1,6 +1,6 @@
 # 26 — x86_64 Dynarec (JIT) Feasibility & Engineering Plan
 
-> **Status:** Feasibility verified (read-only investigation); deferred to a future post-stabilization release.
+> **Status:** Design study only. No executable-memory or VR4300 JIT test on retail Xbox yet. For implementation, follow the [execution checklist](26-dynarec-checklist.md); its gates supersede the preliminary estimates below.
 > **Date:** 2026-12-07 (investigated on `YODA`)
 > **Target:** Xbox Series X|S (`x86_64-uwp-windows-msvc`, AMD Zen 2 @ ~3.6 GHz, UWP Dev Mode)
 > **Related rules & decisions:** [00 — Upstream Fidelity Rules](00-upstream-fidelity-rules.md), [D-01](03-decisions.md#d-01), [D-02](03-decisions.md#d-02), [D-03](03-decisions.md#d-03), [R-05](09-risks.md)
@@ -9,11 +9,11 @@
 
 ## Executive Summary
 
-**Feasible without breaking upstream fidelity or savestate compatibility.**
+**Candidate design:** preserve the interpreter, fork budget decisions and existing savestates. None of the speedups, CPU percentages, hook counts or JIT compatibility claims below are measured results.
 
-1. **Xbox UWP Dev Mode allows x86_64 JIT** when `<rescap:Capability Name="codeGeneration" />` is added to `uwp/Package.appxmanifest.in` and executable memory uses strict **W^X** transitions (`VirtualAllocFromApp` `PAGE_READWRITE` -> `VirtualProtectFromApp` `PAGE_EXECUTE_READ` -> `FlushInstructionCache`). `PAGE_EXECUTE_READWRITE` is rejected by `VirtualProtectFromApp`. All required symbols already resolve through `windowsapp.lib` into `api-ms-win-core-*` forwarders that pass `scripts/uwp/audit-imports.ps1` unchanged.
-2. **VR4300 is the primary bottleneck (~75–85% of CPU time), amplified by TLB lookups in Rareware titles.** GoldenEye 007 (`43.2 VI/s`, `other_ms = 16.07 ms avg / 20.15 ms p50`) executes game code from TLB-mapped virtual addresses (`0x7F00_0000..0x7FFF_FFFF`), causing `FxHashMap<u64, TlbLut>` lookups (`src/device/tlb.rs:254,261`) on **every instruction fetch** plus loads/stores. RSP already pre-decodes IMEM and uses AVX2/SSSE3 intrinsics (`-C target-cpu=x86-64-v3 -Z tune-cpu=znver2`). Phases 1–3 should target **VR4300 only**.
-3. **Zero `Device` layout or savestate churn.** Rust 1.99.1 supports compile-time `std::mem::offset_of!(device::Device, ...)`, so the JIT can address `Device` fields directly without adding `#[repr(C)]` to upstream structs. Keeping JIT state external to `Device` (owned by `src/ui/uwp/dynarec/`) preserves byte-identical `postcard` savestates and requires **~15–25 lines of `cfg(target_vendor = "uwp")` hooks across 6 upstream files**.
+1. **Phase 0 tests whether Xbox UWP Dev Mode permits x86_64 JIT** when `<rescap:Capability Name="codeGeneration" />` is added to `uwp/Package.appxmanifest.in` and executable memory uses strict **W^X** transitions (`VirtualAllocFromApp` `PAGE_READWRITE` -> `VirtualProtectFromApp` `PAGE_EXECUTE_READ` -> `FlushInstructionCache`). `PAGE_EXECUTE_READWRITE` is rejected by `VirtualProtectFromApp`. All required symbols already resolve through `windowsapp.lib` into `api-ms-win-core-*` forwarders that pass `scripts/uwp/audit-imports.ps1` unchanged.
+2. **Hypothesis: VR4300 dominates CPU time, with additional TLB lookup cost in Rareware titles.** GoldenEye 007 (`43.2 VI/s`, `other_ms = 16.07 ms avg / 20.15 ms p50`) executes game code from TLB-mapped virtual addresses (`0x7F00_0000..0x7FFF_FFFF`), causing `FxHashMap<u64, TlbLut>` lookups (`src/device/tlb.rs:254,261`) on **every instruction fetch** plus loads/stores. RSP already pre-decodes IMEM and uses AVX2/SSSE3 intrinsics (`-C target-cpu=x86-64-v3 -Z tune-cpu=znver2`). Phases 1–3 should target **VR4300 only**.
+3. **Zero `Device` layout or savestate churn.** Rust 1.99.1 supports compile-time `std::mem::offset_of!(device::Device, ...)`, so the JIT can address `Device` fields directly without adding `#[repr(C)]` to upstream structs. Keeping JIT state external to `Device` (owned by `src/ui/uwp/dynarec/`) preserves byte-identical `postcard` savestates by design; exact hook count and budget approval remain open.
 
 ---
 
@@ -66,7 +66,7 @@ Every iteration of `device::cpu::run` (`src/device/cpu.rs:253-307`) executes:
 2. Address translation (`cpu.rs:258-265`, `tlb.rs:246-272`): KSEG0/KSEG1 mask `phys = pc & 0x1FFF_FFFF`; all other segments (including GoldenEye's `0x7F00_0000..0x7FFF_FFFF` code) do an `FxHashMap<u64, TlbLut>` lookup per instruction fetch.
 3. Instruction fetch (`cpu.rs:267-276`, `cache.rs:64-74`): 512-line direct-mapped `memory.icache` or uncached `memory_map_read`.
 4. Branch & delay-slot state machine (`cpu.rs:278-301`, `exceptions.rs:160-168`): 7 `BranchState::State` variants; any faulting callout from a delay slot must materialize `cpu.pc = branch_pc + 4` and `DelaySlotTaken`/`DelaySlotNotTaken` so `COP0_CAUSE_BD` and `COP0_EPC_REG` stay exact. Idle-loop fast-forward (`cpu_instructions.rs:51-73`) should be preserved in JIT branch compilation.
-5. Cycle accounting & event scheduler (`cpu.rs:302-305`, `events.rs:74-93`): update `COP0_COUNT_REG` and check `COP0_COUNT_REG > next_event_count` at basic-block boundaries.
+5. Cycle accounting & event scheduler (`cpu.rs:302-305`, `events.rs:74-93`): the interpreter checks `COP0_COUNT_REG > next_event_count` after each retired instruction. Block-boundary checks alone can deliver an interrupt late.
 6. **Data cache & RDRAM endianness (`cache.rs:121-150`, `rdram.rs:187-236`):** Upstream emulates a real 512-line (16 KiB) write-back `memory.dcache`. Phase 2's fast-path must **inline the direct-mapped `dcache` tag hit check** (`((phys >> 4) & 0x1FF)`) rather than bypassing `dcache` directly to `rdram.mem`, so `CACHE` writebacks and DMA coherency never break. 32-bit words are host little-endian (no `bswap` needed for `lw`/`sw`).
 7. **Self-modifying code & invalidation sites:** `CACHE` opcodes (`cpu_instructions.rs:638-765`), `rdram::write_mem` / `write_mem_repeat` (`rdram.rs:217,238`), PI/SP/SI DMA writes (`pi.rs:95`, `rsp_interface.rs:150`, `si.rs:102`), `savestates::load_savestate` (`savestates.rs:349`), `cheats::execute_cheats` (`cheats.rs:93,101`), `tlb::write` (`tlb.rs:124`), and `COP0_STATUS_REG` `FR`/`CU1` changes (`cop0.rs:224`).
 
@@ -87,7 +87,7 @@ Every iteration of `device::cpu::run` (`src/device/cpu.rs:253-307`) executes:
 
 - Use compile-time `std::mem::offset_of!(device::Device, ...)` (stable in Rust 1.99.1) — zero `#[repr(C)]` churn on upstream structs.
 - All JIT state lives outside `Device` in `src/ui/uwp/dynarec/` (excluded from the R10 upstream diff budget); `postcard` savestates and UWP in-RAM menu Resume stay byte-identical.
-- Requires only ~18–25 lines of `#[cfg(target_vendor = "uwp")]` hooks across 6 upstream files (`cpu.rs`, `cpu_instructions.rs`, `rdram.rs`, `pi.rs`/`rsp_interface.rs`/`si.rs`, `tlb.rs`/`cop0.rs`, `savestates.rs`/`cheats.rs`).
+- Candidate hook sites (count distinct files and the cumulative R10 diff before coding) (`cpu.rs`, `cpu_instructions.rs`, `rdram.rs`, `pi.rs`/`rsp_interface.rs`/`si.rs`, `tlb.rs`/`cop0.rs`, `savestates.rs`/`cheats.rs`).
 
 ---
 
@@ -102,7 +102,7 @@ Every iteration of `device::cpu::run` (`src/device/cpu.rs:253-307`) executes:
 ### Phase 1 — Minimal Basic-Block VR4300 JIT + Universal Interpreter Trampoline (~5–7 days, ~1,400–1,800 LoC)
 1. Build `src/ui/uwp/dynarec/{mod,emit_x64,decoder,dispatcher}.rs` with runtime toggle (`config.emulation.dynarec` + live HTTP probe `/mode` toggle for instant A/B testing).
 2. Pin `r15 = *mut Device`, `r14 = *mut JitCtx`, pre-allocate 32-byte Win64 shadow space in the dispatcher frame.
-3. Any uncompiled opcode falls back to the existing `fn(&mut Device, u32)` Rust handler (works on the full N64 library from Day 1).
+3. Any uncompiled opcode falls back to the existing `fn(&mut Device, u32)` Rust handler (requires full fetch, exception, timing and retirement parity).
 4. Emit 32/64-bit ALU/shifts, branches/jumps + delay slots + idle-loop skip, and loads/stores via thin `extern "C"` Rust helpers.
 - **Exit gate:** SM64, Mario Kart 64, GoldenEye 007, Cruis'n USA boot/play identically; ~1.8×–2.5× VR4300 speedup.
 
@@ -125,8 +125,8 @@ Every iteration of `device::cpu::run` (`src/device/cpu.rs:253-307`) executes:
 
 ## 4. Key Risks Summary
 
-- **R-JIT-1 (retired in Phase 0):** Confirm `VirtualProtectFromApp(PAGE_EXECUTE_READ)` succeeds on retail Xbox Dev Mode under `rescap:codeGeneration`.
-- **R-JIT-2:** Exact delay-slot exception state (`EPC = pc - 4`, `CAUSE_BD`) for TLB-heavy games like GoldenEye; guarded by Phase 3 lockstep verifier.
+- **R-JIT-1 (open until Phase 0 passes):** Confirm the packaged smoke test executes on retail Xbox Dev Mode under `rescap:codeGeneration`.
+- **R-JIT-2:** Exact delay-slot exception state (`EPC = pc - 4`, `CAUSE_BD`) for TLB-heavy games like GoldenEye; guarded by differential checks starting with the first native instruction.
 - **R-JIT-3:** Never bypass `memory.dcache` directly to `rdram.mem`; inline the direct-mapped `dcache` check instead.
 - **R-JIT-4:** Avoid per-frame W^X stalls by only toggling the active 4 KiB frontier page and filtering SMC invalidations with a 4 KiB code-presence bitmap.
 - **Total estimated scope (Phases 0–3):** ~3,500–4,500 port-owned Rust LoC (+~25 hook LoC upstream), ~3–4 focused weeks.

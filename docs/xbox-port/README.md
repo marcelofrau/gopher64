@@ -76,9 +76,9 @@ flowchart LR
 | 21 | [First Xbox smoke test](21-first-xbox-smoke-test.md) | Primary solution, local Dozen/DXIL inputs, manual run and log markers |
 | 22 | [Dozen storage investigation](22-dozen-storage-investigation.md) | Xbox capability evidence, reference comparison and incremental plan |
 | 23 | [Xbox visual distortion plan](23-xbox-visual-distortion-plan.md) | Step-by-step plan, tools and fixes for the deterministic Xbox scanline distortion |
-| 24 | [OpenCode agents and models](24-opencode-agents-and-models.md) | Which OpenCode Go model and project subagent to use for each role, quota rules and the per-step routine |
+| 24 | [OpenCode agents and models](24-opencode-agents-and-models.md) | OpenAI models and reasoning levels by subagent, plus the per-step routine |
 | 25 | [Netplay plan (post-stabilization)](25-netplay-plan.md) | Upstream netplay architecture, UWP/WebRTC risks (`NETPLAY_ID`, `webrtc 0.21`), and phased enablement plan |
-| 26 | [x86_64 Dynarec / JIT plan (post-stabilization)](26-dynarec-plan.md) | Xbox UWP `codeGeneration` W^X feasibility, VR4300 vs RSP analysis, custom x64 emitter architecture, and Phases 0–4 roadmap |
+| 26 | [x86_64 Dynarec / JIT design](26-dynarec-plan.md) and [implementation checklist](26-dynarec-checklist.md) | Platform proof, interpreter parity, optimization gates, hardware QA and a prompt for the next session |
 
 ---
 
