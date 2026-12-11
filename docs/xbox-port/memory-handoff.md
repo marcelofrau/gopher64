@@ -46,7 +46,7 @@ below. Never delete history.
 
 ## Current state (2026-12-11)
 
-- Dynarec design reviewed; [execution checklist](26-dynarec-checklist.md) still starts at 0a. D-19 now governs incremental hook review. No JIT implementation or hardware gate has passed. OpenCode project agents use the OpenAI assignments in [doc 24](24-opencode-agents-and-models.md).
+- Dynarec 0a hook inventory is documented in the [execution checklist](26-dynarec-checklist.md). R10 remains 18 upstream-owned files, +1,166 / -104; the proposed 0c/1b hooks require a separate user decision and a JIT decision ID before code. 0b remains open; no JIT implementation or hardware gate has passed. OpenCode project agents use the OpenAI assignments in [doc 24](24-opencode-agents-and-models.md).
 
 - **Xbox (`SraKmd_arden`, UWP Release | x64, `Gopher64UWP.slnx`):** **stabilization phase — pixel-perfect and fast.**
   - Visual distortion is **CLOSED / FIXED** (Mesa `0dba19b733d` DXIL `atomicBinOp`/`atomicCompareExchange` `readnone` fix + `G64_UBERSHADER=0`).
@@ -193,3 +193,11 @@ below. Never delete history.
   on YODA.
 - Verification: documentation/diff review and line-count checks; emulator build, ROM run,
   and Xbox runtime untested. Pending: incremental dynarec step 0a and user-run hardware gates.
+
+## 2026-12-11 - YODA: VR4300 dynarec checklist 0a inventory
+
+- On `uwp/main` at pre-change `HEAD` `53876be`, re-ran R10 against local `main` with the exact doc 00 exclusions: 18 upstream-owned files, +1,166 / -104 = 1,270 changed lines. No change from the prior measurement. The 0a documentation delta is zero upstream-owned files and lines.
+- Checked `cpu::run`, `cpu::map_instructions`, `cache::icache_fetch`/`icache_fill`, `rsp_interface::do_task`, `vi::update_screen`/`vertical_interrupt_event`, `savestates::load_savestate`, and the port-owned `/perf` residual implementation. The checklist now separates zero upstream hooks for 0b, two proposed 0c hook sites (one new upstream-owned file), and one later 1b hook in `cpu.rs` (one more new file). The existing VI pulse hook can anchor warmed intervals; unmeasured time is residual, not isolated VR4300 time. Projections are estimates, not measured code changes.
+- Fidelity review found a wrong pre-change commit reference and an unnecessary proposed `cpu::run` timer; corrected the reference and removed that hook before commit.
+- Decision pending: user review of the minimum R10 hook set and a separate, named JIT decision before code changes. D-19 is a review rule, not approval of JIT hooks or any ungated exception. 0b and all later boxes remain open.
+- Verification: source inspection and `git diff --numstat` only. No build, ROM run, manifest change, executable-memory test, retail Xbox test or console action; all remain untested. No failed test attempts. Next: await the user's explicit go-ahead for 0b and hook decision; only the user performs F5 through `Gopher64UWP.slnx` (Release | x64).
