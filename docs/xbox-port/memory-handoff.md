@@ -1607,3 +1607,11 @@ below. Never delete history.
 - Reviewed the December 7 handoff and doc 26 against the CPU retirement loop, cache fetch and frame residual calculation. Moved differential testing ahead of optimization and made hardware feasibility an open gate.
 - R10 against local `main`: 18 files, 1,166 insertions, 104 deletions. Resolve incremental hooks before coding. First task: checklist 0a.
 - Verification: `opencode debug agents --standalone` resolved all nine provider/model/variant triples. No emulator build, ROM run or Xbox test; documentation and agent routing only.
+
+## 2026-12-11 - YODA: agent-rule and upstream-budget review
+
+- Reviewed `AGENTS.md`, `CLAUDE.md`, the fidelity rules, OpenCode agent instructions, and the live-probe skill. No emulator or rule changes were made.
+- R10 against local `main`: 18 upstream-owned files, 1,166 insertions and 104 deletions (1,270 changed lines); the 20-file ceiling is close and the 400-line ceiling is already exceeded. The fidelity rules still report a stale 2026-11-24 total of 16 files and about 924 lines.
+- Proposed, not approved: keep platform safety, data compatibility, upstream sync, and scoped diff review; replace the cumulative 20/400 pass/fail budget with a measured baseline and review of each new upstream hunk. Update the inventory and the dynarec checklist together if approved.
+- Found stale text: `CLAUDE.md` describes only three agents and says no JIT exists; its latter claim is true for the current implementation but will need updating when the planned dynarec lands. The handoff has 1,609 lines despite its roughly 400-line compaction policy; the `g64-live-probe` skill still describes visual-distortion diagnostic modes as active triage.
+- Verification: documentation review and `git diff --numstat` only. No builds, ROM runs, or Xbox actions. Pending: user decision on rule revision and separately approved dynarec work.
