@@ -36,6 +36,8 @@ extern "C" void g64_uwp_dynarec_set_enabled(uint8_t enabled);
 extern "C" uint8_t g64_uwp_dynarec_enabled();
 extern "C" uint64_t g64_uwp_dynarec_native_calls();
 extern "C" uint64_t g64_uwp_dynarec_fallback_calls();
+extern "C" uint64_t g64_uwp_dynarec_block_calls();
+extern "C" uint64_t g64_uwp_dynarec_compiled_blocks();
 
 namespace {
 std::atomic<uint64_t> frame_count{0};
@@ -1455,6 +1457,8 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
   const uint64_t pace_calls = g64_uwp_pace_calls();
   const uint64_t dynarec_native_calls = g64_uwp_dynarec_native_calls();
   const uint64_t dynarec_fallback_calls = g64_uwp_dynarec_fallback_calls();
+  const uint64_t dynarec_block_calls = g64_uwp_dynarec_block_calls();
+  const uint64_t dynarec_compiled_blocks = g64_uwp_dynarec_compiled_blocks();
   const double rsp_ms = double(rsp_ns) / 1000000.0;
   const double pace_ms = double(pace_ns) / 1000000.0;
 
@@ -1477,7 +1481,7 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       "\"rdp_cmds_per_frame_avg\":%.1f,\"rdp_syncs_per_frame_avg\":%.1f,"
       "\"dominant_stage\":\"%s\","
       "\"timing\":{\"rsp_ms\":%.3f,\"rsp_calls\":%llu,\"pace_ms\":%.3f,\"pace_calls\":%llu,"
-      "\"dynarec_native_calls\":%llu,\"dynarec_fallback_calls\":%llu},"
+      "\"dynarec_native_calls\":%llu,\"dynarec_fallback_calls\":%llu,\"dynarec_block_calls\":%llu,\"dynarec_compiled_blocks\":%llu},"
       "\"frame_ms\":{\"avg\":%.2f,\"min\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
       "\"scanout_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
       "\"blit_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
@@ -1490,6 +1494,7 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       avg_cmds, avg_syncs, dominant,
       rsp_ms, (unsigned long long)rsp_calls, pace_ms, (unsigned long long)pace_calls,
       (unsigned long long)dynarec_native_calls, (unsigned long long)dynarec_fallback_calls,
+      (unsigned long long)dynarec_block_calls, (unsigned long long)dynarec_compiled_blocks,
       st_f.avg, st_f.min_v, st_f.p50, st_f.p95, st_f.max_v,
       st_s.avg, st_s.p50, st_s.p95, st_s.max_v,
       st_b.avg, st_b.p50, st_b.p95, st_b.max_v,

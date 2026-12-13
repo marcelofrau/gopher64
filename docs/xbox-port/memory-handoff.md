@@ -399,4 +399,21 @@ below. Never delete history.
   24.8 VI/s, frame 40.18 ms average and CPU residual 30.99 ms with 566,169,013 native calls and
   zero fallback. Root cause was a `Vec` allocation and growth on every cached ALU block lookup;
   the hot path was changed to direct count/index iteration with zero allocation. Focused block
-  tests pass and package `0.2538.986.30247` builds. Retest of this correction remains pending.
+  tests pass and package `0.2538.986.30247` builds. Corrected package `0.2538.1206.55466` returned
+  Cruis'n to 34.5 VI/s, 29.49 ms average frames and 23.48 ms CPU residual, approximately the 34–37
+  VI/s pre-block baseline. Per-instruction native handlers therefore proved insufficient for gain.
+
+## 2026-12-13 - YODA: D-28 cached x64 basic blocks
+
+- Machine: YODA. D-28 replaces D-27 per-retirement dispatch with one W^X x64 function per
+  physical/virtual-PC cached i-cache slice. It supports 2–8 same-line instructions, inline ALU,
+  authoritative `lw/sw` and `mfc0/mtc0` helpers, and `j/jal/beq/bne/jr/jalr` plus one delay slot.
+  It preserves GPR0, strict `COUNT > next_event_count`, exception PC/cycles, unsupported fallback,
+  code-signature invalidation, 4 KiB generated-page limit and 4,096-block cache bound. `/perf` adds
+  compiled-block and block-call counters; no cross-line linking or FPU/COP1 is claimed.
+- Full pinned suite passes 36/36, including ALU canonical state, load/store, TLB fault, strict event
+  boundary, GPR0 after load, virtual-alias cache keys, `mfc0`, and all supported branch/delay paths.
+  UWP staticlib, host/MSIX and import audit pass. Release package is `0.2538.1239.57460`.
+  Xbox runtime remains untested; required first check is Cruis'n same-scene A/B plus nonzero
+  `dynarec_block_calls` and `dynarec_compiled_blocks` counters. R10 remains 20 upstream files,
+  +1,188 / -104; the existing `cpu.rs` gate remains the only upstream-owned production delta.

@@ -427,3 +427,14 @@ Surface: `VK_KHR_surface` + `VK_KHR_win32_surface`, `vkCreateWin32SurfaceKHR` wi
 **Alternatives.** Compile arbitrary cached lines (could bypass decode/event semantics); block across cache/branch/memory boundaries (unsafe as a second step); keep only per-instruction dispatch (does not test block scheduling).
 
 **Consequences.** This is a straight-line ALU fusion only. Branches, loads/stores, TLB, uncached execution, SMC invalidation, linking and cross-line blocks remain interpreter-owned. Any stale cache, event, PC or branch mismatch blocks later stages.
+
+<a id="d-28"></a>
+## D-28 — Cache real x64 basic blocks, keep memory/control semantics authoritative
+
+**Context.** D-27 fused ALU by calling one generated handler per instruction from Rust. Xbox evidence showed 34.5 VI/s, about the prior 34–37 VI/s baseline, so per-instruction native code alone did not remove the CPU bottleneck.
+
+**Decision.** Compile one W^X x64 function per hot physical i-cache block. Inline immediate shifts/logic/arithmetic/comparisons and preserve authoritative Rust/COP0/memory semantics for `lw`, `sw`, `mfc0` and `mtc0` through guarded helper calls. Include `j`, `jal`, `beq`, `bne`, `jr` and `jalr` with one same-line delay slot. Stop before unsupported instructions, nested control flow or a new i-cache line. Cache entries by physical PC and recompile when the eight-word i-cache signature changes. Bound cache at 4,096 entries and generated code at one page. Check strict event timing after every retirement and preserve TLB/exception exits. Expose block execution/compile counters through `/perf`.
+
+**Alternatives.** Translate memory/CP0 fully into x64 (larger TLB/cache risk before differential proof); link target blocks now (requires cache validation and indirect target handling); continue only per-instruction handlers (already measured no useful gain).
+
+**Consequences.** Generated blocks remove the Rust CPU dispatch loop for 2–8 supported instructions. `lw/sw` and COP0 still call authoritative existing logic, so this is a block-dispatch gain rather than a complete memory recompiler. Cross-line compilation, block linking, FPU/COP1 and unrelated CP0 operations remain interpreted. Invalid cache words replace the old block; unknown opcodes fall back without partial native state.
