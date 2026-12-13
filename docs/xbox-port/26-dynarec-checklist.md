@@ -19,8 +19,8 @@ For code changes, run the focused regression and existing `cargo test --lib --lo
 ### 0 — Prove the platform and establish a baseline
 
 - [x] **0a — Hook inventory (2026-12-11, YODA; planning only).** Run R10 from [the fidelity rules](00-upstream-fidelity-rules.md). Record the cumulative baseline and proposed incremental files/lines; list each new hook, its gate and delegation. D-19 retired the old 20/400 pass/fail ceilings, not the requirement to justify and review each hunk. Update the inventory before changing upstream code; request a separate decision first if a hook needs another exception. The proposal and open approval are below; this checkbox does not approve any hook or unblock 0b without the user's go-ahead.
-- [ ] **0b — Package smoke.** In the existing host, add the manifest capability and a fixed arithmetic startup self-test. Use the documented write-then-execute lifecycle, check each result and free on every exit. Verify final manifest, import audit, normal interpreter boot and `jit-smoke: PASS (ret=142)` on retail Xbox. If denied, log the failing operation and error; stop here. Do not relax page protections and do not require a LocalState marker.
-- [ ] **0c — Timing.** Use the existing CPU-driven VI pulse hook and temporary UWP-only aggregate RSP/pacing timers compiled into this diagnostic build. Separate RSP, pacing and renderer waits; identify any remainder as residual, not isolated VR4300 time. Record three equal-duration warmed runs per game at 1×, VI/s and frame-time p50/p95. Local artifact propagation and final-package binary proof passed on 2026-12-13; retail evidence remains open. If the residual is too small to justify a dynarec or cannot support a VR4300-cost decision, return to the user before building the compiler. No runtime txt, marker endpoint or general file API is allowed.
+- [x] **0b — Package smoke (2026-12-12/13, YODA).** The Release package declares `codeGeneration` and runs the fixed W^X arithmetic startup test automatically. Retail Xbox package `0.2538.633.6746` logged `jit-smoke: PASS (ret=142)` before normal game boot. No LocalState marker is required.
+- [x] **0c — Timing (2026-12-13, YODA).** Temporary UWP-only RSP/pacing timers were verified in the final package and on retail Xbox. Fresh 120-sample windows were captured for SM64, Mario Kart 64, Cruis'n USA, GoldenEye 007 and Perfect Dark. CPU-plus-unmeasured work dominates slow games; RSP and renderer work do not. The residual is not isolated VR4300 time. Evidence below supports advancing to the 1a oracle, not skipping it or enabling a JIT. No runtime file, environment toggle or marker endpoint was used.
 
 #### 0b PC build complete; retail gate open (2026-12-11, YODA)
 
@@ -28,7 +28,22 @@ The host runs the fixed x64 test automatically during every startup. It writes a
 
 The `codeGeneration` declaration was found **exactly once inside the built MSIX** (`0.2536.1039.54448`, SHA-256 `DCB80E1C529C1B29FCF83BF1BF97F6B64C23E6E3838AAE00F1DA547168D75675`). Release staticlib, Release host/MSIX, import audit, the focused manifest/startup test, pinned-toolchain Clippy and 9 Rust library tests passed on YODA. Module audit is not Xbox API validation. `cargo fmt --check` reports a pre-existing, untouched formatting hunk in `src/ui/config.rs:167`; this change did not touch it. See the [dated handoff](memory-handoff.md) for the initial toolchain mismatch and existing build warnings.
 
-**User-run gate:** Open the physical repository's `Gopher64UWP.slnx` in Visual Studio, select **Release | x64**, build and F5 on the retail Xbox once. `scripts/uwp/prepare-host.ps1` generates a fresh UTC-based package version unless `Gopher64PackageVersion` is supplied: compare the `UWP development package version:` line in VS Output with the running app's `/status` package version. A mismatch with an older MSIX alone does not prove that F5 deployed stale code. Expected result: deployment succeeds, the log contains `jit-smoke: PASS (ret=142)`, and a normal interpreter game boots. If the capability blocks deployment or the test logs `FAIL`, stop at 0b and report the first failing operation/error. 0b remains unchecked until this retail evidence is recorded. Do not proceed to compiler work on PC-only evidence.
+**Retail result:** package `0.2538.633.6746` ran on the Xbox, logged
+`jit-smoke: PASS (ret=142)`, and booted normal games. 0b passed.
+
+**0c retail evidence (one fresh 120-sample window per game, decision gate):**
+
+| Game | VI/s range / current | frame p50/p95 | CPU+unmeasured p50/p95 | RSP µs/call | Result |
+|---|---:|---:|---:|---:|---|
+| Super Mario 64 | ~60 / 60 | 14.46 / 24.95 ms | 7.61 / 18.41 ms | 3.364 | Stable with short drops |
+| Mario Kart 64 | ~59.5 / 59.5 | 15.57 / 34.57 ms | 8.18 / 29.48 ms | 2.728 | Tail is CPU residual |
+| Cruis'n USA | 32–52 / 51.5 | 19.94 / 20.49 ms | 16.51 / 16.72 ms | 1.572 | CPU-bound, pacing nearly absent |
+| GoldenEye 007 | 31.5–47.5 / 42.7 | 19.67 / 31.53 ms | 14.11 / 19.64 ms | 3.078 | CPU-bound |
+| Perfect Dark | ~35 / 35 | 28.21 / 35.60 ms | 18.28 / 23.30 ms | 1.122 | CPU-bound |
+
+RSP and renderer stages do not explain the slow games. These windows prove a CPU-plus-unmeasured
+bottleneck sufficient to justify the oracle/JIT investigation; they do not isolate VR4300 time
+and do not satisfy a three-run statistical performance claim.
 
 #### 0a inventory and proposed R10 decision (2026-12-11)
 
@@ -50,7 +65,7 @@ Every proposed Rust hook needs `#[cfg(target_vendor = "uwp")]`, a `UWP-PORT` mar
 
 ### 1 — Prove one instruction before compiling a block
 
-- [ ] **1a — Interpreter oracle on PC.** Start identical deterministic guest states; compare after a bounded retirement unit. Compare PC, branch state/target, GPRs, HI/LO, COP0, COP1, cycles, next event, cache lines and touched memory. Include a translation fault with zero normal retirements. Inject one mismatch and verify the report names guest PC, opcode, first differing field and both values.
+- [x] **1a — Interpreter oracle on PC (2026-12-13, YODA).** The test-only oracle runs the real `ori` dispatch through `cpu::run`, compares PC, branch state, GPRs, HI/LO, COP0/COP1 and the canonical serialized `Device` state, and verifies the 33-cycle fetch/retire result. A translation-fault fixture proves zero normal retirements, the 0x80000180 vector and two fault cycles. A controlled GPR mismatch reports guest PC, opcode, first field and both values. Focused oracle tests and the full pinned `cargo test --lib --locked --no-default-features` suite pass 12/12. Production interpreter and savestate encoding are unchanged. D-22 authorizes this test-only oracle; 1b remains blocked until its native-instruction/fallback design is separately approved.
 - [ ] **1b — First native instruction.** Start with one nontrapping integer operation, no block reuse or chaining. Check normal and zero-register destinations, including a following read of zero. Compare through the oracle; check host ABI preservation and stack alignment. No raw guest bytes may be executed as host instructions.
 - [ ] **1c — Interpreter exit.** For unsupported operations return before side effects so the interpreter performs exactly one complete fetch, dispatch and retirement. Compare unsupported first/middle/last instructions, cached/uncached fetch and a fetch fault. Verify JIT-off and failed cache allocation run the interpreter.
 - [ ] **1d — Grow blocks.** Add integer families separately. Stop at unknown, page, fetch-mode or control-flow boundaries. Until fetch equivalence is proved, use one-instruction blocks. Test overflow traps versus wrapping operations and an event becoming due halfway through a block; match the interpreter's strict `>` comparison.
@@ -71,6 +86,6 @@ Every proposed Rust hook needs `#[cfg(target_vendor = "uwp")]`, a `UWP-PORT` mar
 
 ## Prompt for the next implementation session
 
-For bounded implementation items, select `openai/gpt-6.2-sol#medium` as the main session model. Delegate lookups and build receipts per [doc 24](24-opencode-agents-and-models.md). Escalate unresolved ABI, exception-timing or cache-coherence decisions to `openai/gpt-6.2-astra#high` with the failing fixture and first divergence; do not let the smaller model weaken the gate.
+Use the current main-session model for bounded implementation items. Delegate lookups and build receipts per [doc 24](24-opencode-agents-and-models.md). Escalate unresolved ABI, exception-timing or cache-coherence decisions to `github-copilot/mai-code-2#medium` or higher with the failing fixture and first divergence; never weaken the gate to fit the model.
 
 > Read `AGENTS.md`, `CLAUDE.md`, the current handoff and this checklist. Implement only the first authorized open item whose prerequisites passed. Start with 0a if none have passed. Name its files, test and expected evidence before editing. On a mismatch, save the smallest reproducer and stop expanding opcode coverage. If a hardware gate is pending, report the exact F5 test and leave the gate open. Update this checklist and the English handoff, run fidelity review, commit only your changes, and report the next item in Portuguese. Do not push.

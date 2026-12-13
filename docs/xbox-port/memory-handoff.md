@@ -306,3 +306,23 @@ below. Never delete history.
   confirms `/status` package and reports log `jit-smoke: PASS`, then main agent may read `/perf` and
   `/logs` after the user confirms the app is running. Legacy P2/P3 helper scripts await separate
   removal/update, and temporary 0c timing should be removed after valid retail evidence.
+
+## 2026-12-13 - YODA: 0c retail evidence and 1a PC oracle
+
+- Machine: YODA. Retail package `0.2538.633.6746` logged the automatic
+  `jit-smoke: PASS (ret=142)` and exposed `/perf.timing` for fresh reset windows.
+- Xbox evidence: SM64 reached 60 VI/s; Mario Kart 64 reached 59.5 VI/s. Cruis'n USA ran near
+  32–52 VI/s, GoldenEye 007 near 31.5–47.5 VI/s, and Perfect Dark near 35 VI/s. CPU-plus-unmeasured
+  work dominated slow titles; RSP was only 1.12–3.36 µs per call and renderer stages stayed low.
+  Perfect Dark's frame p95 was 35.60 ms with CPU residual p95 23.30 ms. This supports a VR4300
+  oracle/JIT investigation but does not isolate VR4300 time or prove a JIT speedup.
+- 1a is complete on PC. A test-only port-owned oracle runs the real `ori` path through `cpu::run`,
+  compares PC, branch state, GPRs, HI/LO, COP0/COP1 and canonical serialized `Device` state, and
+  reports injected mismatches with guest PC, opcode, field and both values. A TLB fault fixture
+  proves zero normal retirements. Focused tests pass 3/3; full pinned
+  `cargo test --lib --locked --no-default-features` passes 12/12. The initial debug cache was rebuilt
+  because stale 1.100.1 artifacts conflicted with pinned Rust 1.99.1.
+- No native emitter, executable-memory allocation in Rust, production CPU hook or savestate change
+  landed in 1a. Next: separately approve 1b's one-instruction native path and explicit interpreter
+  fallback. Remove 0c timing only after the milestone is committed; Xbox tests are still required
+  for any later JIT behavior.

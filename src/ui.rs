@@ -17,6 +17,10 @@ pub mod usb;
 // UWP-PORT: port-owned UWP helpers (high-resolution timer sleep, etc.). (D-14)
 #[cfg(target_vendor = "uwp")]
 pub mod uwp;
+// UWP-PORT: compile the test-only dynarec oracle on desktop without enabling UWP production code. (D-22)
+#[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]
+#[path = "ui/uwp/dynarec/mod.rs"]
+mod dynarec_tests;
 pub mod video;
 #[cfg(all(feature = "gui", not(target_os = "android")))]
 pub mod vru;

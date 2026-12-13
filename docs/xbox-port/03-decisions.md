@@ -359,3 +359,16 @@ Surface: `VK_KHR_surface` + `VK_KHR_win32_surface`, `vkCreateWin32SurfaceKHR` wi
 **Alternatives.** LocalState marker files or a live marker API (more operational steps, stale state and package ambiguity); permanent production timing (unnecessary overhead and telemetry surface).
 
 **Consequences.** The UWP diagnostic build records the intended evidence on its first F5. A later production cleanup must remove the RSP/pacing hooks and retain the startup smoke only while executable-memory capability remains a shipping requirement.
+
+<a id="d-22"></a>
+## D-22 — Prove VR4300 equivalence with a PC-only interpreter oracle before native code
+
+**Context.** 0c Xbox telemetry established a CPU-plus-unmeasured bottleneck but did not isolate VR4300 execution. A native backend must have a deterministic correctness oracle before its first instruction.
+
+**Decision.** Implement 1a as test-only, port-owned code under `src/ui/uwp/dynarec/`. Reuse the real interpreter dispatch and `Device::clone_state`; compare canonical serialized state plus focused CPU fields. Do not add executable memory, native emission, production hooks, dependencies, runtime configuration or savestate changes.
+
+**Specific R3 exception.** `src/ui.rs` has one `#[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]` desktop seam that exposes the port-owned oracle module only to PC tests. This is intentionally not a UWP-positive production gate; it contains no behavior outside tests and is required because the UWP module itself is production-gated. Remove this seam if the oracle moves into a standalone test target.
+
+**Alternatives.** Start native emission without an oracle (cannot localize first divergence); keep all oracle code inside an upstream file (larger merge churn).
+
+**Consequences.** 1a can fail deterministically on PC and name the first divergent field. 1b remains separately gated and must add an explicit interpreter fallback plus differential checks.
