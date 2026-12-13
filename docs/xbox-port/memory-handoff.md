@@ -411,9 +411,12 @@ below. Never delete history.
   It preserves GPR0, strict `COUNT > next_event_count`, exception PC/cycles, unsupported fallback,
   code-signature invalidation, 4 KiB generated-page limit and 4,096-block cache bound. `/perf` adds
   compiled-block and block-call counters; no cross-line linking or FPU/COP1 is claimed.
-- Full pinned suite passes 36/36, including ALU canonical state, load/store, TLB fault, strict event
+- Full pinned suite passes 37/37, including ALU canonical state, load/store, TLB fault, strict event
   boundary, GPR0 after load, virtual-alias cache keys, `mfc0`, and all supported branch/delay paths.
-  UWP staticlib, host/MSIX and import audit pass. Release package is `0.2538.1239.57460`.
+  UWP staticlib, host/MSIX and import audit pass. Release package is `0.2538.1258.37313`.
   Xbox runtime remains untested; required first check is Cruis'n same-scene A/B plus nonzero
   `dynarec_block_calls` and `dynarec_compiled_blocks` counters. R10 remains 20 upstream files,
   +1,188 / -104; the existing `cpu.rs` gate remains the only upstream-owned production delta.
+- Visual Studio exposed a Release-only `dead_code` error for two helpers used only by tests.
+  Added `#[cfg(test)]` to those helpers, reran 37/37 and the complete host/MSIX/import build. The
+  corrected package is `0.2538.1258.37313`; the D-28 tag is moved to the corrected commit before Xbox.

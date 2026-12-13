@@ -137,7 +137,7 @@ fn finish_block(device: &mut device::Device, block_pc: u64, block_phys: u64, ret
     }
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(test)]
 fn is_supported_alu(opcode: u32) -> bool {
     classify(opcode).is_some_and(BlockOp::is_inline)
 }
@@ -195,7 +195,7 @@ impl BlockOp {
     }
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(test)]
 fn classify(opcode: u32) -> Option<BlockOp> {
     supported(opcode)
 }
