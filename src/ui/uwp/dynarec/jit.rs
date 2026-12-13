@@ -63,19 +63,19 @@ fn run_cached_alu_block(device: &mut device::Device, phys_address: u64) -> bool 
     }
     let first = ((phys_address >> 2) & 7) as usize;
     let line = device.memory.icache[line_index];
-    let mut instructions = Vec::new();
+    let mut instruction_count = 0;
     for item in first..8 {
-        let opcode = line.words[item];
-        if !is_supported_alu(opcode) {
+        if !is_supported_alu(line.words[item]) {
             break;
         }
-        instructions.push(opcode);
+        instruction_count += 1;
     }
-    if instructions.len() < 2 {
+    if instruction_count < 2 {
         return false;
     }
 
-    for (offset, opcode) in instructions.into_iter().enumerate() {
+    for offset in 0..instruction_count {
+        let opcode = line.words[first + offset];
         device.cpu.gpr[0] = 0;
         device.cpu.pc_phys = phys_address + (offset as u64 * 4);
         dispatch_supported_alu(device, opcode);

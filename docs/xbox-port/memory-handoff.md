@@ -395,3 +395,8 @@ below. Never delete history.
   Local package is `0.2538.963.51456`; Xbox runtime for block fusion remains pending. Fidelity
   review passed with cumulative R10 20 upstream files, +1,188 / -104; incremental CPU hook is
   +5 / -0. JIT remains default-on with the live kill switch.
+- First Xbox D-27 capture used package `0.2538.981.50815`. Cruis'n over 120 samples fell to
+  24.8 VI/s, frame 40.18 ms average and CPU residual 30.99 ms with 566,169,013 native calls and
+  zero fallback. Root cause was a `Vec` allocation and growth on every cached ALU block lookup;
+  the hot path was changed to direct count/index iteration with zero allocation. Focused block
+  tests pass and package `0.2538.986.30247` builds. Retest of this correction remains pending.
