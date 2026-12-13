@@ -23,6 +23,7 @@ Lightweight ADRs. Each record: **context → decision → alternatives → conse
 | [D-17](#d-17) | Mesa base: SternXD mesa-uwp 26.2.2 + ported Xbox-hardening patch series | Proposed |
 | [D-18](#d-18) | Presentation: Mesa CoreWindow WSI first, external-image D3D12 presenter as fallback | Proposed |
 | [D-19](#d-19) | Review incremental upstream drift against a measured baseline | Accepted (process) |
+| [D-20](#d-20) | Route bounded agent work to MAI models | Accepted (process) |
 
 ---
 
@@ -336,3 +337,14 @@ Surface: `VK_KHR_surface` + `VK_KHR_win32_surface`, `vkCreateWin32SurfaceKHR` wi
 **Alternatives.** Keep the 20/400 pass/fail ceiling (blocks all new work without reducing already committed and working code first); remove all diff measurement (hides merge risk); reset the baseline without recording incremental changes (silently grows the fork).
 
 **Consequences.** No prior exception is retroactively approved. Reviewers report counts and violations separately. The inventory and sync checks stay mandatory; a dynarec hook is not approved by this process decision alone.
+
+<a id="d-20"></a>
+## D-20 — Route bounded agent work to MAI models
+
+**Context.** Routine lookups, builds, log extraction, handoff updates, and git commits need not use the main session's more costly model. They still require exact evidence, safe staging, and the project's fidelity checks.
+
+**Decision.** Pin bounded agents to MAI Code 2 Flash and prior-art agents to MAI Code 2 as listed in [doc 24](24-opencode-agents-and-models.md). The main agent writes port code, checks agent claims, runs or reviews the pre-commit fidelity gate, and stages exact approved paths before the Flash committer verifies and commits them. Retain the high-effort fidelity and upstream-sync models. For Xbox HTTP probing, keep connections in the main session until a separate decision changes the existing live-probe skill's restriction; cheap agents may analyze saved output.
+
+**Alternatives.** Keep all routine work in the main session (higher cost); delegate all actions without checks (unsafe for console access and git state).
+
+**Consequences.** No blind staging, pushing, deployment, or console launches. Model availability and cost can change; confirm the catalog when a configured model fails. This decision changes agent routing only, not UWP code or the 0b retail gate.

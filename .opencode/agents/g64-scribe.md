@@ -1,7 +1,7 @@
 ---
 description: Cheap bookkeeping writer for the gopher64 Xbox port. Appends the dated English entry to docs/xbox-port/memory-handoff.md, updates its Current state section, moves old entries to docs/xbox-port/handoff-archive/ and ticks docs/xbox-port/10-roadmap-checklist.md, only from facts the caller hands over. Edits only those files.
 mode: subagent
-model: openai/gpt-6-luna#low
+model: github-copilot/mai-code-2-flash#low
 steps: 20
 permissions:
   - action: edit

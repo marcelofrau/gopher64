@@ -46,7 +46,7 @@ below. Never delete history.
 
 ## Current state (2026-12-11)
 
-- Dynarec 0a hook inventory is documented in the [execution checklist](26-dynarec-checklist.md). User approved proceeding to 0b. The opt-in `codeGeneration` smoke and packaged host built on YODA; **0b remains open until the user tests a normal interpreter boot and `jit-smoke: PASS (ret=142)` on retail Xbox**. R10 remains 18 upstream-owned files, +1,166 / -104; no upstream hooks or VR4300 JIT implementation have landed. The proposed 0c/1b hooks need a named JIT decision before code. OpenCode project agents use the OpenAI assignments in [doc 24](24-opencode-agents-and-models.md).
+- Dynarec 0a hook inventory is documented in the [execution checklist](26-dynarec-checklist.md). User approved proceeding to 0b. The local opt-in `codeGeneration` package remains separate from the Xbox run; package 0.2536.1355.25981 did not show `jit-smoke` entries and host identity was not verified. R10 remains 18 upstream-owned files, +1,166 / -104; no upstream hooks or VR4300 JIT implementation have landed. Proposed 0c/1b hooks need a named JIT decision. D-20 records MAI routing in [doc 24](24-opencode-agents-and-models.md); read-only Xbox delegation remains pending approval.
 
 - **Xbox (`SraKmd_arden`, UWP Release | x64, `Gopher64UWP.slnx`):** **stabilization phase — pixel-perfect and fast.**
   - Visual distortion is **CLOSED / FIXED** (Mesa `0dba19b733d` DXIL `atomicBinOp`/`atomicCompareExchange` `readnone` fix + `G64_UBERSHADER=0`).
@@ -60,8 +60,11 @@ below. Never delete history.
   - Active `out/uwp-dozen/vulkan_dzn.dll` SHA-256: `9FFA84CF0A3ABD1DF4F78E8D95B37C136A5B3988965D54F634D34158CDA3C2F8` (commit `533a26e1dd8`, local ahead 1 of `origin`, not pushed; local safety tag `gopher64-pre-perf-batch-20261206` at `0dba19b733d`; previous `282DC5F2...` backed up at `out/uwp-dozen/vulkan_dzn.282DC5F2.bak`).
   - Verified with `scripts/uwp/tests/dozen-storage.tests.ps1` (`no16bit,nobindless,legacycaps`) PASS and live Xbox `R-02` PASS.
 - **gopher64 (`uwp/main`):**
-  - Clean working tree, local commits ahead of `origin/uwp/main` (not pushed; local safety tag `uwp-pre-perf-batch-20261206` at `cae2b6b`).
+  - Working tree routing edits passed `git diff --check` and exact agent routing assertions. New-agent runtime and commit remain pending; local commits are ahead of `origin/uwp/main` (not pushed; local safety tag `uwp-pre-perf-batch-20261206` at `cae2b6b`).
   - Live HTTP probe (port 8765) supports `/status`, `/config`, `/perf[?reset=1]`, `/logs`, `/mode` (including `scaling_filter`), `/analyze`, `/dump`, `/mem`, `/probe`, plus `scripts/uwp/probe.ps1 diag`.
+  - User-run Xbox read-only checks observed package 0.2536.1355.25981, Super Mario 64 at `2x`, Sharp Bilinear, CRT/SSAA/VSync enabled, `DZN_DEBUG=no16bit,nobindless` and `G64_UBERSHADER=0`. One snapshot showed 60 vi/s; another 53 vi/s heartbeat with underruns, then last_frame_age_ms=2453 and emu_vi_per_sec=48. Do not claim uninterrupted 60 vi/s.
+  - The installed `vulkan_dzn.dll` matched the tracked Mesa SHA-256; `dxil.dll` SHA-256 was DB108FFEF7BCECB984BDCCF2B4725719D65B2CE7F1EBC40019DBE6C5A7016E09.
+  - The observed package differs from local 0b MSIX 0.2536.1039.54448; host identity is unverified and the live log had zero `jit-smoke` entries, so 0b remains untested.
 - **Next session roadmap:**
   1. Complete stabilization QA across more N64 games and polish any remaining issues before cutting the stable release (and push when user approves).
   2. Post-stabilization features (documented & parked): [25 — Netplay plan](25-netplay-plan.md) and [26 — x86_64 VR4300 Dynarec plan](26-dynarec-plan.md).
@@ -210,3 +213,48 @@ below. Never delete history.
 - YODA verification: `scripts/uwp/build.ps1 -Configuration Release` built the UWP staticlib; `scripts/uwp/build-host.ps1 -Configuration Release -SkipRust -SkipDependencies` built Release MSIX `0.2536.1039.54448` and passed the import audit. Read the packaged `AppxManifest.xml` directly from the MSIX: exactly one `rescap:codeGeneration`; package SHA-256 `DCB80E1C529C1B29FCF83BF1BF97F6B64C23E6E3838AAE00F1DA547168D75675`. `scripts/uwp/tests/audit-imports.tests.ps1` passed. With `RUSTC` pinned to rustup 1.99.1, `cargo test --lib --locked` passed 9/9; invoking the pinned toolchain's `cargo-clippy.exe` directly passed `--locked -- -Dwarnings`. Expected imports include `api-ms-win-core-memory-l1-1-3.dll` and `api-ms-win-core-processthreads-l1-1-1.dll`; import checks do not prove Xbox runtime support.
 - Failed/limited checks: the initial desktop Rust test used a standalone Rust 1.100.1 `RUSTC` and failed with `E0514`; pinning `RUSTC` resolved it without clearing existing artifacts. The first Clippy attempt also failed with `E0514` because PATH resolved `cargo-clippy` to the standalone 1.100.1 version despite a pinned `RUSTC`; invoking the 1.99.1 `cargo-clippy.exe` resolved it. `cargo fmt --check` failed on an already-existing formatting difference in untouched `src/ui/config.rs:167`. UWP build emitted existing third-party deprecation/sign-compare warnings; host build reported existing `NOMINMAX` redefinition and `APPX0006` for `runFullTrust`, with 0 errors. No PC app install or runtime launch was attempted. Retail deployment, normal interpreter boot, executable-memory test and Xbox API support are **untested**.
 - Next: the user builds and runs `Gopher64UWP.slnx` (Release | x64) via VS F5 on Xbox, first with no marker to check interpreter boot, then with the empty marker in existing app `LocalState` to obtain `jit-smoke: PASS (ret=142)` and another boot. Preserve LocalState; do not uninstall. Collect `gopher64-host.log` and any deployment error. Keep 0b open and do not start 0c if the package or smoke fails. No push.
+
+## 2026-12-11 - YODA: Cheap-model routing for routine port work
+
+- Intent: route mechanical commits and routine work to cheaper MAI models.
+- Changes: set seven cheap agents to the MAI routing documented in D-20: `g64-scout`,
+  `g64-builder`, `g64-scribe`, `g64-committer`, `g64-log-reader`, `g64-researcher` and
+  `port-researcher`.
+- Changes: left `g64-fidelity`, `fidelity-reviewer` and `upstream-sync` unchanged as high-risk
+  agents. Added D-20 in `docs/xbox-port/03-decisions.md` and live-probe identity rules in doc 24.
+- Evidence: `git diff --check` passed. Exact routing assertions passed for all seven cheap agents
+  and all three unchanged high-risk agents. No code build was needed.
+- Runtime: `g64-scribe` at MAI Code 2 Flash low produced this handoff entry.
+- Pending: high-effort `g64-fidelity` review remains pending. `g64-committer` read-only dry-run
+  passed on `uwp/main` with exact allowed git branch/status/cached-name/config identity commands;
+  identity is Marcelo Frau <marcelofrau@gmail.com> and the index is empty.
+- The initial committer dry-run failed because deny-all fallback overrode exact allow rules.
+  Fallback was switched to ask, with explicit deny rules for git add/push/reset/clean/checkout/switch
+  and only fixed `git commit -F .git/G64_COMMIT_MSG` allowed. No commit or push occurred;
+  final commit and fidelity review remain untested.
+- Xbox: user confirmed the app running. Main agent used only read-only `probe.ps1 diag`, `status`
+  and `logs`; no install, launch, mode change or mutation occurred.
+- Xbox observed package 0.2536.1355.25981, Super Mario 64, `2x`, Sharp Bilinear, CRT/SSAA/VSync
+  enabled, `DZN_DEBUG=no16bit,nobindless`, and `G64_UBERSHADER=0`.
+- Evidence: installed `vulkan_dzn.dll` SHA-256 matches the tracked Mesa artifact:
+  `9FFA84CF0A3ABD1DF4F78E8D95B37C136A5B3988965D54F634D34158CDA3C2F8`.
+- Evidence: `dxil.dll` SHA-256:
+  `DB108FFEF7BCECB984BDCCF2B4725719D65B2CE7F1EBC40019DBE6C5A7016E09`.
+- `prepare-host.ps1` lines 46-49 generate a fresh UTC-based package version unless
+  `Gopher64PackageVersion` is supplied.
+  Xbox 0.2536.1355.25981 and prior MSIX 0.2536.1039.54448 do not prove stale code.
+- VS2026 F5 ran the Xbox app, live HTTP was previously confirmed running, and SM64 interpreter
+  booted. Main agent updated the doc 26 checklist with the exact user-run Device Portal
+  LocalState upload steps for an empty marker.
+- Microsoft 2016 App File Explorer documentation supports uploading files to app LocalState.
+  Xbox host identity remains unverified until VS Output names the development package version;
+  compare it with `/status` and require live log `jit-smoke` proof of the marker test.
+- 0b remains not passed: no log `jit-smoke` proof was recorded, no VR4300 JIT exists, and 0c
+  timing and compiler work remain undone. The user must upload the marker, run F5, then
+  remove only the marker from existing LocalState.
+- Probe showed a recent 60 vi/s interval and a prior ~53 vi/s heartbeat interval with audio
+  underruns. A later snapshot showed last_frame_age_ms=2453 and emu_vi_per_sec=48; do not claim
+  uninterrupted 60 vi/s.
+- Delegation: user asked whether Xbox HTTP calls could be delegated. Existing `g64-live-probe`
+  policy prohibits delegation; main agent proposed separate read-only approval, not yet given.
+  No console subagent connection occurred. No address, secret or absolute path was recorded.

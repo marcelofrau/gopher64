@@ -1,7 +1,7 @@
 ---
 description: Cheap read-only lookups for the gopher64 Xbox/UWP port. Finds where something is defined or used in gopher64, parallel-rdp/Granite, ../mesa-uwp (Dozen) or the sibling reference ports, and returns facts with file:line. Never edits, never decides.
 mode: subagent
-model: openai/gpt-6-luna#low
+model: github-copilot/mai-code-2-flash#low
 steps: 25
 permissions:
   - action: edit

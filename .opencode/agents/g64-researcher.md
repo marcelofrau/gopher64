@@ -1,7 +1,7 @@
 ---
 description: Cheap prior-art researcher for the gopher64 Xbox/UWP port. Finds how a UWP, Xbox Dev Mode, Dozen or D3D12 problem was already solved in the sibling reference ports or in public Dozen-on-Xbox projects, with evidence. Read-only.
 mode: subagent
-model: openai/gpt-6.2-sol#medium
+model: github-copilot/mai-code-2#medium
 steps: 30
 permissions:
   - action: edit

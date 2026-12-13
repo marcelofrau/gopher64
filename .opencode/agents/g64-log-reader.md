@@ -1,7 +1,7 @@
 ---
 description: Cheap reader for gopher64 UWP run logs (gopher64-host.log from PC or Xbox) and VI-probe dumps. Extracts the fixed evidence set of doc 23 (DLL hashes, G64-DZN-CAPS/FMT/WARN, vi-probe, heartbeat, watchdog, crash, Dozen errors) and diffs two runs. Read-only.
 mode: subagent
-model: openai/gpt-6.2-sol#medium
+model: github-copilot/mai-code-2-flash#medium
 steps: 20
 permissions:
   - action: edit
