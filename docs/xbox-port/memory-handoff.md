@@ -420,3 +420,8 @@ below. Never delete history.
 - Visual Studio exposed a Release-only `dead_code` error for two helpers used only by tests.
   Added `#[cfg(test)]` to those helpers, reran 37/37 and the complete host/MSIX/import build. The
   corrected package is `0.2538.1258.37313`; the D-28 tag is moved to the corrected commit before Xbox.
+- Xbox package `0.2538.1259.30092` executed 8,459,924 native instructions in 2,242,678 block calls but
+  showed black screen; RSP/RDP commands stayed zero. Root cause: D-28 emitted x64 `and/or/xor
+  rax,imm32`, which sign-extends immediate bit 15, unlike MIPS zero-extended `andi/ori/xori`.
+  The emitter now loads a zero-extended 16-bit immediate into `rcx`; the oracle includes 0x8000 and
+  0xffff. Full 37/37 and package `0.2538.1278.4013` build pass. Xbox retest remains pending.

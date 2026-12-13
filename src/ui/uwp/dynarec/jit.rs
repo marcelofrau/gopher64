@@ -585,12 +585,13 @@ fn emit_inline_alu(code: &mut Vec<u8>, op: BlockOp, opcode: u32, gpr_offset: usi
         }
         BlockOp::Andi | BlockOp::Ori | BlockOp::Xori => {
             emit_load_gpr64(code, rs, gpr_offset);
-            code.extend_from_slice(match op {
-                BlockOp::Andi => &[0x48, 0x25],
-                BlockOp::Ori => &[0x48, 0x0D],
-                _ => &[0x48, 0x35],
-            });
+            code.push(0xB9); // mov ecx, zero-extended imm16
             code.extend_from_slice(&(opcode as u16 as u32).to_le_bytes());
+            code.extend_from_slice(match op {
+                BlockOp::Andi => &[0x48, 0x21, 0xC8], // and rax, rcx
+                BlockOp::Ori => &[0x48, 0x09, 0xC8],  // or rax, rcx
+                _ => &[0x48, 0x31, 0xC8],             // xor rax, rcx
+            });
             emit_store_gpr(code, rt, gpr_offset);
         }
         BlockOp::Lui => {
@@ -1437,13 +1438,13 @@ mod tests {
         BLOCK_CACHE.with_borrow_mut(|cache| cache.clear());
         let opcodes = [
             (9 << 26) | (1 << 16) | 0xfffe,
-            (12 << 26) | (1 << 21) | (2 << 16) | 0x55,
-            (14 << 26) | (2 << 21) | (3 << 16) | 0xff,
-            (15 << 26) | (4 << 16) | 0x8000,
+            (12 << 26) | (1 << 21) | (2 << 16) | 0x8000,
+            (14 << 26) | (2 << 21) | (3 << 16) | 0xffff,
+            (13 << 26) | (3 << 21) | (4 << 16) | 0x8000,
+            (15 << 26) | (7 << 16) | 0x8000,
             (10 << 26) | (1 << 21) | (5 << 16) | 0xffff,
             (11 << 26) | (1 << 21) | (6 << 16) | 0xffff,
             (16 << 26) | (16 << 21),
-            0,
         ];
         let initial = block_device(&opcodes);
         let mut actual = device::Device::new(false);
@@ -1452,7 +1453,7 @@ mod tests {
         expected.clone_state(&initial);
         device::cache::icache_fill(&mut expected, 0, 0);
         device::cpu::map_instructions(&mut expected);
-        run_interpreter_prefix(&mut expected, &opcodes[..6]);
+        run_interpreter_prefix(&mut expected, &opcodes[..7]);
 
         assert!(run_cached_block(&mut actual, 0));
         assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
