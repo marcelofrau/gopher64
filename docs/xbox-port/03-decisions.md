@@ -394,3 +394,25 @@ Surface: `VK_KHR_surface` + `VK_KHR_win32_surface`, `vkCreateWin32SurfaceKHR` wi
 **Alternatives.** Expand opcode coverage immediately (hides exit-path defects); test only the generated instruction (misses cache/fault/event boundaries).
 
 **Consequences.** Passing 1c preserves the safe exit contract needed before adding one more opcode or moving to block compilation. Any mismatch blocks Phase 1 growth.
+
+<a id="d-25"></a>
+## D-25 — Profile opcode execution before expanding 1d coverage
+
+**Context.** `ori` proves one native path but its frequency and speed impact are unknown. Picking the next integer opcode from intuition would add W^X/ABI complexity without evidence of coverage.
+
+**Decision.** Add temporary UWP-only relaxed-atomic counters for 64 primary opcode classes plus 64 `SPECIAL` functions. Count at the execution points for cached and uncached CPU instructions, not at decode/fill time. Reset with `/perf?reset=1`, report the top classes in `/perf`, and remove the counters after one representative capture per target workload. Do not alter the selected handler, `Device`, timing or dispatch semantics.
+
+**Alternatives.** Count decode/fill events (measures code layout, not execution); permanently keep a profiler (unnecessary per-instruction overhead); choose a common opcode by assumption.
+
+**Consequences.** The profile is explicitly short-lived and perturbs timing through one atomic update per instruction, so it is used only to choose opcode coverage, never to claim speedup.
+
+<a id="d-26"></a>
+## D-26 — Add one frequent safe integer opcode: `addiu`
+
+**Context.** A fresh Cruis'n USA profile found `p09 addiu` at 223,751,396 executions, behind only `lw` and `SPECIAL s00`. `lw/sw` add memory/cache/exception risk; `addiu` is nontrapping, wraps 32-bit sign-extended results and needs no TLB access.
+
+**Decision.** Expand the same x64 handler mechanism to one high-frequency nontrapping integer family: `addiu`, `sll`, `addu`, `subu`, `and`, `or`, `xor` and `nor`, alongside `ori`. Keep one handler per opcode, no blocks, reuse, linking or new CPU hook. Reuse D-23 strict W^X, disabled-PC/live-UWP enable model and unconditional interpreter fallback. Validate 32-bit sign extension/wrap, 64-bit bit operations, shift edges, zero destination and the following read of zero through the interpreter oracle.
+
+**Alternatives.** Compile `lw/sw` first (higher memory/exception complexity); compile all `SPECIAL` (too broad); begin block formation (not yet justified).
+
+**Consequences.** 1d expands arithmetic coverage only. Memory, TLB, branches, delay slots, block scheduling and FPU remain interpreted. The first batch covers the hot `addiu`/`sll` classes plus six safe SPECIAL ALU operations. Remove D-25 profiler code before shipping this increment.

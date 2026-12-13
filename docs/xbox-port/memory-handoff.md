@@ -364,3 +364,18 @@ below. Never delete history.
 - Verification: 5/5 focused 1c tests passed on the pinned toolchain, and the full suite passed
   22/22. Fidelity review found only stale evidence wording, corrected in this entry. Next remains
   1d only after 1c review: add no second opcode and no block behavior without a separate decision.
+
+## 2026-12-13 - YODA: D-25 profile selects D-26 safe ALU family
+
+- Machine: YODA. Temporary D-25 profiler was built and reset during one fresh Cruis'n USA run.
+  Top execution classes after 2,420 frames were `s00=312,908,022`, `p35 lw=235,001,068`,
+  `p09 addiu=223,751,396`, `p43 sw=144,877,976`, `s08 jr=103,405,570`, `p03 jal=102,920,762`,
+  `s37 or=100,988,137` and `p16 cop0=97,989,048`. The profiler was removed immediately after
+  capture so it does not ship as overhead.
+- D-26 expands one-instruction native coverage to the safe integer family `ori`, `addiu`, `sll`,
+  `addu`, `subu`, `and`, `or`, `xor` and `nor`. Tests cover 32-bit wrap/sign extension, shifts at
+  0/31, 64-bit bit operations, zero destination and fallback. Full pinned suite passes 25/25.
+- Release UWP staticlib and host/MSIX build pass. Local package `0.2538.848.10651` contains no
+  opcode profiler. Xbox A/B performance for the expanded family remains pending; no claim is made
+  until a same-scene Cruis'n capture is collected. D-26 still has no blocks, branches, TLB, memory,
+  COP/FPU or savestate changes. D-25/D-26 leave the live kill switch in place.

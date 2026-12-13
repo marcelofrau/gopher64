@@ -1,7 +1,7 @@
 use crate::device;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
+static ENABLED: AtomicBool = AtomicBool::new(cfg!(target_vendor = "uwp"));
 static NATIVE_CALLS: AtomicU64 = AtomicU64::new(0);
 static FALLBACK_CALLS: AtomicU64 = AtomicU64::new(0);
 
@@ -39,8 +39,94 @@ pub extern "C" fn g64_uwp_dynarec_fallback_calls() -> u64 {
 }
 
 pub fn install(device: &mut device::Device) {
+    device.cpu.instrs[9] = addiu;
     device.cpu.instrs[13] = ori;
+    device.cpu.special_instrs[0] = sll;
+    device.cpu.special_instrs[33] = addu;
+    device.cpu.special_instrs[35] = subu;
+    device.cpu.special_instrs[36] = and_;
+    device.cpu.special_instrs[37] = bit_or;
+    device.cpu.special_instrs[38] = xor;
+    device.cpu.special_instrs[39] = nor;
 }
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub fn addiu(device: &mut device::Device, opcode: u32) {
+    FALLBACK_CALLS.fetch_add(1, Ordering::Relaxed);
+    device::cpu_instructions::addiu(device, opcode);
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub fn addiu(device: &mut device::Device, opcode: u32) {
+    if !enabled() {
+        return device::cpu_instructions::addiu(device, opcode);
+    }
+    execute(device, opcode, native_addiu())
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub fn sll(device: &mut device::Device, opcode: u32) {
+    FALLBACK_CALLS.fetch_add(1, Ordering::Relaxed);
+    device::cpu_instructions::sll(device, opcode);
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub fn sll(device: &mut device::Device, opcode: u32) {
+    if !enabled() {
+        return device::cpu_instructions::sll(device, opcode);
+    }
+    execute(device, opcode, native_sll())
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub fn addu(device: &mut device::Device, opcode: u32) {
+    device::cpu_instructions::addu(device, opcode);
+}
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub fn subu(device: &mut device::Device, opcode: u32) {
+    device::cpu_instructions::subu(device, opcode);
+}
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub fn and_(device: &mut device::Device, opcode: u32) {
+    device::cpu_instructions::and(device, opcode);
+}
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub fn bit_or(device: &mut device::Device, opcode: u32) {
+    device::cpu_instructions::or(device, opcode);
+}
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub fn xor(device: &mut device::Device, opcode: u32) {
+    device::cpu_instructions::xor(device, opcode);
+}
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub fn nor(device: &mut device::Device, opcode: u32) {
+    device::cpu_instructions::nor(device, opcode);
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+macro_rules! native_r_handler {
+    ($name:ident, $mode:ident, $fallback:path) => {
+        pub fn $name(device: &mut device::Device, opcode: u32) {
+            if !enabled() {
+                return $fallback(device, opcode);
+            }
+            execute(device, opcode, native_r_alu(RAlu::$mode))
+        }
+    };
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+native_r_handler!(addu, Addu, device::cpu_instructions::addu);
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+native_r_handler!(subu, Subu, device::cpu_instructions::subu);
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+native_r_handler!(and_, And, device::cpu_instructions::and);
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+native_r_handler!(bit_or, Or, device::cpu_instructions::or);
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+native_r_handler!(xor, Xor, device::cpu_instructions::xor);
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+native_r_handler!(nor, Nor, device::cpu_instructions::nor);
 
 #[cfg(target_vendor = "uwp")]
 #[unsafe(no_mangle)]
@@ -93,12 +179,61 @@ type NativeOri = unsafe extern "system" fn(*mut device::Device, u32);
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 static ORI_CODE: std::sync::OnceLock<Result<ExecutableOri, String>> = std::sync::OnceLock::new();
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+static ADDIU_CODE: std::sync::OnceLock<Result<ExecutableOri, String>> = std::sync::OnceLock::new();
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+static SLL_CODE: std::sync::OnceLock<Result<ExecutableOri, String>> = std::sync::OnceLock::new();
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[derive(Clone, Copy)]
+enum RAlu {
+    Addu,
+    Subu,
+    And,
+    Or,
+    Xor,
+    Nor,
+}
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+static R_ALU_CODES: [std::sync::OnceLock<Result<ExecutableOri, String>>; 6] =
+    [const { std::sync::OnceLock::new() }; 6];
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 fn native_ori() -> Result<NativeOri, &'static str> {
     match ORI_CODE.get_or_init(|| ExecutableOri::new(emit_ori())) {
         Ok(code) => Ok(code.handler),
         Err(_) => Err("native ori unavailable"),
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn native_addiu() -> Result<NativeOri, &'static str> {
+    match ADDIU_CODE.get_or_init(|| ExecutableOri::new(emit_addiu())) {
+        Ok(code) => Ok(code.handler),
+        Err(_) => Err("native addiu unavailable"),
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn native_sll() -> Result<NativeOri, &'static str> {
+    match SLL_CODE.get_or_init(|| ExecutableOri::new(emit_sll())) {
+        Ok(code) => Ok(code.handler),
+        Err(_) => Err("native sll unavailable"),
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn native_r_alu(mode: RAlu) -> Result<NativeOri, &'static str> {
+    let slot = match mode {
+        RAlu::Addu => 0,
+        RAlu::Subu => 1,
+        RAlu::And => 2,
+        RAlu::Or => 3,
+        RAlu::Xor => 4,
+        RAlu::Nor => 5,
+    };
+    match R_ALU_CODES[slot].get_or_init(|| ExecutableOri::new(emit_r_alu(mode))) {
+        Ok(code) => Ok(code.handler),
+        Err(_) => Err("native R-ALU unavailable"),
     }
 }
 
@@ -142,6 +277,123 @@ impl Drop for ExecutableOri {
     fn drop(&mut self) {
         free(self.memory);
     }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn emit_r_alu(mode: RAlu) -> Vec<u8> {
+    let gpr_offset =
+        std::mem::offset_of!(device::Device, cpu) + std::mem::offset_of!(device::cpu::Cpu, gpr);
+    let displacement = i32::try_from(gpr_offset).expect("Device gpr offset must fit disp32");
+
+    let mut code = vec![
+        0x49, 0x89, 0xCA, // mov r10, rcx
+        0x44, 0x8B, 0xDA, // mov r11d, edx
+        0x41, 0x8B, 0xC3, // mov eax, r11d
+        0xC1, 0xE8, 0x15, // shr eax, 21 (rs)
+        0x83, 0xE0, 0x1F, // and eax, 31
+        0xC1, 0xE0, 0x03, // shl eax, 3
+        0x49, 0x89, 0xC0, // mov r8, rax
+        0x4D, 0x01, 0xD0, // add r8, r10
+        0x4D, 0x8B, 0x88, // mov r9, [r8 + gpr_offset]
+    ];
+    code.extend_from_slice(&displacement.to_le_bytes());
+    code.extend_from_slice(&[
+        0x41, 0x8B, 0xC3, // mov eax, r11d
+        0xC1, 0xE8, 0x10, // shr eax, 16 (rt)
+        0x83, 0xE0, 0x1F, // and eax, 31
+        0xC1, 0xE0, 0x03, // shl eax, 3
+        0x49, 0x89, 0xC0, // mov r8, rax
+        0x4D, 0x01, 0xD0, // add r8, r10
+        0x49, 0x8B, 0x80, // mov rax, [r8 + gpr_offset]
+    ]);
+    code.extend_from_slice(&displacement.to_le_bytes());
+    match mode {
+        RAlu::Addu => code.extend_from_slice(&[0x41, 0x01, 0xC1, 0x4D, 0x63, 0xC9]),
+        RAlu::Subu => code.extend_from_slice(&[0x41, 0x29, 0xC1, 0x4D, 0x63, 0xC9]),
+        RAlu::And => code.extend_from_slice(&[0x49, 0x21, 0xC1]),
+        RAlu::Or => code.extend_from_slice(&[0x49, 0x09, 0xC1]),
+        RAlu::Xor => code.extend_from_slice(&[0x49, 0x31, 0xC1]),
+        RAlu::Nor => code.extend_from_slice(&[0x49, 0x09, 0xC1, 0x49, 0xF7, 0xD1]),
+    }
+    code.extend_from_slice(&[
+        0x41, 0x8B, 0xC3, // mov eax, r11d
+        0xC1, 0xE8, 0x0B, // shr eax, 11 (rd)
+        0x83, 0xE0, 0x1F, // and eax, 31
+        0xC1, 0xE0, 0x03, // shl eax, 3
+        0x49, 0x03, 0xC2, // add rax, r10
+        0x4C, 0x89, 0x88, // mov [rax + gpr_offset], r9
+    ]);
+    code.extend_from_slice(&displacement.to_le_bytes());
+    code.push(0xC3);
+    code
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn emit_sll() -> Vec<u8> {
+    let gpr_offset =
+        std::mem::offset_of!(device::Device, cpu) + std::mem::offset_of!(device::cpu::Cpu, gpr);
+    let displacement = i32::try_from(gpr_offset).expect("Device gpr offset must fit disp32");
+
+    let mut code = vec![
+        0x49, 0x89, 0xCA, // mov r10, rcx (Device*)
+        0x44, 0x8B, 0xDA, // mov r11d, edx (opcode)
+        0x41, 0x8B, 0xC3, // mov eax, r11d
+        0xC1, 0xE8, 0x10, // shr eax, 16 (rt)
+        0x83, 0xE0, 0x1F, // and eax, 31
+        0xC1, 0xE0, 0x03, // shl eax, 3
+        0x49, 0x89, 0xC0, // mov r8, rax
+        0x4D, 0x01, 0xD0, // add r8, r10
+        0x45, 0x8B, 0x88, // mov r9d, [r8 + gpr_offset]
+    ];
+    code.extend_from_slice(&displacement.to_le_bytes());
+    code.extend_from_slice(&[
+        0x41, 0x8B, 0xCB, // mov ecx, r11d
+        0xC1, 0xE9, 0x06, // shr ecx, 6 (sa)
+        0x83, 0xE1, 0x1F, // and ecx, 31
+        0x41, 0xD3, 0xE1, // shl r9d, cl
+        0x4D, 0x63, 0xC9, // movsxd r9, r9d
+        0x41, 0x8B, 0xC3, // mov eax, r11d
+        0xC1, 0xE8, 0x0B, // shr eax, 11 (rd)
+        0x83, 0xE0, 0x1F, // and eax, 31
+        0xC1, 0xE0, 0x03, // shl eax, 3
+        0x49, 0x03, 0xC2, // add rax, r10
+        0x4C, 0x89, 0x88, // mov [rax + gpr_offset], r9
+    ]);
+    code.extend_from_slice(&displacement.to_le_bytes());
+    code.push(0xC3);
+    code
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn emit_addiu() -> Vec<u8> {
+    let gpr_offset =
+        std::mem::offset_of!(device::Device, cpu) + std::mem::offset_of!(device::cpu::Cpu, gpr);
+    let displacement = i32::try_from(gpr_offset).expect("Device gpr offset must fit disp32");
+
+    let mut code = vec![
+        0x8B, 0xC2, // mov eax, edx
+        0xC1, 0xE8, 0x15, // shr eax, 21 (rs)
+        0x83, 0xE0, 0x1F, // and eax, 31
+        0xC1, 0xE0, 0x03, // shl eax, 3
+        0x48, 0x03, 0xC1, // add rax, rcx
+        0x4C, 0x8B, 0x88, // mov r9, [rax + gpr_offset]
+    ];
+    code.extend_from_slice(&displacement.to_le_bytes());
+    code.extend_from_slice(&[
+        0x8B, 0xC2, // mov eax, edx
+        0x0F, 0xBF, 0xC0, // movsx eax, ax (sign-extended 16-bit immediate)
+        0x41, 0x01, 0xC1, // add r9d, eax (wrapping 32-bit arithmetic)
+        0x4D, 0x63, 0xC9, // movsxd r9, r9d (restore 64-bit sign extension)
+        0x8B, 0xC2, // mov eax, edx
+        0xC1, 0xE8, 0x10, // shr eax, 16
+        0x83, 0xE0, 0x1F, // and eax, 31 (rt)
+        0xC1, 0xE0, 0x03, // shl eax, 3
+        0x48, 0x03, 0xC1, // add rax, rcx
+        0x4C, 0x89, 0x88, // mov [rax + gpr_offset], r9
+    ]);
+    code.extend_from_slice(&displacement.to_le_bytes());
+    code.push(0xC3);
+    code
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -395,6 +647,63 @@ mod tests {
     }
 
     #[test]
+    fn native_sll_matches_interpreter_for_shift_edges() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        set_enabled(true);
+        reset_counters();
+        for opcode in [
+            (1 << 16) | (2 << 11),
+            (1 << 16) | (2 << 11) | (31 << 6),
+            (1 << 16) | 0,
+        ] {
+            let mut expected = device::Device::new(false);
+            let mut actual = device::Device::new(false);
+            expected.cpu.gpr[1] = 0x8000_0001;
+            actual.cpu.gpr[1] = expected.cpu.gpr[1];
+            device::cpu_instructions::sll(&mut expected, opcode);
+            sll(&mut actual, opcode);
+            assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
+        }
+        assert_eq!(native_calls(), 3);
+        assert_eq!(fallback_calls(), 0);
+    }
+
+    #[test]
+    fn native_special_alu_family_matches_interpreter() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        set_enabled(true);
+        reset_counters();
+        let cases: &[(
+            fn(&mut device::Device, u32),
+            fn(&mut device::Device, u32),
+            u32,
+        )] = &[
+            (addu, device::cpu_instructions::addu, 33),
+            (subu, device::cpu_instructions::subu, 35),
+            (and_, device::cpu_instructions::and, 36),
+            (bit_or, device::cpu_instructions::or, 37),
+            (xor, device::cpu_instructions::xor, 38),
+            (nor, device::cpu_instructions::nor, 39),
+        ];
+        for (native, interpreter, function) in cases {
+            for (source, target) in [(u64::MAX, 2), (0x7FFF_FFFF, 1), (0x8000_0000, 0xFFFF_FFFF)] {
+                let opcode = (1 << 21) | (2 << 16) | (3 << 11) | *function;
+                let mut expected = device::Device::new(false);
+                let mut actual = device::Device::new(false);
+                expected.cpu.gpr[1] = source;
+                expected.cpu.gpr[2] = target;
+                actual.cpu.gpr[1] = source;
+                actual.cpu.gpr[2] = target;
+                interpreter(&mut expected, opcode);
+                native(&mut actual, opcode);
+                assert_eq!(actual.cpu.gpr, expected.cpu.gpr, "function {function}");
+            }
+        }
+        assert_eq!(native_calls(), 18);
+        assert_eq!(fallback_calls(), 0);
+    }
+
+    #[test]
     fn failed_native_setup_falls_back_to_interpreter() {
         let _guard = TEST_LOCK.lock().unwrap();
         reset_counters();
@@ -406,6 +715,30 @@ mod tests {
         assert_eq!(state.cpu.gpr[2], 9 | 0xA5);
         assert_eq!(native_calls(), 0);
         assert_eq!(fallback_calls(), 1);
+    }
+
+    #[test]
+    fn native_addiu_matches_interpreter_for_sign_wrap_and_zero_destination() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        set_enabled(true);
+        reset_counters();
+        for opcode in [
+            (9 << 26) | (1 << 21) | (2 << 16) | 1,
+            (9 << 26) | (1 << 21) | (2 << 16) | 0xFFFF,
+            (9 << 26) | (1 << 21) | 0x8000,
+        ] {
+            let mut expected = device::Device::new(false);
+            let mut actual = device::Device::new(false);
+            expected.cpu.gpr[1] = 0xFFFF_FFFF;
+            actual.cpu.gpr[1] = 0xFFFF_FFFF;
+
+            device::cpu_instructions::addiu(&mut expected, opcode);
+            addiu(&mut actual, opcode);
+
+            assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
+        }
+        assert_eq!(native_calls(), 3);
+        assert_eq!(fallback_calls(), 0);
     }
 
     #[test]
