@@ -2,12 +2,13 @@
 
 This is the shared handoff for agents working on the Xbox port. Read this file,
 `README.md`, and the detailed [P2 implementation handoff](17-p2-implementation-handoff.md)
-before continuing. Append an English dated entry after **each interaction**, including the machine
-name from `$env:COMPUTERNAME` (PowerShell) or `hostname` (elsewhere): intent, changes or
-decisions, evidence and failed attempts, tests with actual outcomes, and remaining work. Do not
-include credentials, console addresses, commercial ROMs, or machine-specific absolute paths.
-Commit the agent's own work in logical increments; do not stage unrelated user files or push
-unless requested.
+when relevant. Append an English dated entry only when the user explicitly requests a handoff, or
+at a completed milestone with durable cross-machine facts that would otherwise be lost. Include
+the machine name from `$env:COMPUTERNAME` (PowerShell) or `hostname` (elsewhere), evidence,
+actual test outcomes and remaining work. Do not record routine replies, intermediate edits or
+retries. Do not include credentials, console addresses, commercial ROMs or machine-specific
+absolute paths. Commit only at completed milestones or on explicit request; do not stage unrelated
+user files or push unless requested.
 
 **Non-negotiable:** agents never deploy to, install on, or launch on the user's Xbox. Only the
 user performs console deployment or VS F5. Once the user confirms the app is running on the Xbox,
@@ -258,3 +259,50 @@ below. Never delete history.
 - Delegation: user asked whether Xbox HTTP calls could be delegated. Existing `g64-live-probe`
   policy prohibits delegation; main agent proposed separate read-only approval, not yet given.
   No console subagent connection occurred. No address, secret or absolute path was recorded.
+
+## 2026-12-12 - YODA: VR4300 0b passed; 0c revised to compile-time instrumentation
+
+- Machine: YODA. Live Xbox probe package `0.2536.1389.21754` booted Super Mario 64 at 60.0 fps / 60.0 vi/s.
+  Host log contained `jit-smoke: PASS (ret=142)` before normal boot. Marker state was false after consumption.
+  This passed 0b; it did not implement a dynarec or prove 1b/1c behavior.
+- Direction: user rejected runtime txt/marker dependencies for 0c and requested a temporary `#ifdef`-style design.
+  Revised 0c plan to `g64_uwp_timing` compile cfg enabled by `G64_TIMING_BUILD=1` and
+  `scripts/uwp/build.ps1 -TimingInstrumentation`. Default builds remain unchanged.
+  No `timing.txt`, timing marker endpoint, or general file API remains.
+- Work started: opt-in RSP wall-time and pacing wall-time hooks in upstream UWP-gated sites,
+  counters in `src/ui/uwp/diag.rs`, and existing `/perf` bridge exposure. A duplicate desktop sleep
+  introduced during editing was found and removed.
+- Build-host wiring now passes `Gopher64TimingInstrumentation` to MSBuild; the vcxproj passes
+  `-TimingInstrumentation` to `build.ps1`. Build, Rust tests, fidelity review and retail 0c runs are pending.
+- Xbox: no deployment or launch was performed by the agent; the user ran F5 and confirmed the running app.
+  Probe reads used the existing live HTTP endpoint. No console IP or absolute machine path was added to files.
+
+## 2026-12-13 - YODA: remove Xbox runtime test markers and prove final 0c package
+
+- Machine: YODA. User rejected LocalState txt files and other manual activation steps for Xbox tests.
+  Changed the 0b W^X smoke to run automatically at every startup. Removed the `/markers` endpoints
+  and `probe.ps1 marker-*` actions. Removed legacy P2/P3 marker paths from `uwp/host/main.cpp`
+  (`p2-probe.txt`, `p2-rom-test.txt`, `p2-debug-wait.txt`, `p3-dozen-probe.txt`); legacy PC helper
+  scripts remain for a later separate cleanup decision.
+- The 0c RSP/pacing counters are temporary hardcoded UWP instrumentation, with no runtime file,
+  environment toggle, marker endpoint or general file API. `/perf` reset still resets these counters.
+- Root cause of missing 0c console fields: Cargo produced hashed
+  `target/x86_64-uwp-windows-msvc/release/deps/gopher64-<hash>.lib`, while the MSBuild host linked
+  stable `gopher64.lib` left from 2026-12-06. Old alias and new hashed artifact had different sizes
+  and SHA-256 values. `scripts/uwp/build.ps1` now finds the newest hashed staticlib and atomically
+  replaces the stable alias; the temporary forced-relink `Delete TargetPath` workaround was removed.
+- Verification: focused `jit-smoke.tests.ps1` passed after failing first on the old marker contract.
+  Release UWP staticlib built. Hashed and alias staticlib SHA-256 matched exactly
+  (`7C56A97675AFD3A8009F4BD5CFA655EF86C3E2B5EF8B24C256F4E2FD921C6D59` at the proof point);
+  `llvm-nm` found all four timing exports and `strings` found `rsp_ms` and `pace_ms` in the alias.
+  Release host build and import audit passed with 0 errors (existing `NOMINMAX` and `APPX0006`
+  warnings). Final exe contains `jit-smoke: PASS (ret=142)`, `rsp_ms` and `pace_ms`.
+- Canonical VS entry: `Gopher64UWP.slnx`, Release | x64. Final local package
+  `0.2538.591.21714`; MSIX SHA-256
+  `DA944333646152F301672168BF207EE6794DF1AA93E5E169A162A01E553B21B7`; exe SHA-256
+  `CE106288A12B39350BFCD4C578F268312F7BF958B89C0BEA8FA6DBB836BCAC09`.
+- Tests not run: Xbox package deployment, automatic W^X smoke runtime, normal ROM boot and live
+  `/perf` timing fields. Agent did not deploy, install or launch Xbox. Remaining: user runs one F5,
+  confirms `/status` package and reports log `jit-smoke: PASS`, then main agent may read `/perf` and
+  `/logs` after the user confirms the app is running. Legacy P2/P3 helper scripts await separate
+  removal/update, and temporary 0c timing should be removed after valid retail evidence.

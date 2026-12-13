@@ -27,6 +27,11 @@
 extern "C" void gopher64_uwp_log_native(const char *message);
 // UWP-PORT: VI counter maintained by the Rust side (src/ui/uwp/diag.rs). (D-07)
 extern "C" uint64_t g64_uwp_vi_pulses();
+extern "C" uint64_t g64_uwp_rsp_timing();
+extern "C" uint64_t g64_uwp_rsp_calls();
+extern "C" uint64_t g64_uwp_pace_timing();
+extern "C" uint64_t g64_uwp_pace_calls();
+extern "C" void g64_uwp_reset_timing();
 
 namespace {
 std::atomic<uint64_t> frame_count{0};
@@ -1425,7 +1430,10 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       if (s.frame_ms > 20.0) ++slow20;
       if (s.frame_ms > 33.33) ++slow33;
     }
-    if (reset) reset_perf_locked();
+    if (reset) {
+      reset_perf_locked();
+      g64_uwp_reset_timing();
+    }
   }
   const PerfStats st_f = compute_stats(f_vals, n_samples);
   const PerfStats st_s = compute_stats(s_vals, n_samples);
@@ -1436,6 +1444,12 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
   const PerfStats st_o = compute_stats(o_vals, n_samples);
   const double avg_cmds = n_samples ? (cmds_sum / double(n_samples)) : 0.0;
   const double avg_syncs = n_samples ? (syncs_sum / double(n_samples)) : 0.0;
+  const uint64_t rsp_ns = g64_uwp_rsp_timing();
+  const uint64_t rsp_calls = g64_uwp_rsp_calls();
+  const uint64_t pace_ns = g64_uwp_pace_timing();
+  const uint64_t pace_calls = g64_uwp_pace_calls();
+  const double rsp_ms = double(rsp_ns) / 1000000.0;
+  const double pace_ms = double(pace_ns) / 1000000.0;
 
   const char *dominant = "none";
   if (n_samples > 0) {
@@ -1455,6 +1469,7 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       "\"slow_gt20_total\":%llu,\"slow_gt33_total\":%llu,"
       "\"rdp_cmds_per_frame_avg\":%.1f,\"rdp_syncs_per_frame_avg\":%.1f,"
       "\"dominant_stage\":\"%s\","
+      "\"timing\":{\"rsp_ms\":%.3f,\"rsp_calls\":%llu,\"pace_ms\":%.3f,\"pace_calls\":%llu},"
       "\"frame_ms\":{\"avg\":%.2f,\"min\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
       "\"scanout_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
       "\"blit_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
@@ -1465,6 +1480,7 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       n_samples, kPerfWindow, (unsigned long long)total_frames, slow20, slow33,
       (unsigned long long)total_gt20, (unsigned long long)total_gt33,
       avg_cmds, avg_syncs, dominant,
+      rsp_ms, (unsigned long long)rsp_calls, pace_ms, (unsigned long long)pace_calls,
       st_f.avg, st_f.min_v, st_f.p50, st_f.p95, st_f.max_v,
       st_s.avg, st_s.p50, st_s.p95, st_s.max_v,
       st_b.avg, st_b.p50, st_b.p95, st_b.max_v,

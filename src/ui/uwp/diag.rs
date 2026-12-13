@@ -2,6 +2,56 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static VI_PULSES: AtomicU64 = AtomicU64::new(0);
+static RSP_WALL_NS: AtomicU64 = AtomicU64::new(0);
+static RSP_CALLS: AtomicU64 = AtomicU64::new(0);
+static PACE_WALL_NS: AtomicU64 = AtomicU64::new(0);
+static PACE_CALLS: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+pub fn record_rsp_wall_ns(duration: std::time::Duration) {
+    RSP_WALL_NS.fetch_add(
+        duration.as_nanos().min(u128::from(u64::MAX)) as u64,
+        Ordering::Relaxed,
+    );
+    RSP_CALLS.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline]
+pub fn record_pace_wall_ns(duration: std::time::Duration) {
+    PACE_WALL_NS.fetch_add(
+        duration.as_nanos().min(u128::from(u64::MAX)) as u64,
+        Ordering::Relaxed,
+    );
+    PACE_CALLS.fetch_add(1, Ordering::Relaxed);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_reset_timing() {
+    RSP_WALL_NS.store(0, Ordering::Relaxed);
+    RSP_CALLS.store(0, Ordering::Relaxed);
+    PACE_WALL_NS.store(0, Ordering::Relaxed);
+    PACE_CALLS.store(0, Ordering::Relaxed);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_rsp_timing() -> u64 {
+    RSP_WALL_NS.load(Ordering::Relaxed)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_rsp_calls() -> u64 {
+    RSP_CALLS.load(Ordering::Relaxed)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_pace_timing() -> u64 {
+    PACE_WALL_NS.load(Ordering::Relaxed)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_pace_calls() -> u64 {
+    PACE_CALLS.load(Ordering::Relaxed)
+}
 
 // 256-byte bitset covering 8 MiB of RDRAM in 4 KiB pages (32 * 64 = 2048 pages).
 // Lets Rust's `check_framebuffers` skip the C++ FFI + 128 KiB `std::vector<bool>` scan on clean pages.

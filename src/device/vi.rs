@@ -228,8 +228,13 @@ fn speed_limiter(device: &mut device::Device) {
                 // UWP API partition; use a local high-resolution-timer sleep instead. (D-14)
                 #[cfg(not(target_vendor = "uwp"))]
                 spin_sleep::sleep(dur);
+                // UWP-PORT: temporary 0c pacing wall-time hook for Xbox timing evidence (D-21).
                 #[cfg(target_vendor = "uwp")]
-                crate::ui::uwp::time::precise_sleep(dur);
+                {
+                    let pace_started = std::time::Instant::now();
+                    crate::ui::uwp::time::precise_sleep(dur);
+                    crate::ui::uwp::diag::record_pace_wall_ns(pace_started.elapsed());
+                }
 
                 if dur < device.ui.speed_limiter.min_wait_time {
                     device.ui.speed_limiter.min_wait_time = dur;

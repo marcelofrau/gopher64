@@ -98,6 +98,13 @@ try {
 }
 
 $profile = $Configuration.ToLowerInvariant()
-$artifact = Join-Path $repoRoot "target\x86_64-uwp-windows-msvc\$profile\deps\gopher64.lib"
-if (-not (Test-Path $artifact)) { throw "Cargo succeeded but expected static library was not produced: $artifact" }
-Write-Host "UWP static library: $artifact" -ForegroundColor Green
+$artifactDir = Join-Path $repoRoot "target\x86_64-uwp-windows-msvc\$profile\deps"
+$artifact = Get-ChildItem -LiteralPath $artifactDir -Filter 'gopher64-*.lib' -File |
+    Sort-Object LastWriteTimeUtc -Descending |
+    Select-Object -First 1
+if (-not $artifact) { throw "Cargo succeeded but expected hashed static library was not produced in: $artifactDir" }
+$alias = Join-Path $artifactDir 'gopher64.lib'
+$tempAlias = "$alias.tmp"
+Copy-Item -LiteralPath $artifact.FullName -Destination $tempAlias -Force
+Move-Item -LiteralPath $tempAlias -Destination $alias -Force
+Write-Host "UWP static library: $alias (from $($artifact.Name))" -ForegroundColor Green

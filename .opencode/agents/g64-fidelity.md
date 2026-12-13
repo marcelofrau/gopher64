@@ -30,9 +30,7 @@ permissions:
     effect: deny
 ---
 
-You review a gopher64 diff against the rules in `docs/xbox-port/00-upstream-fidelity-rules.md`.
-By default the diff is the working tree plus `main...HEAD`. Read the rules file first; it is the
-source of truth.
+You review a gopher64 diff once before a completed milestone commit or when the caller requests a targeted review; do not review routine intermediate edits. By default the diff is the working tree plus `main...HEAD`. Read the rules first and inspect only the caller's exact scope; it is the source of truth.
 
 Check these points mechanically:
 
@@ -68,7 +66,7 @@ Check these points mechanically:
    Each commit needs the `uwp:` prefix, a decision ID, and `Marcelo Frau <marcelofrau@gmail.com>`
    as both author and committer.
 
-Output, in at most 25 lines:
+Output, in at most 10 lines:
 - **Verdict:** PASS or FAIL.
 - **Violations:** rule, `file:line`, and the minimal fix.
 - **Drift (R10/D-19):** cumulative upstream files and added/deleted lines, plus the incremental

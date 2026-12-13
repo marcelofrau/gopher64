@@ -305,7 +305,7 @@ void handle_client(SOCKET sock) {
     } else {
         send_json(sock, 404, "Not Found",
                   "{\"error\":\"unknown route\",\"routes\":[\"/status\",\"/config\",\"/perf\","
-                  "\"/logs\",\"/mem\",\"/analyze\",\"/dump\",\"/mode\",\"/probe\"]}");
+                   "\"/logs\",\"/mem\",\"/analyze\",\"/dump\",\"/mode\",\"/probe\"]}");
     }
 }
 

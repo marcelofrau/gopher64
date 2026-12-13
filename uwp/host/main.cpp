@@ -20,8 +20,6 @@
 #include "host_log.h"
 #include "probe_server.h"
 #include "../shell/shell.h"
-
-int g64_dozen_probe(void (*log)(const char*), bool enable_8bit, void* core_window);
 #include <vector>
 
 extern "C" void gopher64_uwp_set_root(const char* root);
@@ -171,16 +169,6 @@ int run_rust(const std::string& rom) {
     return result;
 }
 
-std::string run_probe(const std::filesystem::path& root) {
-    const auto missing = root / L"__gopher64_p2_probe__" / L"missing.n64";
-    std::error_code error;
-    if (std::filesystem::exists(missing, error) || error) {
-        return "Cannot safely run probe: test path exists or cannot be checked.";
-    }
-    const int result = run_rust(utf8(missing.wstring()));
-    return "Rust probe returned " + std::to_string(result) + " (expected 1: ROM not found).";
-}
-
 bool run_jit_smoke() {
     // shortcut: fixed x64 arithmetic only; a guest-instruction emitter belongs to step 1b.
     constexpr unsigned char code[] = {0x8B, 0xC1, 0x83, 0xC0, 0x2A, 0xC3}; // mov eax, ecx; add eax, 42; ret
@@ -292,53 +280,10 @@ int main(int, char**) {
     gopher64_uwp_set_log_callback(rust_log);
     gopher64_uwp_set_root(root_utf8.c_str());
 
-    std::error_code jit_error;
-    if (std::filesystem::exists(root_path / L"jit-smoke.txt", jit_error)) {
-        if (!run_jit_smoke()) {
-            close_log();
-            return 1;
-        }
-    } else if (jit_error) {
-        log("jit-smoke: FAIL step=marker error=" + jit_error.message());
+    if (!run_jit_smoke()) {
         close_log();
         return 1;
     }
-
-    std::error_code probe_error;
-    if (std::filesystem::exists(root_path / L"p3-dozen-probe.txt", probe_error)) {
-        log("Dozen probe starting");
-        std::ifstream marker(root_path / L"p3-dozen-probe.txt");
-        std::string mode;
-        marker >> mode;
-        SDL_Window* window = nullptr;
-        void* core_window = nullptr;
-        if (mode == "surface") {
-            if (!SDL_Init(SDL_INIT_VIDEO) || !(window = SDL_CreateWindow("Dozen surface probe", 640, 480, 0))) {
-                log(std::string("Dozen surface probe SDL initialization failed: ") + SDL_GetError());
-                SDL_Quit();
-                close_log();
-                return 1;
-            }
-            core_window = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WINRT_WINDOW_POINTER, nullptr);
-            if (!core_window) {
-                log("Dozen surface probe: SDL did not provide a CoreWindow");
-                SDL_DestroyWindow(window);
-                SDL_Quit();
-                close_log();
-                return 1;
-            }
-        }
-        const int probe_result = g64_dozen_probe([](const char* message) { log(std::string("[dozen] ") + message); },
-                                                 mode == "8bit" || mode == "surface", core_window);
-        if (window) {
-            SDL_DestroyWindow(window);
-            SDL_Quit();
-        }
-        log("Dozen probe finished with code " + std::to_string(probe_result));
-        close_log();
-        return probe_result;
-    }
-    if (probe_error) log("Could not check Dozen probe marker: " + probe_error.message());
 
     std::string rom;
     const auto config_path = root_path / L"autoboot.txt";
@@ -432,12 +377,6 @@ int main(int, char**) {
         bool first_frame = true;
         bool launch = false;
         bool frontend_failed = false;
-        bool probe_done = false;
-        std::error_code probe_error;
-        const bool auto_probe = !autoboot && std::filesystem::is_regular_file(root_path / L"p2-probe.txt", probe_error);
-        std::error_code debug_error;
-        std::error_code test_error;
-        const bool auto_close_test = after_game && std::filesystem::is_regular_file(root_path / L"p2-rom-test.txt", test_error);
         const auto picker = std::make_shared<PickerState>();
         bool open_picker = false;
         bool open_cover_picker = false;
@@ -447,13 +386,9 @@ int main(int, char**) {
         shell_options.local_root = root_path;
         if (const char* base = SDL_GetBasePath()) shell_options.assets_root = std::filesystem::u8path(base) / L"shell";
         shell_options.version = "v" + pkg_ver_str + "-uwp";
-        shell_options.intro = !after_game && !autoboot && !auto_probe;
+        shell_options.intro = !after_game && !autoboot;
         shell_options.can_resume = !resumable_rom.empty() && gopher64_uwp_has_resume();
         auto shell = std::make_unique<g64shell::Shell>(renderer, shell_options);
-        if (!after_game && std::filesystem::is_regular_file(root_path / L"p2-debug-wait.txt", debug_error)) {
-            log("Diagnostic mode: waiting 8 seconds for debugger attachment");
-            SDL_Delay(8000);
-        }
         log("Entering frontend loop");
         while (running) {
             SDL_Event event;
@@ -545,15 +480,6 @@ int main(int, char**) {
                 log("First status frame presented");
                 if (after_game) log("Restored status frame presented");
                 first_frame = false;
-            }
-            if (auto_close_test && !first_frame) {
-                running = false;
-            }
-            if (auto_probe && !first_frame && !probe_done && running) {
-                status = run_probe(root_path);
-                log(status);
-                probe_done = true;
-                running = false;
             }
             if (open_picker && !first_frame && running) {
                 open_picker = false;

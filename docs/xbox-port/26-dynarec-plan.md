@@ -96,7 +96,7 @@ Every iteration of `device::cpu::run` (`src/device/cpu.rs:253-307`) executes:
 ### Phase 0 — Xbox `codeGeneration` W^X Smoke Test & VR4300/RSP Split Telemetry (~0.5–1 day, ~150 LoC)
 1. Add `<rescap:Capability Name="codeGeneration" />` to `uwp/Package.appxmanifest.in`.
 2. Measure RSP wall time around `rsp_cpu::run` (`src/device/rsp_interface.rs:474`) and separate pacing and renderer waits; label the remainder as CPU plus unmeasured work, not isolated `vr4300_ms` (see checklist 0c).
-3. Use an opt-in `LocalState/jit-smoke.txt` marker in the existing C++ host (`uwp/host/main.cpp`): `VirtualAllocFromApp` -> write the fixed six-byte `mov eax, ecx; add eax, 42; ret` -> `VirtualProtectFromApp(PAGE_EXECUTE_READ)` -> `FlushInstructionCache` -> call -> `VirtualFree`. Keep the actual dynarec memory layer for the later compiler phase.
+3. Run a fixed arithmetic startup smoke in the existing C++ host (`uwp/host/main.cpp`): `VirtualAllocFromApp` -> write the fixed six-byte `mov eax, ecx; add eax, 42; ret` -> `VirtualProtectFromApp(PAGE_EXECUTE_READ)` -> `FlushInstructionCache` -> call -> `VirtualFree`. Keep the actual dynarec memory layer for the later compiler phase. No LocalState marker is required.
 4. Verify `audit-imports.ps1` passes and retail Xbox logs `jit-smoke: PASS (ret=142)`.
 
 ### Phase 1 — Minimal Basic-Block VR4300 JIT + Universal Interpreter Trampoline (~5–7 days, ~1,400–1,800 LoC)

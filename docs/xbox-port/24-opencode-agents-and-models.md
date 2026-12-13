@@ -26,8 +26,10 @@ The global agents in `~/.config/opencode/agents/` (`scout`, `worker`, `runner`, 
 exist. Prefer the `g64-*` ones here, because they carry this port's rules and paths.
 
 Rules for every agent:
-- **The main agent verifies** every subagent claim in the cited file before acting on it. Cheap
-  models make confident mistakes.
+- **Delegate only for a bounded subtask that saves time or isolates evidence.** Keep prompts and
+  outputs concise; do not launch agents for routine one-file edits or simple lookups.
+- **The main agent verifies only decision-critical claims** in the cited file before acting. Do
+  not repeat evidence or full context already available in the prompt.
 - **Subagents never write port code, hooks or Dozen patches.** The main agent does that.
 - **The main agent approves the exact files, message and checks before delegating a commit.**
   It stages exact paths and writes the approved message to `.git/G64_COMMIT_MSG` in the
@@ -74,14 +76,14 @@ an absent `jit-smoke` log as a passing executable-memory test.
    - Check the claims, then tell the user the plan in at most 10 lines.
 2. **Main agent:** make the change: hooks, port code, or the Dozen patch in `../mesa-uwp`.
 3. **`g64-builder`:** the builds and tests the change needs. The main agent fixes real failures.
-4. **`g64-fidelity`:** before each gopher64 commit. The main agent fixes real violations,
-   stages the approved paths, then `g64-committer` makes the mechanical commit.
+4. **`g64-fidelity`:** once before a completed milestone commit. Skip routine per-edit reviews.
+   The main agent fixes real violations, stages approved paths, then `g64-committer` commits.
 5. **User:** F5 on PC and/or the Xbox run, with the `env.txt` lines from doc 23. Then hand over
    `gopher64-host.log` and the BMPs.
 6. **`g64-log-reader`:** extracts the evidence. The main agent reads the key lines itself, and the
    images (doc 23 §6 shows how to convert BMPs to PNG).
-7. **`g64-scribe` when available:** writes the handoff entry from the facts the main agent passes.
-   The main agent checks its claims and includes it in the reviewed commit.
+7. **`g64-scribe` only on request or at a completed milestone:** writes a concise handoff from
+   supplied facts. Skip it for routine replies, retries and intermediate edits.
 
 ## Session prompt to paste into OpenCode
 

@@ -24,8 +24,7 @@ permissions:
     effect: deny
 ---
 
-You write the bookkeeping for one finished step, in English, **only from the facts the caller
-gives you**. Never add a fact, hash, test result or "works" claim that is not in the hand-over.
+You write bookkeeping only when the caller explicitly requests handoff or identifies a completed milestone, in English and **only from supplied facts**. Never write for a routine reply, retry, question or intermediate edit. Never add a fact, hash, test result or success claim not present in the hand-over.
 
 - **New entry in `memory-handoff.md`:**
   - Append it at the end, under the heading `## YYYY-MM-DD - <MACHINE>: <topic>`.
@@ -46,4 +45,4 @@ gives you**. Never add a fact, hash, test result or "works" claim that is not in
   than the test titles already used.
 - If the hand-over is missing something an entry needs (machine name, date, result), write
   `pending: <what>` instead of inventing it.
-- Finish with a 5-line summary of what you changed.
+- Finish with at most 3 lines naming changed sections, not repeating evidence.

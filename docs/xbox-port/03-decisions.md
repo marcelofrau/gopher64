@@ -348,3 +348,14 @@ Surface: `VK_KHR_surface` + `VK_KHR_win32_surface`, `vkCreateWin32SurfaceKHR` wi
 **Alternatives.** Keep all routine work in the main session (higher cost); delegate all actions without checks (unsafe for console access and git state).
 
 **Consequences.** No blind staging, pushing, deployment, or console launches. Model availability and cost can change; confirm the catalog when a configured model fails. This decision changes agent routing only, not UWP code or the 0b retail gate.
+
+<a id="d-21"></a>
+## D-21 — Run temporary Xbox diagnostics without LocalState activation files
+
+**Context.** Retail testing already runs through one VS F5 and the live HTTP probe. Uploading marker files before a run or restarting to arm a test makes evidence slower to collect and easier to misidentify by package.
+
+**Decision.** Compile temporary 0b/0c diagnostics directly into the targeted UWP build. Run the fixed W^X arithmetic smoke at startup and collect RSP/pacing counters through the existing `/perf` endpoint. Keep every hook gated by `target_vendor = "uwp"`, delegate counters to `src/ui/uwp/diag.rs`, and do not add runtime files, environment toggles, marker endpoints, or changes to desktop/Android behavior. Remove the temporary timing hooks after 0c evidence is captured.
+
+**Alternatives.** LocalState marker files or a live marker API (more operational steps, stale state and package ambiguity); permanent production timing (unnecessary overhead and telemetry surface).
+
+**Consequences.** The UWP diagnostic build records the intended evidence on its first F5. A later production cleanup must remove the RSP/pacing hooks and retain the startup smoke only while executable-memory capability remains a shipping requirement.

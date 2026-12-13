@@ -17,7 +17,7 @@ The port's plan, decisions, risks and checklist live in `docs/xbox-port/`. Start
 
 - **Branches.** `main` is a fast-forward-only mirror of `upstream/main`. Port work goes on `uwp/main` or on `uwp/<topic>` branches.
 - **Xbox access.** Never deploy to, install on, or launch on the user's Xbox via scripts or tools. Only the user performs Xbox deployment or VS F5. Once the user confirms the app is running on the Xbox, the agent may connect to the app's local HTTP probe endpoint (via `$env:GOPHER64_XBOX_PROBE_URL`, never hardcoding or committing console IPs) to read logs/state, run GPU probes, and toggle live diagnostic modes.
-- **Cross-machine handoff.** Identify the current machine with `$env:COMPUTERNAME` in PowerShell (or `hostname` elsewhere); use its reported name in machine-specific memory and dated English entries in `docs/xbox-port/memory-handoff.md`. If unavailable, record it as unknown. Treat toolchain and console access as machine-specific, dated observations, not properties of an agent or model. Read the handoff and append results, failed attempts, tests, and pending work after every interaction. Commit the agent's own changes in logical increments; leave unrelated user work untouched and do not push unless asked. No additional `.env` is needed just to identify the machine.
+- **Cross-machine continuity.** Identify the current machine with `$env:COMPUTERNAME` in PowerShell (or `hostname` elsewhere) when the result matters to the task. Read the Current state in `docs/xbox-port/memory-handoff.md` when continuing Xbox work. Update the handoff only when the user explicitly requests it or a completed milestone has durable cross-machine facts that would otherwise be lost; do not record routine replies, retries or intermediate edits. Commit only at completed milestones or on explicit request, leave unrelated work untouched, and never push unless asked. No additional `.env` is needed for host identification.
 - **Port-owned paths.** Put port code in `uwp/`, `scripts/uwp/`, `src/ui/uwp/`, `docs/xbox-port/` and `.github/workflows/uwp.yml`. `src/compat/` belongs to upstream; don't add files there.
 - **Upstream files get hooks only.** Each hook is a minimal change gated with `cfg(target_vendor = "uwp")`, `#ifdef GOPHER64_UWP`, or `CARGO_CFG_TARGET_VENDOR == "uwp"` in `build.rs`. It delegates to port-owned code and carries a `// UWP-PORT: <reason> (D-xx)` marker.
 - **Leave upstream code alone.** Never refactor, reformat, rename or reorder it. There is no `.clang-format` upstream, so never run clang-format on upstream C/C++.
@@ -40,7 +40,7 @@ The three agents below exist in both harnesses; keep their shared rules in sync.
 OpenCode also has port-specific `g64-*` agents. See
 `docs/xbox-port/24-opencode-agents-and-models.md` for their roles and model assignments.
 
-- `fidelity-reviewer`: read-only check of a diff against the fidelity rules. Run it before every commit or PR to `uwp/main`, and after every sync.
+- `fidelity-reviewer`: read-only check of a diff against the fidelity rules. Run it once before a completed milestone commit or PR to `uwp/main`, and after every sync.
 - `upstream-sync`: fetches, fast-forwards `main`, merges into `uwp/main` and runs the checks. It never pushes; it hands you the push commands for approval.
 - `port-researcher`: finds how a UWP/Xbox/Dozen problem was already solved, in the workspace reference ports (Ymir, SDL3-uwp, mesa-uwp, …) or in public Dozen-on-Xbox projects.
 

@@ -471,7 +471,12 @@ fn do_task(device: &mut device::Device) {
     if device.rsp.regs[SP_DMA_BUSY_REG] == 1 {
         device.rsp.run_after_dma = true
     } else {
+        // UWP-PORT: temporary 0c RSP wall-time hook for Xbox timing evidence (D-21).
+        #[cfg(target_vendor = "uwp")]
+        let rsp_started = std::time::Instant::now();
         let timer = device::rsp_cpu::run(device);
+        #[cfg(target_vendor = "uwp")]
+        crate::ui::uwp::diag::record_rsp_wall_ns(rsp_started.elapsed());
 
         device::events::create_event(device, device::events::EVENT_TYPE_SP, timer)
     }
