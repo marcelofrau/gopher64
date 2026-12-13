@@ -23,6 +23,7 @@ int g64_uwp_probe_get_status(char* out, int cap);
 int g64_uwp_probe_get_perf(char* out, int cap, int reset);
 int g64_uwp_probe_set_mode(int blit_mode, int blend_override, int vi_disable_mask, int osd_override);
 int g64_uwp_probe_set_scaling_filter(int scaling_filter);
+int g64_uwp_probe_set_dynarec(int enabled);
 int g64_uwp_probe_exec(const char* kind, const char* arg, uint32_t offset, uint32_t len,
                        uint8_t** out_data, uint32_t* out_size, int* out_is_binary);
 void g64_uwp_probe_free(uint8_t* data);
@@ -266,8 +267,10 @@ void handle_client(SOCKET sock) {
         const int osd = parse_int("osd");
         const int vi_dis = parse_vi_disable(query_param(query, "vi_disable"));
         const int sf = parse_int("scaling_filter");
+        const int dynarec = parse_int("dynarec");
         g64_uwp_probe_set_mode(blit, blend, vi_dis, osd);
         if (sf >= -1) g64_uwp_probe_set_scaling_filter(sf);
+        if (dynarec == 0 || dynarec == 1) g64_uwp_probe_set_dynarec(dynarec);
         send_json(sock, 200, "OK", build_status_json());
     } else if (path == "/analyze" || path == "/dump" || path == "/mem" || path == "/probe") {
         const char* kind = path.c_str() + 1;

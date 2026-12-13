@@ -27,6 +27,7 @@ pub fn record_pace_wall_ns(duration: std::time::Duration) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn g64_uwp_reset_timing() {
+    super::dynarec::jit::reset_counters();
     RSP_WALL_NS.store(0, Ordering::Relaxed);
     RSP_CALLS.store(0, Ordering::Relaxed);
     PACE_WALL_NS.store(0, Ordering::Relaxed);

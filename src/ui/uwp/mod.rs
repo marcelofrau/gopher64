@@ -2,8 +2,8 @@
 pub mod audio;
 pub(crate) mod config_json;
 pub mod diag;
-#[cfg(test)]
-mod dynarec;
+#[cfg(any(target_vendor = "uwp", test))]
+pub(crate) mod dynarec;
 pub mod entry;
 pub(crate) mod gamepad;
 pub(crate) mod gamepad_policy;

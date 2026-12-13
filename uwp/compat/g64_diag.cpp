@@ -32,6 +32,10 @@ extern "C" uint64_t g64_uwp_rsp_calls();
 extern "C" uint64_t g64_uwp_pace_timing();
 extern "C" uint64_t g64_uwp_pace_calls();
 extern "C" void g64_uwp_reset_timing();
+extern "C" void g64_uwp_dynarec_set_enabled(uint8_t enabled);
+extern "C" uint8_t g64_uwp_dynarec_enabled();
+extern "C" uint64_t g64_uwp_dynarec_native_calls();
+extern "C" uint64_t g64_uwp_dynarec_fallback_calls();
 
 namespace {
 std::atomic<uint64_t> frame_count{0};
@@ -1369,7 +1373,7 @@ int g64_uwp_probe_get_status(char *out, int cap) {
       out, size_t(cap),
       "{\"frames\":%llu,\"vi_pulses\":%llu,\"fps\":%.1f,\"vi_per_sec\":%.1f,"
       "\"emu_fps\":%u,\"emu_vi_per_sec\":%u,\"last_frame_age_ms\":%llu,"
-      "\"r02\":%d,\"blit_mode\":%d,\"blend_override\":%d,\"vi_disable_mask\":%u,"
+      "\"r02\":%d,\"dynarec_enabled\":%s,\"blit_mode\":%d,\"blend_override\":%d,\"vi_disable_mask\":%u,"
       "\"osd_override\":%d,\"scaling_filter_override\":%d,"
       "\"gfx\":{\"active\":%s,\"upscale\":%u,\"scaling_filter\":%u,\"scaling_filter_name\":\"%s\","
       "\"crt\":%s,\"ssaa\":%s,\"integer_scaling\":%s,\"widescreen\":%s,\"vsync\":%s,\"pal\":%s,"
@@ -1383,7 +1387,8 @@ int g64_uwp_probe_get_status(char *out, int cap) {
       "\"scale_image\":{\"width\":%u,\"height\":%u,\"format\":%u,\"usage\":\"0x%x\",\"flags\":\"0x%x\"},"
       "\"viewport\":[%.1f,%.1f,%.1f,%.1f]}",
       (unsigned long long)frame_count.load(), (unsigned long long)g64_uwp_vi_pulses(), fps, vis,
-      emu_fps, emu_vis, (unsigned long long)age, r02, get_blit_mode(), live_blend_override.load(),
+      emu_fps, emu_vis, (unsigned long long)age, r02, g64_uwp_dynarec_enabled() ? "true" : "false",
+      get_blit_mode(), live_blend_override.load(),
       live_vi_disable.load(), live_osd_override.load(), live_scaling_filter.load(),
       cfg_valid ? "true" : "false", cfg.upscale, eff_filter, scaling_filter_name(eff_filter),
       cfg.crt ? "true" : "false", cfg.ssaa ? "true" : "false",
@@ -1448,6 +1453,8 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
   const uint64_t rsp_calls = g64_uwp_rsp_calls();
   const uint64_t pace_ns = g64_uwp_pace_timing();
   const uint64_t pace_calls = g64_uwp_pace_calls();
+  const uint64_t dynarec_native_calls = g64_uwp_dynarec_native_calls();
+  const uint64_t dynarec_fallback_calls = g64_uwp_dynarec_fallback_calls();
   const double rsp_ms = double(rsp_ns) / 1000000.0;
   const double pace_ms = double(pace_ns) / 1000000.0;
 
@@ -1469,7 +1476,8 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       "\"slow_gt20_total\":%llu,\"slow_gt33_total\":%llu,"
       "\"rdp_cmds_per_frame_avg\":%.1f,\"rdp_syncs_per_frame_avg\":%.1f,"
       "\"dominant_stage\":\"%s\","
-      "\"timing\":{\"rsp_ms\":%.3f,\"rsp_calls\":%llu,\"pace_ms\":%.3f,\"pace_calls\":%llu},"
+      "\"timing\":{\"rsp_ms\":%.3f,\"rsp_calls\":%llu,\"pace_ms\":%.3f,\"pace_calls\":%llu,"
+      "\"dynarec_native_calls\":%llu,\"dynarec_fallback_calls\":%llu},"
       "\"frame_ms\":{\"avg\":%.2f,\"min\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
       "\"scanout_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
       "\"blit_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
@@ -1481,6 +1489,7 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       (unsigned long long)total_gt20, (unsigned long long)total_gt33,
       avg_cmds, avg_syncs, dominant,
       rsp_ms, (unsigned long long)rsp_calls, pace_ms, (unsigned long long)pace_calls,
+      (unsigned long long)dynarec_native_calls, (unsigned long long)dynarec_fallback_calls,
       st_f.avg, st_f.min_v, st_f.p50, st_f.p95, st_f.max_v,
       st_s.avg, st_s.p50, st_s.p95, st_s.max_v,
       st_b.avg, st_b.p50, st_b.p95, st_b.max_v,
@@ -1496,6 +1505,16 @@ int g64_uwp_probe_set_scaling_filter(int scaling_filter) {
     live_scaling_filter.store(scaling_filter);
     char msg[128];
     std::snprintf(msg, sizeof(msg), "live-probe scaling_filter=%d", scaling_filter);
+    gopher64_uwp_log_native(msg);
+  }
+  return 0;
+}
+
+int g64_uwp_probe_set_dynarec(int enabled) {
+  if (enabled == 0 || enabled == 1) {
+    g64_uwp_dynarec_set_enabled(uint8_t(enabled));
+    char msg[96];
+    std::snprintf(msg, sizeof(msg), "live-probe dynarec=%d", enabled);
     gopher64_uwp_log_native(msg);
   }
   return 0;

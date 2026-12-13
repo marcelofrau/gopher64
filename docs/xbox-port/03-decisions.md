@@ -372,3 +372,14 @@ Surface: `VK_KHR_surface` + `VK_KHR_win32_surface`, `vkCreateWin32SurfaceKHR` wi
 **Alternatives.** Start native emission without an oracle (cannot localize first divergence); keep all oracle code inside an upstream file (larger merge churn).
 
 **Consequences.** 1a can fail deterministically on PC and name the first divergent field. 1b remains separately gated and must add an explicit interpreter fallback plus differential checks.
+
+<a id="d-23"></a>
+## D-23 — 1b: execute one native `ori` with unconditional interpreter fallback
+
+**Context.** D-22 proved the PC differential oracle, and 0c Xbox telemetry supports investigating VR4300 cost. No block JIT, cache reuse or native control-flow implementation exists yet.
+
+**Decision.** Compile one x86_64 `ori` instruction handler in test-only PC code and UWP-only production code. Keep native execution disabled by default. The handler performs strict RW -> RX -> flush W^X and validates generated behavior through the D-22 oracle. If allocation, protection, flushing, dispatch or verification fails, call the original interpreter `ori` before any partial native side effect. Add one positively gated delegation in `cpu::map_instructions`; do not alter `cpu::run`, Device layout, savestates, caches, events or exception semantics.
+
+**Alternatives.** Start with blocks or multiple opcodes (larger first divergence); call the interpreter from generated code (does not prove a native instruction); enable permanently (unsafe rollback and unmeasured regressions).
+
+**Consequences.** 1b proves only one arithmetic instruction and Win64 W^X/ABI plumbing. It does not prove blocks, TLB, delay slots, memory, FPU, SMC, savestate restoration or compatibility. Any next opcode requires a separate verified increment.

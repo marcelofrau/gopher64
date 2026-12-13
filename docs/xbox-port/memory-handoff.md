@@ -326,3 +326,30 @@ below. Never delete history.
   landed in 1a. Next: separately approve 1b's one-instruction native path and explicit interpreter
   fallback. Remove 0c timing only after the milestone is committed; Xbox tests are still required
   for any later JIT behavior.
+
+## 2026-12-13 - YODA: 1b native `ori` package ready for Xbox verification
+
+- Machine: YODA. D-23 added one disabled-by-default x64 `ori` handler with strict
+  RW -> RX -> Flush W^X and unconditional interpreter fallback. The only upstream production
+  hook is the UWP-gated installation in `src/device/cpu.rs`; no block, reuse, linking, raw guest
+  bytes, `Device` layout or savestate format changed.
+- The temporary live A/B path is `/mode?dynarec=0|1` (CLI: `probe.ps1 mode -Dynarec 0|1`).
+  `/status` exposes `dynarec_enabled`; `/perf.timing` exposes native/fallback calls. Perf reset
+  clears those counters. Disabled mode calls the original interpreter handler without recording
+  fallback as a failure; native setup failure increments fallback and executes interpreter `ori`.
+- PC evidence: focused 1b tests pass 5/5 for normal OR, full immediate/source=target, injected setup
+  failure, disabled fallback and destination-zero followed by a read after the CPU loop resets GPR0.
+  Full pinned `cargo test --lib --locked --no-default-features` passes 17/17. Release UWP staticlib
+  and host/MSIX build pass with existing `APPX0006` only; import audit passes.
+- Final local package `0.2538.738.12837`; exe SHA-256
+  `95496D2EDB0A50A7BB49EB487A4CB86FD2C9EBF8178E33280C594302D2AA5DB7`; MSIX SHA-256
+  `C9C389AFB3CC09D69F2E560468CEFE30B8AA3C56D75D062FF3F60A075C278485`.
+- Xbox runtime passed for 1b: user F5ed package `0.2538.768.28441` and confirmed SM64 normal for
+  the required boot/JIT-off phase (`60.0 VI/s`, `dynarec_enabled=false`, zero native calls). Main
+  agent then enabled only generated `ori`; the user reported no visual, control or audio side effect.
+  `/perf` recorded `1,673,290` native calls, zero fallbacks, 60.0 VI/s and frame p50/p95 of
+  14.63/23.46 ms. The logs showed recovery to 60 after a short 52.5-58.5 interval and a 6,717-frame
+  audio underrun sample, then clean 60 intervals. The main agent restored dynarec off and verified
+  `dynarec_enabled=false`; no deployment, launch or app close was performed by the agent.
+- 1b result proves only `ori` W^X/ABI execution and fallback accounting, not speedup or other
+  instructions. Next checkpoint is 1c interpreter exit/fault correctness before expanding coverage.

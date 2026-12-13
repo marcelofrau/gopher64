@@ -34,6 +34,7 @@ param(
     [string]$ViDisable = '',
     [int]$Osd = -2,
     [int]$ScalingFilter = -2,
+    [int]$Dynarec = -2,
 
     [switch]$Reset,
 
@@ -156,6 +157,7 @@ switch ($Action) {
         if ($ViDisable -ne '') { $parts += "vi_disable=$ViDisable" }
         if ($Osd -ge -1) { $parts += "osd=$Osd" }
         if ($ScalingFilter -ge -1) { $parts += "scaling_filter=$ScalingFilter" }
+        if ($Dynarec -ge 0) { $parts += "dynarec=$Dynarec" }
         $q = if ($parts.Count) { '?' + ($parts -join '&') } else { '' }
         Invoke-ProbeGet "/mode$q" | ConvertTo-Json -Depth 6
     }
