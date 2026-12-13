@@ -2,4 +2,6 @@
 #[cfg(any(target_vendor = "uwp", test))]
 pub(crate) mod jit;
 #[cfg(test)]
+mod exit;
+#[cfg(test)]
 mod oracle;

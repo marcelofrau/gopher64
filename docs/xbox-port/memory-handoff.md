@@ -353,3 +353,14 @@ below. Never delete history.
   `dynarec_enabled=false`; no deployment, launch or app close was performed by the agent.
 - 1b result proves only `ori` W^X/ABI execution and fallback accounting, not speedup or other
   instructions. Next checkpoint is 1c interpreter exit/fault correctness before expanding coverage.
+
+## 2026-12-13 - YODA: 1c interpreter-exit tests
+
+- Machine: YODA. D-24 added only test-owned 1c coverage; no production opcode, hook or CPU-loop
+  change landed. Tests compare reserved-opcode dispatch with JIT installed versus interpreter-only
+  on uncached KSEG1 fetch and cached KSEG0 fetch. A TLB fault confirms the faulting opcode is not
+  dispatched before the exception-vector redirect. Event tests cover equality and one cycle past
+  the deadline, proving the interpreter's strict `count > next_event_count` check.
+- Verification: 5/5 focused 1c tests passed on the pinned toolchain, and the full suite passed
+  22/22. Fidelity review found only stale evidence wording, corrected in this entry. Next remains
+  1d only after 1c review: add no second opcode and no block behavior without a separate decision.

@@ -378,8 +378,19 @@ Surface: `VK_KHR_surface` + `VK_KHR_win32_surface`, `vkCreateWin32SurfaceKHR` wi
 
 **Context.** D-22 proved the PC differential oracle, and 0c Xbox telemetry supports investigating VR4300 cost. No block JIT, cache reuse or native control-flow implementation exists yet.
 
-**Decision.** Compile one x86_64 `ori` instruction handler in test-only PC code and UWP-only production code. Keep native execution disabled by default. The handler performs strict RW -> RX -> flush W^X and validates generated behavior through the D-22 oracle. If allocation, protection, flushing, dispatch or verification fails, call the original interpreter `ori` before any partial native side effect. Add one positively gated delegation in `cpu::map_instructions`; do not alter `cpu::run`, Device layout, savestates, caches, events or exception semantics.
+**Decision.** Compile one x86_64 `ori` instruction handler in test-only PC code and UWP-only production code. Enable it by default on UWP and keep a live kill switch. The handler performs strict RW -> RX -> flush W^X and validates generated behavior through the D-22 oracle. If allocation, protection, flushing, dispatch or verification fails, call the original interpreter `ori` before any partial native side effect. Add one positively gated delegation in `cpu::map_instructions`; do not alter `cpu::run`, Device layout, savestates, caches, events or exception semantics.
 
 **Alternatives.** Start with blocks or multiple opcodes (larger first divergence); call the interpreter from generated code (does not prove a native instruction); enable permanently (unsafe rollback and unmeasured regressions).
 
 **Consequences.** 1b proves only one arithmetic instruction and Win64 W^X/ABI plumbing. It does not prove blocks, TLB, delay slots, memory, FPU, SMC, savestate restoration or compatibility. Any next opcode requires a separate verified increment.
+
+<a id="d-24"></a>
+## D-24 — Prove interpreter exit paths before expanding native opcode coverage
+
+**Context.** 1b installs a native handler for only `ori`; every other opcode must continue through the original interpreter tables. Fetch faults and event deadlines occur around instruction dispatch, so they must remain unchanged.
+
+**Decision.** Keep 1c test-only under `src/ui/uwp/dynarec/`. Verify reserved opcodes, cached and uncached dispatch, fetch faults and an event becoming due after one retirement. The fallback must perform exactly the original interpreter instruction and produce the same canonical state. Add no production CPU hook, no opcode, no block and no native path in 1c.
+
+**Alternatives.** Expand opcode coverage immediately (hides exit-path defects); test only the generated instruction (misses cache/fault/event boundaries).
+
+**Consequences.** Passing 1c preserves the safe exit contract needed before adding one more opcode or moving to block compilation. Any mismatch blocks Phase 1 growth.
