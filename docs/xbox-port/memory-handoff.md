@@ -384,3 +384,14 @@ below. Never delete history.
   after all tables and passing each opcode's original handler to fallback. Mapped-dispatch and
   per-opcode failure tests now pass; full suite is 27/27. The first D-26 commit/tag is replaced by
   this corrected milestone before any Xbox test.
+
+## 2026-12-13 - YODA: D-27 straight-line cached ALU blocks
+
+- Machine: YODA. D-27 fuses 2–8 supported ALU instructions from one 32-byte cached i-cache line.
+  It resets GPR0, advances PC/physical PC/cycles, and checks events after every retirement. It
+  stops before unsupported, branch, page, uncached or non-`Step` paths; it performs no linking,
+  reuse, TLB or memory work. PC/state canonical comparison and a mid-block compare-event test pass.
+- Verification: full pinned suite passes 29/29; UWP staticlib, host/MSIX and import audit pass.
+  Local package is `0.2538.963.51456`; Xbox runtime for block fusion remains pending. Fidelity
+  review passed with cumulative R10 20 upstream files, +1,188 / -104; incremental CPU hook is
+  +5 / -0. JIT remains default-on with the live kill switch.

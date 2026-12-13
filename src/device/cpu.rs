@@ -268,6 +268,11 @@ pub fn run(device: &mut device::Device) {
         }
 
         if cached {
+            // UWP-PORT: fuse a cached same-line straight-line ALU slice before normal dispatch. (D-27)
+            #[cfg(target_vendor = "uwp")]
+            if crate::ui::uwp::dynarec::jit::run_cached_block(device, device.cpu.pc_phys) {
+                continue;
+            }
             device::cache::icache_fetch(device, device.cpu.pc_phys)
         } else {
             let opcode = device.memory.memory_map_read[(device.cpu.pc_phys >> 16) as usize](

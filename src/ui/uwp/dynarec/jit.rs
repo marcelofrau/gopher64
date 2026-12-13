@@ -38,6 +38,85 @@ pub extern "C" fn g64_uwp_dynarec_fallback_calls() -> u64 {
     fallback_calls()
 }
 
+pub fn run_cached_block(device: &mut device::Device, phys_address: u64) -> bool {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        if !enabled() || device.cpu.branch_state.state != device::cpu::State::Step {
+            return false;
+        }
+        run_cached_alu_block(device, phys_address)
+    }
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    {
+        let _ = (device, phys_address);
+        false
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn run_cached_alu_block(device: &mut device::Device, phys_address: u64) -> bool {
+    use device::cache::{icache_fill, icache_hit};
+
+    let line_index = ((phys_address >> 5) & 0x1FF) as usize;
+    if !icache_hit(device, line_index, phys_address) {
+        icache_fill(device, line_index, phys_address);
+    }
+    let first = ((phys_address >> 2) & 7) as usize;
+    let line = device.memory.icache[line_index];
+    let mut instructions = Vec::new();
+    for item in first..8 {
+        let opcode = line.words[item];
+        if !is_supported_alu(opcode) {
+            break;
+        }
+        instructions.push(opcode);
+    }
+    if instructions.len() < 2 {
+        return false;
+    }
+
+    for (offset, opcode) in instructions.into_iter().enumerate() {
+        device.cpu.gpr[0] = 0;
+        device.cpu.pc_phys = phys_address + (offset as u64 * 4);
+        dispatch_supported_alu(device, opcode);
+        device.cpu.pc += 4;
+        device::cop0::add_cycles(device, 1);
+        if device.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] > device.cpu.next_event_count {
+            device::events::trigger_event(device);
+            return true;
+        }
+    }
+    true
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn is_supported_alu(opcode: u32) -> bool {
+    if opcode >> 26 == 0 {
+        matches!(opcode & 0x3F, 0 | 33 | 35 | 36 | 37 | 38 | 39)
+    } else {
+        matches!(opcode >> 26, 9 | 13)
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn dispatch_supported_alu(device: &mut device::Device, opcode: u32) {
+    match opcode >> 26 {
+        0 => match opcode & 0x3F {
+            0 => sll(device, opcode),
+            33 => addu(device, opcode),
+            35 => subu(device, opcode),
+            36 => and_(device, opcode),
+            37 => bit_or(device, opcode),
+            38 => xor(device, opcode),
+            39 => nor(device, opcode),
+            _ => unreachable!(),
+        },
+        9 => addiu(device, opcode),
+        13 => ori(device, opcode),
+        _ => unreachable!(),
+    }
+}
+
 pub fn install(device: &mut device::Device) {
     device.cpu.instrs[9] = addiu;
     device.cpu.instrs[13] = ori;
@@ -673,6 +752,98 @@ mod tests {
         }
         assert_eq!(native_calls(), 3);
         assert_eq!(fallback_calls(), 0);
+    }
+
+    #[test]
+    fn cached_alu_block_matches_interpreter_state() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        set_enabled(true);
+        reset_counters();
+        let opcodes = [
+            (9 << 26) | (1 << 21) | (2 << 16) | 1,
+            (13 << 26) | (2 << 21) | (3 << 16) | 0x80,
+            (3 << 16) | (4 << 11) | (2 << 6),
+            (4 << 21) | (2 << 16) | (5 << 11) | 33,
+            (15 << 26) | (6 << 16),
+        ];
+        let initial = block_device(&opcodes);
+        let mut expected = device::Device::new(false);
+        let mut actual = device::Device::new(false);
+        expected.clone_state(&initial);
+        actual.clone_state(&initial);
+        device::cpu::map_instructions(&mut expected);
+        let line = ((expected.cpu.pc_phys >> 5) & 0x1FF) as usize;
+        device::cache::icache_fill(&mut expected, line, 0);
+        for (index, opcode) in opcodes[..4].iter().enumerate() {
+            expected.cpu.gpr[0] = 0;
+            expected.cpu.pc_phys = index as u64 * 4;
+            device::cpu::decode_opcode(&expected, *opcode)(&mut expected, *opcode);
+            expected.cpu.pc += 4;
+            device::cop0::add_cycles(&mut expected, 1);
+        }
+
+        assert!(opcodes[..4].iter().all(|opcode| is_supported_alu(*opcode)));
+        assert!(run_cached_block(&mut actual, 0));
+        assert_eq!(&actual.memory.icache[0].words[..5], &opcodes);
+        assert_eq!(native_calls(), 4, "all four ALU instructions must execute");
+        assert_eq!(actual.cpu.pc, expected.cpu.pc);
+        assert_eq!(actual.cpu.pc_phys, expected.cpu.pc_phys);
+        assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
+        assert_eq!(
+            actual.cpu.cop0.regs[device::cop0::COP0_COUNT_REG],
+            expected.cpu.cop0.regs[device::cop0::COP0_COUNT_REG]
+        );
+        assert_eq!(
+            postcard::to_stdvec(&actual.memory).unwrap(),
+            postcard::to_stdvec(&expected.memory).unwrap()
+        );
+        assert_eq!(
+            postcard::to_stdvec(&actual).unwrap(),
+            postcard::to_stdvec(&expected).unwrap()
+        );
+        assert_eq!(native_calls(), 4);
+    }
+
+    #[test]
+    fn cached_block_stops_on_due_event_after_each_instruction() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        set_enabled(true);
+        reset_counters();
+        let opcodes = [
+            (9 << 26) | (1 << 21) | (2 << 16) | 1,
+            (9 << 26) | (2 << 21) | (3 << 16) | 1,
+            (9 << 26) | (3 << 21) | (4 << 16) | 1,
+            (15 << 26) | (5 << 16),
+            0,
+        ];
+        let mut state = block_device(&opcodes);
+        device::cache::icache_fill(&mut state, 0, 0);
+        let deadline = state.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] + 1;
+        device::events::create_event_at(&mut state, device::events::EVENT_TYPE_COMPARE, deadline);
+
+        assert!(run_cached_block(&mut state, 0));
+        assert_eq!(state.cpu.pc, 0x8000_0008);
+        assert_eq!(state.cpu.gpr[3], 3);
+        assert_eq!(native_calls(), 2);
+        assert_eq!(
+            state.cpu.cop0.regs[device::cop0::COP0_CAUSE_REG] & device::cop0::COP0_CAUSE_IP7,
+            device::cop0::COP0_CAUSE_IP7
+        );
+    }
+
+    fn block_device(opcodes: &[u32]) -> Box<device::Device> {
+        let mut state = device::Device::new(false);
+        device::memory::init(&mut state);
+        device::rdram::init(&mut state);
+        device::cpu::map_instructions(&mut state);
+        install(&mut state);
+        state.cpu.pc = 0x8000_0000;
+        state.cpu.pc_phys = 0;
+        state.cpu.gpr[1] = 1;
+        for (index, opcode) in opcodes.iter().enumerate() {
+            state.rdram.mem[index * 4..index * 4 + 4].copy_from_slice(&opcode.to_ne_bytes());
+        }
+        state
     }
 
     #[test]

@@ -415,4 +415,15 @@ Surface: `VK_KHR_surface` + `VK_KHR_win32_surface`, `vkCreateWin32SurfaceKHR` wi
 
 **Alternatives.** Compile `lw/sw` first (higher memory/exception complexity); compile all `SPECIAL` (too broad); begin block formation (not yet justified).
 
-**Consequences.** 1d expands arithmetic coverage only. Memory, TLB, branches, delay slots, block scheduling and FPU remain interpreted. The first batch covers the hot `addiu`/`sll` classes plus six safe SPECIAL ALU operations. Remove D-25 profiler code before shipping this increment.
+**Consequences.** 1d expands arithmetic coverage only. Memory, TLB, branches, delay slots, block scheduling and FPU remain interpreted. The first batch covers the hot `addiu`/`sll` classes plus six safe SPECIAL ALU operations. D-25 profiler code is removed before shipping.
+
+<a id="d-27"></a>
+## D-27 — Fuse straight-line cached ALU instructions before adding control flow
+
+**Context.** D-26 covers hot safe ALU handlers but still exits through `cpu::run` after every instruction. Before native memory or branches, the smallest useful block is a consecutive cached i-cache slice containing only supported ALU handlers.
+
+**Decision.** Add a UWP-gated `run_cached_block` delegation. It may run two or more consecutive cached ALU instructions from one 32-byte i-cache line, reset GPR0 before each retirement, advance PC/cycles identically, trigger events after each instruction with the original strict boundary, and stop before unsupported opcodes or any state that is not `Step`. No uncached or cross-line block runs. Validate the i-cache through its normal fill/hit path before execution.
+
+**Alternatives.** Compile arbitrary cached lines (could bypass decode/event semantics); block across cache/branch/memory boundaries (unsafe as a second step); keep only per-instruction dispatch (does not test block scheduling).
+
+**Consequences.** This is a straight-line ALU fusion only. Branches, loads/stores, TLB, uncached execution, SMC invalidation, linking and cross-line blocks remain interpreter-owned. Any stale cache, event, PC or branch mismatch blocks later stages.

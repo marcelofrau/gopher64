@@ -127,7 +127,7 @@ instead of `--stat`. Use the same path exclusions for incremental comparisons.
 
 **Historical baseline (2026-12-11, local `main...uwp/main`):** 18 upstream-owned files; 1,166 insertions and 104 deletions (1,270 changed lines). The old 400-line ceiling was exceeded and the 20-file ceiling was nearly exhausted; neither is a pass/fail gate. [D-19](03-decisions.md#d-19) records why.
 
-**Current 1b baseline (2026-12-13, proposed `uwp/main` after commit):** 20 upstream-owned files; 1,183 insertions and 104 deletions (1,287 changed lines). The 0c timing hooks add `src/device/rsp_interface.rs` and expand `src/device/vi.rs`; D-22 adds a desktop test-module seam in `src/ui.rs`; D-23 adds one 3-line production delegation in `src/device/cpu.rs`.
+**Current stage-2 baseline (2026-12-13, proposed `uwp/main` after commit):** 20 upstream-owned files; 1,188 insertions and 104 deletions (1,292 changed lines). The 0c timing hooks add `src/device/rsp_interface.rs` and expand `src/device/vi.rs`; D-22 adds a desktop test-module seam in `src/ui.rs`; D-23/D-26/D-27 add eight UWP-gated lines in `src/device/cpu.rs`.
 
 For **every proposed change**, measure both the cumulative R10 result and the incremental upstream-owned files and added/deleted lines against the pre-change commit. Review each new hunk for necessity, positive UWP gating, marker, delegation, desktop/Android parity, and upstream sync risk; update the inventory when a hook changes. A growing diff is not automatically acceptable: first reuse an existing port-owned seam or remove obsolete hooks. If a new change cannot meet R1–R9 or R11, stop for a specific decision record **before** editing; do not hide it in the historical baseline. The reviewer reports the incremental delta and any violations, not a failure solely because the baseline is over the old limit.
 
@@ -155,7 +155,7 @@ Every file below differs from `main`. Counts are insertions/deletions from `git 
 | `parallel-rdp/interface.hpp` | UWP scanout API (D-07) | 4 / 0 |
 | `parallel-rdp/wsi_platform.cpp` | CoreWindow WSI (D-07, D-18) | 46 / 0 |
 | `src/device.rs` | UWP run/resume and ROM-error handling; non-gated exception below (D-07, D-10, D-14) | 228 / 33 |
-| `src/device/cpu.rs` | Native safe-ALU handler installation for `ori`, immediates, shifts and SPECIAL logic (D-23, D-26) | 3 / 0 |
+| `src/device/cpu.rs` | Native safe-ALU handler installation plus cached-line fusion (D-23, D-26, D-27) | 8 / 0 |
 | `src/device/rdram.rs` | Aligned RDRAM; non-gated exception below | 146 / 8 |
 | `src/device/rsp_interface.rs` | UWP timing scope for 0c diagnostics (D-21) | 5 / 0 |
 | `src/device/vi.rs` | UWP pacing, VI counter and 0c timing scope (D-07, D-21) | 14 / 0 |
