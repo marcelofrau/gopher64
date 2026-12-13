@@ -121,9 +121,6 @@ pub fn map_instructions(device: &mut device::Device) {
         device::cop0::reserved,           // 62
         device::cpu_instructions::sd,     // 63
     ];
-    // UWP-PORT: installs the disabled-by-default one-instruction native ori handler. (D-23)
-    #[cfg(target_vendor = "uwp")]
-    crate::ui::uwp::dynarec::jit::install(device);
     device.cpu.special_instrs = [
         device::cpu_instructions::sll,    // 0
         device::cop0::reserved,           // 1
@@ -224,6 +221,9 @@ pub fn map_instructions(device: &mut device::Device) {
         device::cop0::reserved,            // 30
         device::cop0::reserved,            // 31
     ];
+    // UWP-PORT: installs safe native ALU handlers after all interpreter tables are mapped. (D-23, D-26)
+    #[cfg(target_vendor = "uwp")]
+    crate::ui::uwp::dynarec::jit::install(device);
 }
 
 pub fn init(device: &mut device::Device) {

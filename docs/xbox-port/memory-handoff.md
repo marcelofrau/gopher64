@@ -379,3 +379,8 @@ below. Never delete history.
   opcode profiler. Xbox A/B performance for the expanded family remains pending; no claim is made
   until a same-scene Cruis'n capture is collected. D-26 still has no blocks, branches, TLB, memory,
   COP/FPU or savestate changes. D-25/D-26 leave the live kill switch in place.
+- Pre-commit fidelity review caught that D-26 installed SPECIAL handlers before the interpreter
+  table was assigned and that injected setup failure always fell back to `ori`. Fixed by installing
+  after all tables and passing each opcode's original handler to fallback. Mapped-dispatch and
+  per-opcode failure tests now pass; full suite is 27/27. The first D-26 commit/tag is replaced by
+  this corrected milestone before any Xbox test.

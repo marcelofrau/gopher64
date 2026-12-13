@@ -61,7 +61,12 @@ pub fn addiu(device: &mut device::Device, opcode: u32) {
     if !enabled() {
         return device::cpu_instructions::addiu(device, opcode);
     }
-    execute(device, opcode, native_addiu())
+    execute(
+        device,
+        opcode,
+        native_addiu(),
+        device::cpu_instructions::addiu,
+    )
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -75,7 +80,7 @@ pub fn sll(device: &mut device::Device, opcode: u32) {
     if !enabled() {
         return device::cpu_instructions::sll(device, opcode);
     }
-    execute(device, opcode, native_sll())
+    execute(device, opcode, native_sll(), device::cpu_instructions::sll)
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -110,7 +115,7 @@ macro_rules! native_r_handler {
             if !enabled() {
                 return $fallback(device, opcode);
             }
-            execute(device, opcode, native_r_alu(RAlu::$mode))
+            execute(device, opcode, native_r_alu(RAlu::$mode), $fallback)
         }
     };
 }
@@ -152,26 +157,28 @@ pub fn ori(device: &mut device::Device, opcode: u32) {
         return device::cpu_instructions::ori(device, opcode);
     }
 
-    execute(device, opcode, native_ori())
+    execute(device, opcode, native_ori(), device::cpu_instructions::ori)
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn execute(device: &mut device::Device, opcode: u32, handler: Result<NativeOri, &'static str>) {
+fn execute(
+    device: &mut device::Device,
+    opcode: u32,
+    handler: Result<NativeOri, &'static str>,
+    fallback: fn(&mut device::Device, u32),
+) {
     match handler {
         Ok(handler) => {
             NATIVE_CALLS.fetch_add(1, Ordering::Relaxed);
-            // SAFETY: native_ori produced a W^X x64 System-ABI function for exactly this
+            // SAFETY: the code emitter produced a W^X x64 System-ABI function for exactly this
             // Device and opcode signature. The page remains RX for the static code lifetime.
             unsafe { handler(std::ptr::from_mut(device), opcode) };
         }
-        Err(_) => fallback(device, opcode),
+        Err(_) => {
+            FALLBACK_CALLS.fetch_add(1, Ordering::Relaxed);
+            fallback(device, opcode);
+        }
     }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn fallback(device: &mut device::Device, opcode: u32) {
-    FALLBACK_CALLS.fetch_add(1, Ordering::Relaxed);
-    device::cpu_instructions::ori(device, opcode);
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -669,6 +676,24 @@ mod tests {
     }
 
     #[test]
+    fn mapped_special_dispatch_reaches_native_handlers() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        set_enabled(true);
+        reset_counters();
+        let mut state = device::Device::new(false);
+        device::cpu::map_instructions(&mut state);
+        install(&mut state);
+        state.cpu.gpr[1] = 0x8000_0000;
+        state.cpu.gpr[2] = 3;
+        for function in [0, 33, 35, 36, 37, 38, 39] {
+            let opcode = (1 << 21) | (2 << 16) | (3 << 11) | function;
+            device::cpu::decode_opcode(&state, opcode)(&mut state, opcode);
+        }
+        assert_eq!(native_calls(), 7);
+        assert_eq!(fallback_calls(), 0);
+    }
+
+    #[test]
     fn native_special_alu_family_matches_interpreter() {
         let _guard = TEST_LOCK.lock().unwrap();
         set_enabled(true);
@@ -710,7 +735,12 @@ mod tests {
         let mut state = device::Device::new(false);
         state.cpu.gpr[1] = 9;
 
-        execute(&mut state, ORI_R2_R1_00A5, Err("injected"));
+        execute(
+            &mut state,
+            ORI_R2_R1_00A5,
+            Err("injected"),
+            device::cpu_instructions::ori,
+        );
 
         assert_eq!(state.cpu.gpr[2], 9 | 0xA5);
         assert_eq!(native_calls(), 0);
@@ -739,6 +769,51 @@ mod tests {
         }
         assert_eq!(native_calls(), 3);
         assert_eq!(fallback_calls(), 0);
+    }
+
+    #[test]
+    fn failed_setup_uses_matching_interpreter_handler() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        reset_counters();
+        let cases: &[(
+            fn(&mut device::Device, u32),
+            fn(&mut device::Device, u32),
+            u32,
+        )] = &[
+            (
+                device::cpu_instructions::ori,
+                device::cpu_instructions::ori,
+                ORI_R2_R1_00A5,
+            ),
+            (
+                device::cpu_instructions::addiu,
+                device::cpu_instructions::addiu,
+                (9 << 26) | (1 << 21) | (2 << 16) | 1,
+            ),
+            (
+                device::cpu_instructions::sll,
+                device::cpu_instructions::sll,
+                (1 << 16) | (2 << 11) | (1 << 6),
+            ),
+            (
+                device::cpu_instructions::addu,
+                device::cpu_instructions::addu,
+                (1 << 21) | (2 << 16) | (3 << 11) | 33,
+            ),
+        ];
+        for (_, fallback, opcode) in cases {
+            let mut state = device::Device::new(false);
+            state.cpu.gpr[1] = 0xFFFF_FFFF;
+            state.cpu.gpr[2] = 2;
+            let mut expected = device::Device::new(false);
+            expected.cpu.gpr[1] = state.cpu.gpr[1];
+            expected.cpu.gpr[2] = state.cpu.gpr[2];
+            fallback(&mut expected, *opcode);
+            execute(&mut state, *opcode, Err("injected"), *fallback);
+            assert_eq!(state.cpu.gpr, expected.cpu.gpr);
+        }
+        assert_eq!(native_calls(), 0);
+        assert_eq!(fallback_calls(), 4);
     }
 
     #[test]

@@ -155,7 +155,7 @@ Every file below differs from `main`. Counts are insertions/deletions from `git 
 | `parallel-rdp/interface.hpp` | UWP scanout API (D-07) | 4 / 0 |
 | `parallel-rdp/wsi_platform.cpp` | CoreWindow WSI (D-07, D-18) | 46 / 0 |
 | `src/device.rs` | UWP run/resume and ROM-error handling; non-gated exception below (D-07, D-10, D-14) | 228 / 33 |
-| `src/device/cpu.rs` | Disabled-by-default `ori` dynarec handler installation (D-23) | 3 / 0 |
+| `src/device/cpu.rs` | Native safe-ALU handler installation for `ori`, immediates, shifts and SPECIAL logic (D-23, D-26) | 3 / 0 |
 | `src/device/rdram.rs` | Aligned RDRAM; non-gated exception below | 146 / 8 |
 | `src/device/rsp_interface.rs` | UWP timing scope for 0c diagnostics (D-21) | 5 / 0 |
 | `src/device/vi.rs` | UWP pacing, VI counter and 0c timing scope (D-07, D-21) | 14 / 0 |
