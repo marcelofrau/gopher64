@@ -120,6 +120,22 @@ switch ($Action) {
             [pscustomobject]@{ stage = 'cpu/pacing';  avg_ms = $pf.other_ms.avg; p50_ms = $pf.other_ms.p50; p95_ms = $pf.other_ms.p95; max_ms = $pf.other_ms.max }
         )
         $rows | Format-Table -AutoSize
+        if ($pf.timing) {
+            $t = $pf.timing
+            $nf = [math]::Max(1, [int]$pf.window_samples)
+            $rspPerF = [math]::Round($t.rsp_ms / $nf, 2)
+            $pacePerF = [math]::Round($t.pace_ms / $nf, 2)
+            $vrEstPerF = [math]::Round([math]::Max(0.0, $pf.other_ms.avg - $rspPerF - $pacePerF), 2)
+            $insPerBlk = if ($t.dynarec_block_calls -gt 0) { [math]::Round($t.dynarec_native_calls / [double]$t.dynarec_block_calls, 2) } else { 0 }
+            $blkPerLoop = if ($t.dynarec_superloop_entries -gt 0) { [math]::Round($t.dynarec_block_calls / [double]$t.dynarec_superloop_entries, 2) } else { 0 }
+            Write-Host ("=== CPU / RSP / DYNAREC (dynarec={0}) ===" -f $st.core.dynarec_enabled)
+            Write-Host ("split_est/frame: vr4300~={0}ms rsp={1}ms ({2} calls/f) pace={3}ms" -f `
+                $vrEstPerF, $rspPerF, [math]::Round($t.rsp_calls / $nf, 0), $pacePerF)
+            Write-Host ("dynarec: native_insns={0} blocks={1} ({2} ins/blk, {3} blk/chain) compiles={4} cached={5} arena={6}KB flushes={7} rx2rw={8} miss_exits={9}" -f `
+                $t.dynarec_native_calls, $t.dynarec_block_calls, $insPerBlk, $blkPerLoop, `
+                $t.dynarec_compiled_blocks, $t.dynarec_cached_blocks, $t.dynarec_arena_kb, `
+                $t.dynarec_arena_flushes, $t.dynarec_rx_to_rw, $t.dynarec_miss_exits)
+        }
     }
     'logs' {
         $q = "file=$File"

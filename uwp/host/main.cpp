@@ -207,6 +207,26 @@ bool run_jit_smoke() {
     if (!freed) log("jit-smoke: FAIL step=VirtualFree gle=" + std::to_string(free_error));
     if (failed_step || !freed) return false;
     log("jit-smoke: PASS (ret=142)");
+
+    // Also probe the dual-view RW/RX section path (CreateFileMappingFromApp + MapViewOfFileFromApp).
+    HANDLE sec = CreateFileMappingFromApp(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE | SEC_COMMIT, 65536, nullptr);
+    if (!sec) {
+        log("jit-dualview: UNAVAILABLE step=CreateFileMappingFromApp gle=" + std::to_string(GetLastError()));
+    } else {
+        void* rw = MapViewOfFileFromApp(sec, FILE_MAP_ALL_ACCESS, 0, 0);
+        void* rx = rw ? MapViewOfFileFromApp(sec, FILE_MAP_EXECUTE | FILE_MAP_READ, 0, 0) : nullptr;
+        if (!rw || !rx) {
+            log("jit-dualview: UNAVAILABLE step=MapViewOfFileFromApp gle=" + std::to_string(GetLastError()));
+        } else {
+            std::memcpy(rw, code, sizeof(code));
+            using JitFunction = int (*)(int);
+            const int dv_ret = reinterpret_cast<JitFunction>(rx)(200);
+            log(std::string("jit-dualview: ") + (dv_ret == 242 ? "PASS (ret=242)" : "FAIL"));
+        }
+        if (rx) UnmapViewOfFile(rx);
+        if (rw) UnmapViewOfFile(rw);
+        CloseHandle(sec);
+    }
     return true;
 }
 }

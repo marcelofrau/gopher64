@@ -9,7 +9,7 @@
 
 ## OpenCode
 
-- OpenAI model assignments and the per-step routine are in `docs/xbox-port/24-opencode-agents-and-models.md`.
+- GitHub Copilot MAI model assignments and the per-step routine are in `docs/xbox-port/24-opencode-agents-and-models.md`.
 - Delegate only when the subtask saves substantial time or needs isolated evidence. Use concise prompts with exact scope and return format.
 - Project subagents:
   - `g64-scout`: lookups;

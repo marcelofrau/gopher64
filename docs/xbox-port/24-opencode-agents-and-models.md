@@ -8,7 +8,7 @@ The main session uses the user's selected model. [D-20](03-decisions.md#d-20) re
 | Lookup, builds, handoff, commits | `g64-scout`, `g64-builder`, `g64-scribe`, `g64-committer` | `github-copilot/mai-code-2-flash#low` | Follow bounded commands or record supplied facts. |
 | Log extraction | `g64-log-reader` | `github-copilot/mai-code-2-flash#medium` | Extract fixed evidence fields; main agent checks key lines. |
 | Prior art | `g64-researcher`, `port-researcher` | `github-copilot/mai-code-2#medium` | Find cited reference implementations; main agent checks sources. |
-| Fidelity and sync | `g64-fidelity`, `fidelity-reviewer`, `upstream-sync` | `openai/gpt-6.2-astra#high` | Assess cross-file regressions, incremental upstream drift and merge conflicts. |
+| Fidelity and sync | `g64-fidelity`, `fidelity-reviewer`, `upstream-sync` | `github-copilot/mai-code-2#medium` | Assess cross-file regressions, incremental upstream drift and merge conflicts. |
 
 ## Project subagents (`.opencode/agents/`)
 

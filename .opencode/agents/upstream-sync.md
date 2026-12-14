@@ -1,7 +1,7 @@
 ---
 description: Brings new gopher64/gopher64 upstream commits into the fork following docs/xbox-port/12-upstream-sync.md. It fast-forwards main, merges main into uwp/main, runs the checks and reports. Use when asked to "sync with upstream", "update the fork" or "bring upstream changes".
 mode: subagent
-model: openai/gpt-6.2-astra#high
+model: github-copilot/mai-code-2#medium
 temperature: 0
 permission:
   edit: allow

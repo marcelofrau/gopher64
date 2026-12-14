@@ -124,6 +124,16 @@ pub fn in_delay_slot_taken(device: &device::Device) -> bool {
 }
 
 pub fn run(device: &mut device::Device) -> u64 {
+    // UWP-PORT: x86_64 RSP basic-block dynarec fast path (D-29).
+    #[cfg(target_vendor = "uwp")]
+    if let Some(cycles) = crate::ui::uwp::dynarec::rsp_jit::try_run(device) {
+        return cycles;
+    }
+    #[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]
+    if let Some(cycles) = crate::ui::dynarec_tests::rsp_jit::try_run(device) {
+        return cycles;
+    }
+
     device.rsp.cpu.broken = false;
     device.rsp.cpu.cycle_counter = 0;
     device.rsp.cpu.running = true;

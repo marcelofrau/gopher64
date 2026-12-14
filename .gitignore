@@ -14,6 +14,7 @@ target/
 
 /target
 # UWP-PORT (D-02): generated build outputs, local links and VS solutions.
+/.env
 /out/
 /.uwp-vs/
 /.vs/

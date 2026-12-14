@@ -181,3 +181,488 @@ fn mismatch(field: &'static str, expected: String, actual: String) -> Option<Mis
         actual,
     })
 }
+
+fn step_interpreter_once(device: &mut device::Device) {
+    device.cpu.gpr[0] = 0;
+    let (cached, err);
+    (device.cpu.pc_phys, cached, err) =
+        device::memory::translate_address(device, device.cpu.pc, device::memory::AccessType::Read);
+    if err {
+        return;
+    }
+    if cached {
+        device::cache::icache_fetch(device, device.cpu.pc_phys);
+    } else {
+        let opcode = device.memory.memory_map_read[(device.cpu.pc_phys >> 16) as usize](
+            device,
+            device.cpu.pc_phys,
+            device::memory::AccessSize::Word,
+        );
+        device::cpu::decode_opcode(device, opcode)(device, opcode);
+    }
+    match device.cpu.branch_state.state {
+        device::cpu::State::Step => device.cpu.pc += 4,
+        device::cpu::State::Take => {
+            device.cpu.pc += 4;
+            device.cpu.branch_state.state = device::cpu::State::DelaySlotTaken;
+        }
+        device::cpu::State::NotTaken => {
+            device.cpu.pc += 4;
+            device.cpu.branch_state.state = device::cpu::State::DelaySlotNotTaken;
+        }
+        device::cpu::State::DelaySlotTaken => {
+            device.cpu.pc = device.cpu.branch_state.pc;
+            device.cpu.branch_state.state = device::cpu::State::Step;
+        }
+        device::cpu::State::DelaySlotNotTaken => {
+            device.cpu.pc += 4;
+            device.cpu.branch_state.state = device::cpu::State::Step;
+        }
+        device::cpu::State::Discard => {
+            device.cpu.pc += 8;
+            device.cpu.branch_state.state = device::cpu::State::Step;
+        }
+        device::cpu::State::Exception => device.cpu.branch_state.state = device::cpu::State::Step,
+    }
+    device::cop0::add_cycles(device, 1);
+    if device.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] > device.cpu.next_event_count {
+        device::events::trigger_event(device);
+    }
+}
+
+fn install_headless_mmio_stubs(dev: &mut device::Device) {
+    dev.memory.memory_map_read[0x0440_0000 >> 16] = |d, addr, _| {
+        device::cop0::add_cycles(d, 20);
+        d.vi.regs[((addr & 0xFFFF) >> 2) as usize]
+    };
+    dev.memory.memory_map_write[0x0440_0000 >> 16] = |d, addr, val, mask| {
+        let reg = ((addr & 0xFFFF) >> 2) as usize;
+        match reg {
+            4 => device::mi::clear_rcp_interrupt(d, device::mi::MI_INTR_VI),
+            6 => {
+                if d.vi.regs[reg] != val & mask {
+                    device::memory::masked_write_32(&mut d.vi.regs[reg], val, mask);
+                    device::vi::set_expected_refresh_rate(d);
+                    if device::events::get_event(d, device::events::EVENT_TYPE_VI).is_none() {
+                        device::events::create_event(d, device::events::EVENT_TYPE_VI, d.vi.delay);
+                    }
+                }
+            }
+            7 => {
+                if d.vi.regs[reg] != val & mask {
+                    device::memory::masked_write_32(&mut d.vi.regs[reg], val, mask);
+                    device::vi::set_expected_refresh_rate(d);
+                }
+            }
+            // Keep V_START <= V_INTR so vertical_interrupt_event never schedules EVENT_TYPE_UPDATE_SCREEN
+            10 => d.vi.regs[reg] = 0,
+            _ if reg < d.vi.regs.len() => {
+                device::memory::masked_write_32(&mut d.vi.regs[reg], val, mask);
+            }
+            _ => {}
+        }
+    };
+    dev.memory.memory_map_write[0x0450_0000 >> 16] = |d, addr, val, mask| {
+        let reg = ((addr & 0xFFFF) >> 2) as usize;
+        if reg == 3 {
+            device::mi::clear_rcp_interrupt(d, device::mi::MI_INTR_AI);
+        } else if reg < d.ai.regs.len() {
+            device::memory::masked_write_32(&mut d.ai.regs[reg], val, mask);
+        }
+    };
+    dev.memory.memory_map_write[0x0410_0000 >> 16] = |d, addr, val, mask| {
+        let reg = ((addr & 0xFFFF) >> 2) as usize;
+        if reg == 1 {
+            device::memory::masked_write_32(&mut d.rdp.regs_dpc[1], val & 0xFFFFF8, mask);
+            d.rdp.regs_dpc[2] = d.rdp.regs_dpc[1];
+            d.rdp.regs_dpc[3] &= !((1 << 10) | (1 << 5) | (1 << 6));
+            device::events::create_event(d, device::events::EVENT_TYPE_DP, 1000);
+        } else if reg == 3 {
+            if (val & mask) & (1 << 2) != 0 {
+                d.rdp.regs_dpc[3] &= !(1 << 1);
+                d.rdp.wait_frozen = false;
+            }
+            if (val & mask) & (1 << 3) != 0 {
+                d.rdp.regs_dpc[3] |= 1 << 1;
+            }
+        } else if reg < d.rdp.regs_dpc.len() {
+            device::memory::masked_write_32(&mut d.rdp.regs_dpc[reg], val, mask);
+        }
+    };
+}
+
+fn init_headless_rom_device(rom_contents: &[u8], with_jit: bool) -> Box<device::Device> {
+    let mut dev = device::Device::new(false);
+    device::cart::rom::init(&mut dev, rom_contents);
+    device::rdram::init(&mut dev);
+    device::mi::init(&mut dev);
+    device::pif::init(&mut dev);
+    device::memory::init(&mut dev);
+    install_headless_mmio_stubs(&mut dev);
+    device::cache::init(&mut dev);
+    device::rsp_interface::init(&mut dev);
+    device::rdp::init(&mut dev);
+    device::vi::init(&mut dev);
+    device::cpu::init(&mut dev);
+    if with_jit {
+        super::jit::install(&mut dev);
+    }
+    dev.cpu.running = true;
+    dev
+}
+
+#[test]
+#[ignore = "uses local GOPHER64_LOCKSTEP_ROM environment variable for headless boot verification"]
+fn headless_rom_boot_lockstep_matches_interpreter() {
+    let Ok(paths) = std::env::var("GOPHER64_LOCKSTEP_ROM") else {
+        return;
+    };
+    let budget: u64 = std::env::var("GOPHER64_LOCKSTEP_STEPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5_000_000);
+
+    super::jit::set_enabled(true);
+    for path in paths.split(';').filter(|p| !p.trim().is_empty()) {
+        let rom = device::get_rom_contents(&std::path::PathBuf::from(path.trim()))
+            .unwrap_or_else(|| panic!("failed to load ROM from GOPHER64_LOCKSTEP_ROM"));
+        super::jit::reset_counters();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            super::jit::clear_block_cache();
+            super::rsp_jit::clear_rsp_cache();
+        }
+        let mut expected = init_headless_rom_device(&rom, false);
+        let mut actual = init_headless_rom_device(&rom, true);
+        // Sync deterministic RNG/PIF state
+        actual.clone_state(&expected);
+        actual.cart.rom = rom.clone();
+        expected.cart.rom = rom;
+        // Re-apply headless MMIO stubs after clone_state
+        for (dev, with_jit) in [(&mut expected, false), (&mut actual, true)] {
+            device::memory::init(dev);
+            install_headless_mmio_stubs(dev);
+            device::cpu::map_instructions(dev);
+            device::cop0::map_instructions(dev);
+            device::cop1::map_instructions(dev);
+            device::cop2::map_instructions(dev);
+            device::rsp_cpu::map_instructions(dev);
+            dev.rsp.cpu.cop0_instrs[4] = |d, op| {
+                let rd = (op >> 11) & 0x1F;
+                let rt = ((op >> 16) & 0x1F) as usize;
+                let sp_cnt = device::rsp_interface::SP_REGS_COUNT as u32;
+                if rd == sp_cnt + 1 {
+                    let val = d.rsp.cpu.gpr[rt];
+                    device::memory::masked_write_32(
+                        &mut d.rdp.regs_dpc[1],
+                        val & 0xFFFFF8,
+                        u32::MAX,
+                    );
+                    d.rdp.regs_dpc[2] = d.rdp.regs_dpc[1];
+                    d.rdp.regs_dpc[3] &= !((1 << 10) | (1 << 5) | (1 << 6));
+                    device::events::create_event(d, device::events::EVENT_TYPE_DP, 1000);
+                } else if rd == sp_cnt + 3 {
+                    let w = d.rsp.cpu.gpr[rt];
+                    if w & (1 << 2) != 0 {
+                        d.rdp.regs_dpc[3] &= !(1 << 1);
+                        d.rdp.wait_frozen = false;
+                    }
+                    if w & (1 << 3) != 0 {
+                        d.rdp.regs_dpc[3] |= 1 << 1;
+                    }
+                } else {
+                    device::rsp_su_instructions::mtc0(d, op);
+                }
+            };
+            if with_jit {
+                super::jit::install(dev);
+            }
+            dev.cpu.running = true;
+        }
+
+        let mut retired_total: u64 = 0;
+        while retired_total < budget {
+            let entry_pc = actual.cpu.pc;
+            actual.cpu.gpr[0] = 0;
+            let (phys, cached, err) = device::memory::translate_address(
+                &mut actual,
+                entry_pc,
+                device::memory::AccessType::Read,
+            );
+            actual.cpu.pc_phys = phys;
+            if err {
+                step_interpreter_once(&mut expected);
+                retired_total += 1;
+            } else if cached {
+                let before = super::jit::native_calls();
+                if super::jit::run_cached_block(&mut actual, phys) {
+                    let delta = super::jit::native_calls() - before;
+                    assert!(delta > 0);
+                    for _ in 0..delta {
+                        step_interpreter_once(&mut expected);
+                    }
+                    retired_total += delta;
+                } else {
+                    device::cache::icache_fetch(&mut actual, phys);
+                    match actual.cpu.branch_state.state {
+                        device::cpu::State::Step => actual.cpu.pc += 4,
+                        device::cpu::State::Take => {
+                            actual.cpu.pc += 4;
+                            actual.cpu.branch_state.state = device::cpu::State::DelaySlotTaken;
+                        }
+                        device::cpu::State::NotTaken => {
+                            actual.cpu.pc += 4;
+                            actual.cpu.branch_state.state = device::cpu::State::DelaySlotNotTaken;
+                        }
+                        device::cpu::State::DelaySlotTaken => {
+                            actual.cpu.pc = actual.cpu.branch_state.pc;
+                            actual.cpu.branch_state.state = device::cpu::State::Step;
+                        }
+                        device::cpu::State::DelaySlotNotTaken => {
+                            actual.cpu.pc += 4;
+                            actual.cpu.branch_state.state = device::cpu::State::Step;
+                        }
+                        device::cpu::State::Discard => {
+                            actual.cpu.pc += 8;
+                            actual.cpu.branch_state.state = device::cpu::State::Step;
+                        }
+                        device::cpu::State::Exception => {
+                            actual.cpu.branch_state.state = device::cpu::State::Step;
+                        }
+                    }
+                    device::cop0::add_cycles(&mut actual, 1);
+                    if actual.cpu.cop0.regs[device::cop0::COP0_COUNT_REG]
+                        > actual.cpu.next_event_count
+                    {
+                        device::events::trigger_event(&mut actual);
+                    }
+                    step_interpreter_once(&mut expected);
+                    retired_total += 1;
+                }
+            } else {
+                let opcode = actual.memory.memory_map_read[(phys >> 16) as usize](
+                    &mut actual,
+                    phys,
+                    device::memory::AccessSize::Word,
+                );
+                device::cpu::decode_opcode(&actual, opcode)(&mut actual, opcode);
+                match actual.cpu.branch_state.state {
+                    device::cpu::State::Step => actual.cpu.pc += 4,
+                    device::cpu::State::Take => {
+                        actual.cpu.pc += 4;
+                        actual.cpu.branch_state.state = device::cpu::State::DelaySlotTaken;
+                    }
+                    device::cpu::State::NotTaken => {
+                        actual.cpu.pc += 4;
+                        actual.cpu.branch_state.state = device::cpu::State::DelaySlotNotTaken;
+                    }
+                    device::cpu::State::DelaySlotTaken => {
+                        actual.cpu.pc = actual.cpu.branch_state.pc;
+                        actual.cpu.branch_state.state = device::cpu::State::Step;
+                    }
+                    device::cpu::State::DelaySlotNotTaken => {
+                        actual.cpu.pc += 4;
+                        actual.cpu.branch_state.state = device::cpu::State::Step;
+                    }
+                    device::cpu::State::Discard => {
+                        actual.cpu.pc += 8;
+                        actual.cpu.branch_state.state = device::cpu::State::Step;
+                    }
+                    device::cpu::State::Exception => {
+                        actual.cpu.branch_state.state = device::cpu::State::Step;
+                    }
+                }
+                device::cop0::add_cycles(&mut actual, 1);
+                if actual.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] > actual.cpu.next_event_count
+                {
+                    device::events::trigger_event(&mut actual);
+                }
+                step_interpreter_once(&mut expected);
+                retired_total += 1;
+            }
+
+            if actual.cpu.pc != expected.cpu.pc
+                || actual.cpu.gpr != expected.cpu.gpr
+                || actual.cpu.cop0.regs != expected.cpu.cop0.regs
+                || actual.rsp.cpu.gpr != expected.rsp.cpu.gpr
+                || actual.rsp.regs2 != expected.rsp.regs2
+            {
+                if actual.rsp.cpu.gpr != expected.rsp.cpu.gpr
+                    || actual.rsp.regs2 != expected.rsp.regs2
+                {
+                    panic!(
+                        "LOCKSTEP RSP MISMATCH after retired={retired_total}: actual_sp_pc=0x{:03x} expected_sp_pc=0x{:03x} actual_gpr={:08x?} expected_gpr={:08x?}",
+                        actual.rsp.regs2[0],
+                        expected.rsp.regs2[0],
+                        actual.rsp.cpu.gpr,
+                        expected.rsp.cpu.gpr,
+                    );
+                }
+                let line_idx = ((phys >> 5) & 0x1FF) as usize;
+                let words = actual.memory.icache[line_idx].words;
+                for r in 0..32 {
+                    if actual.cpu.gpr[r] != expected.cpu.gpr[r] {
+                        panic!(
+                            "LOCKSTEP GPR[{r}] MISMATCH after retired={retired_total} entry_pc=0x{entry_pc:016x} phys=0x{phys:08x} words={words:08x?}: actual=0x{:016x} expected=0x{:016x} actual_pc=0x{:016x} expected_pc=0x{:016x}",
+                            actual.cpu.gpr[r], expected.cpu.gpr[r], actual.cpu.pc, expected.cpu.pc
+                        );
+                    }
+                }
+                panic!(
+                    "LOCKSTEP PC/COP0 MISMATCH after retired={retired_total} entry_pc=0x{entry_pc:016x} phys=0x{phys:08x} words={words:08x?}: actual_pc=0x{:016x} expected_pc=0x{:016x} actual_count={} expected_count={}",
+                    actual.cpu.pc,
+                    expected.cpu.pc,
+                    actual.cpu.cop0.regs[device::cop0::COP0_COUNT_REG],
+                    expected.cpu.cop0.regs[device::cop0::COP0_COUNT_REG],
+                );
+            }
+        }
+        println!(
+            "LOCKSTEP PASS ({path}: {retired_total} instructions, native_calls={}, block_calls={}, compiled_blocks={}, rsp_runs={}, rsp_compiles={})",
+            super::jit::native_calls(),
+            super::jit::block_calls(),
+            super::jit::compiled_blocks(),
+            super::rsp_jit::rsp_jit_runs(),
+            super::rsp_jit::compiled_rsp_blocks(),
+        );
+    }
+}
+
+fn step_advance_pc_and_event(d: &mut device::Device) {
+    match d.cpu.branch_state.state {
+        device::cpu::State::Step => d.cpu.pc += 4,
+        device::cpu::State::Take => {
+            d.cpu.pc += 4;
+            d.cpu.branch_state.state = device::cpu::State::DelaySlotTaken;
+        }
+        device::cpu::State::NotTaken => {
+            d.cpu.pc += 4;
+            d.cpu.branch_state.state = device::cpu::State::DelaySlotNotTaken;
+        }
+        device::cpu::State::DelaySlotTaken => {
+            d.cpu.pc = d.cpu.branch_state.pc;
+            d.cpu.branch_state.state = device::cpu::State::Step;
+        }
+        device::cpu::State::DelaySlotNotTaken => {
+            d.cpu.pc += 4;
+            d.cpu.branch_state.state = device::cpu::State::Step;
+        }
+        device::cpu::State::Discard => {
+            d.cpu.pc += 8;
+            d.cpu.branch_state.state = device::cpu::State::Step;
+        }
+        device::cpu::State::Exception => d.cpu.branch_state.state = device::cpu::State::Step,
+    }
+    device::cop0::add_cycles(d, 1);
+    if d.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] > d.cpu.next_event_count {
+        device::events::trigger_event(d);
+    }
+}
+
+#[test]
+#[ignore = "uses GOPHER64_LOCKSTEP_ROM for head-to-head Release dynarec vs interpreter timing"]
+fn headless_rom_speed_bench() {
+    let paths = std::env::var("GOPHER64_LOCKSTEP_ROM").expect("set GOPHER64_LOCKSTEP_ROM");
+    let warmup_cycles: u64 = 281_250_000; // ~6s emulated warmup past boot + title-screen code load
+    let bench_cycles: u64 = 281_250_000; // ~6s steady-state emulated gameplay (~360 VIs)
+
+    for path in paths.split(';').filter(|p| !p.trim().is_empty()) {
+        let rom = device::get_rom_contents(&std::path::PathBuf::from(path.trim()))
+            .expect("failed to load ROM");
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            super::jit::clear_block_cache();
+            super::rsp_jit::clear_rsp_cache();
+        }
+
+        let mut jit_ms = 0.0f64;
+        let mut interp_ms = 0.0f64;
+        let mut jit_compiles = 0u64;
+        let mut jit_native = 0u64;
+        let mut jit_blocks = 0u64;
+
+        for use_jit in [true, false] {
+            super::jit::set_enabled(use_jit);
+            let mut dev = init_headless_rom_device(&rom, use_jit);
+            dev.rsp.cpu.cop0_instrs[4] = |d, op| {
+                let rd = (op >> 11) & 0x1F;
+                let rt = ((op >> 16) & 0x1F) as usize;
+                let sp_cnt = device::rsp_interface::SP_REGS_COUNT as u32;
+                if rd == sp_cnt + 1 {
+                    let val = d.rsp.cpu.gpr[rt];
+                    device::memory::masked_write_32(
+                        &mut d.rdp.regs_dpc[1],
+                        val & 0xFFFFF8,
+                        u32::MAX,
+                    );
+                    d.rdp.regs_dpc[2] = d.rdp.regs_dpc[1];
+                    d.rdp.regs_dpc[3] &= !((1 << 10) | (1 << 5) | (1 << 6));
+                    device::events::create_event(d, device::events::EVENT_TYPE_DP, 1000);
+                } else if rd == sp_cnt + 3 {
+                    let w = d.rsp.cpu.gpr[rt];
+                    if w & (1 << 2) != 0 {
+                        d.rdp.regs_dpc[3] &= !(1 << 1);
+                        d.rdp.wait_frozen = false;
+                    }
+                    if w & (1 << 3) != 0 {
+                        d.rdp.regs_dpc[3] |= 1 << 1;
+                    }
+                } else {
+                    device::rsp_su_instructions::mtc0(d, op);
+                }
+            };
+            dev.cpu.running = true;
+
+            let run_until = |d: &mut device::Device, target_count: u64, jit_on: bool| {
+                while d.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] < target_count {
+                    d.cpu.gpr[0] = 0;
+                    let (phys, cached, err) = device::memory::translate_address(
+                        d,
+                        d.cpu.pc,
+                        device::memory::AccessType::Read,
+                    );
+                    d.cpu.pc_phys = phys;
+                    if err {
+                        d.cpu.branch_state.state = device::cpu::State::Step;
+                        device::cop0::add_cycles(d, 1);
+                    } else if cached {
+                        if jit_on && super::jit::run_cached_block(d, phys) {
+                            continue;
+                        }
+                        device::cache::icache_fetch(d, phys);
+                        step_advance_pc_and_event(d);
+                    } else {
+                        let opcode = d.memory.memory_map_read[(phys >> 16) as usize](
+                            d,
+                            phys,
+                            device::memory::AccessSize::Word,
+                        );
+                        device::cpu::decode_opcode(d, opcode)(d, opcode);
+                        step_advance_pc_and_event(d);
+                    }
+                }
+            };
+
+            let start_c = dev.cpu.cop0.regs[device::cop0::COP0_COUNT_REG];
+            run_until(&mut dev, start_c + warmup_cycles, use_jit);
+            super::jit::reset_counters();
+            let t0 = std::time::Instant::now();
+            let mid_c = dev.cpu.cop0.regs[device::cop0::COP0_COUNT_REG];
+            run_until(&mut dev, mid_c + bench_cycles, use_jit);
+            let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+            if use_jit {
+                jit_ms = elapsed;
+                jit_compiles = super::jit::compiled_blocks();
+                jit_native = super::jit::native_calls();
+                jit_blocks = super::jit::block_calls();
+            } else {
+                interp_ms = elapsed;
+            }
+        }
+        println!(
+            "BENCH ({path}): interp={interp_ms:.1}ms vs jit={jit_ms:.1}ms -> speedup={:.2}x | steady_compiles={jit_compiles} native={jit_native} blocks={jit_blocks} ({:.2} ins/blk)",
+            interp_ms / jit_ms,
+            jit_native as f64 / jit_blocks.max(1) as f64
+        );
+    }
+}

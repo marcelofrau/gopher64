@@ -131,6 +131,11 @@ pub fn write_mem(device: &mut device::Device, address: u64, value: u32, _mask: u
         device.rsp.cpu.instructions[(masked_address & 0xFFF) / 4].func =
             device::rsp_cpu::decode_opcode(device, data);
         device.rsp.cpu.instructions[(masked_address & 0xFFF) / 4].opcode = data;
+        // UWP-PORT: notify RSP block dynarec of IMEM modification (D-29).
+        #[cfg(target_vendor = "uwp")]
+        crate::ui::uwp::dynarec::rsp_jit::notify_imem_write();
+        #[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]
+        crate::ui::dynarec_tests::rsp_jit::notify_imem_write();
     }
 
     // SH/SB are broken: They overwrite the whole 32 bit, filling everything that isn't written with zeroes
@@ -202,6 +207,15 @@ fn do_dma(device: &mut device::Device, dma: RspDma) {
             }
             dram_addr += skip;
             j += 1;
+        }
+        // UWP-PORT: notify RSP block dynarec once per IMEM DMA transfer (D-29).
+        #[cfg(target_vendor = "uwp")]
+        if offset != 0 {
+            crate::ui::uwp::dynarec::rsp_jit::notify_imem_write();
+        }
+        #[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]
+        if offset != 0 {
+            crate::ui::dynarec_tests::rsp_jit::notify_imem_write();
         }
     }
     device.rsp.regs[SP_MEM_ADDR_REG] = (mem_addr & 0xfff) + (dma.memaddr & 0x1000);
@@ -473,10 +487,8 @@ fn do_task(device: &mut device::Device) {
     } else {
         // UWP-PORT: temporary 0c RSP wall-time hook for Xbox timing evidence (D-21).
         #[cfg(target_vendor = "uwp")]
-        let rsp_started = std::time::Instant::now();
+        let _rsp_scope = crate::ui::uwp::diag::begin_rsp_scope();
         let timer = device::rsp_cpu::run(device);
-        #[cfg(target_vendor = "uwp")]
-        crate::ui::uwp::diag::record_rsp_wall_ns(rsp_started.elapsed());
 
         device::events::create_event(device, device::events::EVENT_TYPE_SP, timer)
     }

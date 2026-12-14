@@ -38,6 +38,12 @@ extern "C" uint64_t g64_uwp_dynarec_native_calls();
 extern "C" uint64_t g64_uwp_dynarec_fallback_calls();
 extern "C" uint64_t g64_uwp_dynarec_block_calls();
 extern "C" uint64_t g64_uwp_dynarec_compiled_blocks();
+extern "C" uint64_t g64_uwp_dynarec_superloop_entries();
+extern "C" uint64_t g64_uwp_dynarec_miss_exits();
+extern "C" uint64_t g64_uwp_dynarec_cached_blocks();
+extern "C" uint64_t g64_uwp_dynarec_arena_kb();
+extern "C" uint64_t g64_uwp_dynarec_arena_flushes();
+extern "C" uint64_t g64_uwp_dynarec_rx_to_rw();
 
 namespace {
 std::atomic<uint64_t> frame_count{0};
@@ -1459,6 +1465,12 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
   const uint64_t dynarec_fallback_calls = g64_uwp_dynarec_fallback_calls();
   const uint64_t dynarec_block_calls = g64_uwp_dynarec_block_calls();
   const uint64_t dynarec_compiled_blocks = g64_uwp_dynarec_compiled_blocks();
+  const uint64_t dynarec_superloop_entries = g64_uwp_dynarec_superloop_entries();
+  const uint64_t dynarec_miss_exits = g64_uwp_dynarec_miss_exits();
+  const uint64_t dynarec_cached_blocks = g64_uwp_dynarec_cached_blocks();
+  const uint64_t dynarec_arena_kb = g64_uwp_dynarec_arena_kb();
+  const uint64_t dynarec_arena_flushes = g64_uwp_dynarec_arena_flushes();
+  const uint64_t dynarec_rx_to_rw = g64_uwp_dynarec_rx_to_rw();
   const double rsp_ms = double(rsp_ns) / 1000000.0;
   const double pace_ms = double(pace_ns) / 1000000.0;
 
@@ -1481,7 +1493,9 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       "\"rdp_cmds_per_frame_avg\":%.1f,\"rdp_syncs_per_frame_avg\":%.1f,"
       "\"dominant_stage\":\"%s\","
       "\"timing\":{\"rsp_ms\":%.3f,\"rsp_calls\":%llu,\"pace_ms\":%.3f,\"pace_calls\":%llu,"
-      "\"dynarec_native_calls\":%llu,\"dynarec_fallback_calls\":%llu,\"dynarec_block_calls\":%llu,\"dynarec_compiled_blocks\":%llu},"
+      "\"dynarec_native_calls\":%llu,\"dynarec_fallback_calls\":%llu,\"dynarec_block_calls\":%llu,\"dynarec_compiled_blocks\":%llu,"
+      "\"dynarec_superloop_entries\":%llu,\"dynarec_miss_exits\":%llu,\"dynarec_cached_blocks\":%llu,"
+      "\"dynarec_arena_kb\":%llu,\"dynarec_arena_flushes\":%llu,\"dynarec_rx_to_rw\":%llu},"
       "\"frame_ms\":{\"avg\":%.2f,\"min\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
       "\"scanout_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
       "\"blit_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
@@ -1495,6 +1509,9 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       rsp_ms, (unsigned long long)rsp_calls, pace_ms, (unsigned long long)pace_calls,
       (unsigned long long)dynarec_native_calls, (unsigned long long)dynarec_fallback_calls,
       (unsigned long long)dynarec_block_calls, (unsigned long long)dynarec_compiled_blocks,
+      (unsigned long long)dynarec_superloop_entries, (unsigned long long)dynarec_miss_exits,
+      (unsigned long long)dynarec_cached_blocks, (unsigned long long)dynarec_arena_kb,
+      (unsigned long long)dynarec_arena_flushes, (unsigned long long)dynarec_rx_to_rw,
       st_f.avg, st_f.min_v, st_f.p50, st_f.p95, st_f.max_v,
       st_s.avg, st_s.p50, st_s.p95, st_s.max_v,
       st_b.avg, st_b.p50, st_b.p95, st_b.max_v,

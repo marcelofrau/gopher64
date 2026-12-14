@@ -1,7 +1,7 @@
 ---
 description: Reviews uwp/* changes against fork fidelity rules. Use once before a milestone commit or PR to uwp/main, and after an upstream sync merge.
 mode: subagent
-model: openai/gpt-6.2-astra#high
+model: github-copilot/mai-code-2#medium
 temperature: 0
 permission:
   edit: deny

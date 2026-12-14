@@ -45,6 +45,11 @@ pub fn icache_fill(device: &mut device::Device, line_index: usize, phys_address:
 
     device.memory.icache[line_index].valid = true;
     device.memory.icache[line_index].tag = (phys_address & !0xFFF) as u32;
+    // UWP-PORT: notify VR4300 dynarec of I-Cache line refill (D-29).
+    #[cfg(target_vendor = "uwp")]
+    crate::ui::uwp::dynarec::jit::notify_icache_line(line_index);
+    #[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]
+    crate::ui::dynarec_tests::jit::notify_icache_line(line_index);
     let cache_address = ((device.memory.icache[line_index].tag
         | (device.memory.icache[line_index].index) as u32)
         & 0x1ffffffc) as u64;

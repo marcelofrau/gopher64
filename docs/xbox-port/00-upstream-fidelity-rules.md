@@ -127,7 +127,7 @@ instead of `--stat`. Use the same path exclusions for incremental comparisons.
 
 **Historical baseline (2026-12-11, local `main...uwp/main`):** 18 upstream-owned files; 1,166 insertions and 104 deletions (1,270 changed lines). The old 400-line ceiling was exceeded and the 20-file ceiling was nearly exhausted; neither is a pass/fail gate. [D-19](03-decisions.md#d-19) records why.
 
-**Current stage-2 baseline (2026-12-13, proposed `uwp/main` after commit):** 20 upstream-owned files; 1,188 insertions and 104 deletions (1,292 changed lines). The 0c timing hooks add `src/device/rsp_interface.rs` and expand `src/device/vi.rs`; D-22 adds a desktop test-module seam in `src/ui.rs`; D-23/D-26/D-27 add eight UWP-gated lines in `src/device/cpu.rs`.
+**Current baseline (2026-12-14, `uwp/main`):** 22 upstream-owned files; 1,216 insertions and 104 deletions (1,320 changed lines). Relative to the 2026-12-13 baseline (20 files, +1,188 / -104), D-29 adds I-Cache refill notification in `src/device/cache.rs` (+5 / -0), RSP block-dynarec delegation in `src/device/rsp_cpu.rs` (+10 / -0), IMEM write notifications + `begin_rsp_scope` cleanup in `src/device/rsp_interface.rs` (+12 / -0 net), `/.env` exclusion in `.gitignore` (+1 / -0), and `pub(crate)` visibility on the D-22 test-only oracle seam in `src/ui.rs` (+1 / -1).
 
 For **every proposed change**, measure both the cumulative R10 result and the incremental upstream-owned files and added/deleted lines against the pre-change commit. Review each new hunk for necessity, positive UWP gating, marker, delegation, desktop/Android parity, and upstream sync risk; update the inventory when a hook changes. A growing diff is not automatically acceptable: first reuse an existing port-owned seam or remove obsolete hooks. If a new change cannot meet R1–R9 or R11, stop for a specific decision record **before** editing; do not hide it in the historical baseline. The reviewer reports the incremental delta and any violations, not a failure solely because the baseline is over the old limit.
 
@@ -141,28 +141,30 @@ The repo must build and work the same on any machine with the workspace layout `
 - Files that must contain absolute paths (Cargo `links` overrides in `.cargo/uwp-links.toml`, CMake caches, `out/`) are **generated** by scripts and **git-ignored**.
 - Check: `git grep -nE '[A-Za-z]:[\\/]'` over port-owned files must return nothing except console-side examples (e.g. `E:\gopher64` drive probes) and documentation of standard install locations via environment variables.
 
-## Upstream-file inventory (R10 current baseline, 2026-12-13)
+## Upstream-file inventory (R10 current baseline, 2026-12-14)
 
 Every file below differs from `main`. Counts are insertions/deletions from `git diff --numstat main...uwp/main` with R10 exclusions; update the relevant row after each change. These counts include existing exceptions, not just clean hooks. Port-owned files, including `Gopher64UWP.slnx`, are excluded.
 
 | Upstream-owned file | UWP purpose / exception | + / − |
 |---|---|---:|
 | `.cargo/config.toml` | UWP compiler target (D-05, D-14) | 10 / 0 |
-| `.gitignore` | Generated output exclusions (D-02) | 6 / 0 |
+| `.gitignore` | Generated output and local `.env` exclusions (D-02, D-29) | 7 / 0 |
 | `Cargo.toml` | UWP dependency tables (D-05, D-09, D-11, D-15) | 30 / 9 |
 | `build.rs` | UWP native build, Dozen and XAudio2 (D-02, D-07, D-08, D-14) | 99 / 12 |
 | `parallel-rdp/interface.cpp` | Dozen, scanout, OSD and probes (D-02, D-04, D-07, D-12, D-18) | 355 / 1 |
 | `parallel-rdp/interface.hpp` | UWP scanout API (D-07) | 4 / 0 |
 | `parallel-rdp/wsi_platform.cpp` | CoreWindow WSI (D-07, D-18) | 46 / 0 |
 | `src/device.rs` | UWP run/resume and ROM-error handling; non-gated exception below (D-07, D-10, D-14) | 228 / 33 |
-| `src/device/cpu.rs` | Native safe-ALU handler installation plus cached-line fusion (D-23, D-26, D-27) | 8 / 0 |
+| `src/device/cache.rs` | VR4300 dynarec I-Cache line refill notification + PC oracle test seam (D-22, D-29) | 5 / 0 |
+| `src/device/cpu.rs` | Native safe-ALU handler installation plus cached block runner (D-23, D-26, D-27, D-28) | 8 / 0 |
 | `src/device/rdram.rs` | Aligned RDRAM; non-gated exception below | 146 / 8 |
-| `src/device/rsp_interface.rs` | UWP timing scope for 0c diagnostics (D-21) | 5 / 0 |
+| `src/device/rsp_cpu.rs` | RSP x86_64 block dynarec fast-path delegation + PC oracle test seam (D-22, D-29) | 10 / 0 |
+| `src/device/rsp_interface.rs` | UWP 0c timing scope + RSP dynarec IMEM write notifications (D-21, D-22, D-29) | 17 / 0 |
 | `src/device/vi.rs` | UWP pacing, VI counter and 0c timing scope (D-07, D-21) | 14 / 0 |
 | `src/lib.rs` | UWP entry/netplay gating (D-02, D-09) | 20 / 1 |
 | `src/retroachievements.rs` | Discord gating (D-09) | 19 / 0 |
 | `src/savestates.rs` | In-RAM menu Resume (D-14) | 21 / 0 |
-| `src/ui.rs` | UWP platform, dirs, audio handle and desktop-only oracle test hook (D-04, D-08, D-10, D-11, D-22) | 20 / 1 |
+| `src/ui.rs` | UWP platform, dirs, audio handle and desktop-only oracle test hook (D-04, D-08, D-10, D-11, D-22, D-29) | 20 / 1 |
 | `src/ui/audio.rs` | XAudio2 shim selection (D-08) | 32 / 24 |
 | `src/ui/config.rs` | UWP scaling filter and write errors (D-02, D-10) | 44 / 8 |
 | `src/ui/input.rs` | Gamepad delegates (D-04) | 15 / 0 |

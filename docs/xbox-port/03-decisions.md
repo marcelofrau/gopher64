@@ -438,3 +438,18 @@ Surface: `VK_KHR_surface` + `VK_KHR_win32_surface`, `vkCreateWin32SurfaceKHR` wi
 **Alternatives.** Translate memory/CP0 fully into x64 (larger TLB/cache risk before differential proof); link target blocks now (requires cache validation and indirect target handling); continue only per-instruction handlers (already measured no useful gain).
 
 **Consequences.** Generated blocks remove the Rust CPU dispatch loop for 2–8 supported instructions. `lw/sw` and COP0 still call authoritative existing logic, so this is a block-dispatch gain rather than a complete memory recompiler. Cross-line compilation, block linking, FPU/COP1 and unrelated CP0 operations remain interpreted. Invalid cache words replace the old block; unknown opcodes fall back without partial native state.
+
+---
+
+<a id="d-29"></a>
+## D-29 — Dual-view RW/RX arena, direct RW block linking, and RSP x86_64 block dynarec
+
+**Context.** Retail Xbox testing of D-28 exposed three concrete limits on Cruis'n USA: (1) AppContainer HVCI blocks single-view RWX and retail Xbox rejects `VirtualProtectFromApp(PAGE_EXECUTE_READ -> PAGE_READWRITE)`, so chunked W^X arenas hit capacity flushes; (2) VR4300 superloop transitions still paid Rust return/hash/prologue overhead on static branches and `jr $ra`; and (3) `rsp_cpu::run` spent `9.37 ms/frame` (~55% of CPU+RSP time) in its function-pointer interpreter across ~6,000 DMA bursts/frame.
+
+**Decision.**
+1. **Dual-view RW/RX code arena (`src/ui/uwp/dynarec/arena.rs`):** adopt the proven `../dosbox-pure-uwp` (`a2fdf8d`) dual-mapping pattern under `rescap:codeGeneration`: create one `PAGE_EXECUTE_READWRITE | SEC_COMMIT` file mapping (`128 MiB` for VR4300, `32 MiB` for RSP) and map separate RW (`FILE_MAP_ALL_ACCESS`, omitting `SECTION_MAP_EXECUTE_EXPLICIT`) and RX (`FILE_MAP_EXECUTE | FILE_MAP_READ`) views, retaining chunked W^X as an automatic fallback.
+2. **VR4300 expansion + direct RW linking (`emit_x64.rs`, `jit.rs`, `src/device/cache.rs`):** expand inline x86_64 coverage (64-bit ALU/shifts, inline KSEG0 DCache loads/stores, inline single-precision COP1 SSE2, inline `mfc0`/`mtc0 Status`, register-pinned `COP0_COUNT`, multi-line blocks with `epoch`-guarded 1-line/multi-line slots), patch static/conditional/fallthrough `jmp rel32` edges in-place through the RW view (`patch_rel32`) with same-line zero-load entry and a 1-branch cross-line signature guard (`notify_icache_line` in `cache.rs`), and add a 1,024-entry KSEG0 `jr_cache` for native `jr`/`jalr` dispatch.
+3. **RSP x86_64 basic-block dynarec (`rsp_jit.rs`, `src/device/rsp_cpu.rs`, `src/device/rsp_interface.rs`):** add a UWP-gated `rsp_jit::try_run` fast path over the fixed 4 KiB RSP IMEM (1,024 slots, 4-way per-PC opcode-span cache guarded by `notify_imem_write`, compile-time 2-bit dual-issue cycle table, inline x86_64 scalar SU/DMEM/branches, and inline SSE2/SSSE3/SSE4.1 hot LWC2/SWC2 and VU vector instructions), controlled by the same live `/mode?dynarec=0|1` kill switch.
+4. **Test-only PC oracle seam extension (extends D-22):** `cache.rs`, `rsp_cpu.rs`, and `rsp_interface.rs` mirror their UWP hooks with `#[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]` calls into `crate::ui::dynarec_tests` so desktop `cargo test` locksteps both VR4300 and RSP dynarecs simultaneously against the pure interpreters without affecting non-test desktop/Android builds.
+
+**Consequences.** Verified across 47 unit tests and 300M+ instructions of 6-ROM differential lockstep with zero divergences. On retail Xbox (`Cruis'n USA` main track), `dynarec_rx_to_rw=3` and `arena_flushes=0` are confirmed, `rsp_ms` dropped from `9.37 ms/frame` to `4.64 ms/frame`, and speed rose from `35.2–40.5 VI/s` to `48.5–55.1 VI/s` (`19.57 ms` avg frame).

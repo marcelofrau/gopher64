@@ -1,7 +1,7 @@
 ---
 description: Cheap pre-commit check of a gopher64 diff against the fork fidelity rules (docs/xbox-port/00-upstream-fidelity-rules.md) - gated UWP-PORT hooks, no upstream churn, submodules untouched, no absolute paths, budget, hook inventory, commit identity. Read-only and advisory.
 mode: subagent
-model: openai/gpt-6.2-astra#high
+model: github-copilot/mai-code-2#medium
 steps: 30
 permissions:
   - action: edit

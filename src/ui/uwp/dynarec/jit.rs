@@ -1,11 +1,43 @@
+// UWP-PORT: VR4300 x86_64 multi-line block cache, superloop dispatcher, and telemetry. (D-23, D-26, D-27, D-28)
+
 use crate::device;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+use super::arena::{CodeArena, SinglePageCode};
+#[cfg(all(target_vendor = "uwp", target_os = "windows", target_arch = "x86_64"))]
+use super::arena::{arena_flushes, arena_kb, rx_to_rw_state};
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+use super::emit_x64::{
+    EmitLineGuard, FLAG_DELAY_INLINE_DONE, FLAG_LINK_BAIL, FLAG_PC_DIRECT, FLAG_SAVESTATE_LOADED,
+    FLAG_STOP_CHAIN, RETIRED_MASK, emit_block, supported,
+};
 
 static ENABLED: AtomicBool = AtomicBool::new(cfg!(target_vendor = "uwp"));
 static NATIVE_CALLS: AtomicU64 = AtomicU64::new(0);
 static FALLBACK_CALLS: AtomicU64 = AtomicU64::new(0);
 static BLOCK_CALLS: AtomicU64 = AtomicU64::new(0);
+static SUPERLOOP_ENTRIES: AtomicU64 = AtomicU64::new(0);
+static MISS_EXITS: AtomicU64 = AtomicU64::new(0);
 static COMPILED_BLOCKS: AtomicU64 = AtomicU64::new(0);
+static CACHED_BLOCKS: AtomicU64 = AtomicU64::new(0);
+static ICACHE_ANY_DIRTY: AtomicBool = AtomicBool::new(true);
+static ICACHE_DIRTY_MASK: [AtomicU64; 8] = [const { AtomicU64::new(u64::MAX) }; 8];
+
+#[inline]
+pub fn notify_icache_line(line_index: usize) {
+    let idx = line_index & 0x1FF;
+    ICACHE_DIRTY_MASK[idx >> 6].fetch_or(1u64 << (idx & 63), Ordering::Relaxed);
+    ICACHE_ANY_DIRTY.store(true, Ordering::Relaxed);
+}
+
+#[inline]
+fn mark_all_icache_dirty() {
+    for m in &ICACHE_DIRTY_MASK {
+        m.store(u64::MAX, Ordering::Relaxed);
+    }
+    ICACHE_ANY_DIRTY.store(true, Ordering::Relaxed);
+}
 
 pub fn set_enabled(enabled: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
@@ -13,6 +45,11 @@ pub fn set_enabled(enabled: bool) {
 
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub(super) fn is_active_for(device: &device::Device) -> bool {
+    enabled() && std::ptr::fn_addr_eq(device.cpu.instrs[13], ori as fn(&mut device::Device, u32))
 }
 
 pub fn native_calls() -> u64 {
@@ -23,12 +60,12 @@ pub fn fallback_calls() -> u64 {
     FALLBACK_CALLS.load(Ordering::Relaxed)
 }
 
-#[cfg(target_vendor = "uwp")]
+#[cfg(any(target_vendor = "uwp", test))]
 pub fn block_calls() -> u64 {
     BLOCK_CALLS.load(Ordering::Relaxed)
 }
 
-#[cfg(target_vendor = "uwp")]
+#[cfg(any(target_vendor = "uwp", test))]
 pub fn compiled_blocks() -> u64 {
     COMPILED_BLOCKS.load(Ordering::Relaxed)
 }
@@ -37,7 +74,21 @@ pub fn reset_counters() {
     NATIVE_CALLS.store(0, Ordering::Relaxed);
     FALLBACK_CALLS.store(0, Ordering::Relaxed);
     BLOCK_CALLS.store(0, Ordering::Relaxed);
+    SUPERLOOP_ENTRIES.store(0, Ordering::Relaxed);
+    MISS_EXITS.store(0, Ordering::Relaxed);
     COMPILED_BLOCKS.store(0, Ordering::Relaxed);
+}
+
+#[cfg(target_vendor = "uwp")]
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_dynarec_set_enabled(enabled: u8) {
+    set_enabled(enabled != 0);
+}
+
+#[cfg(target_vendor = "uwp")]
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_dynarec_enabled() -> u8 {
+    u8::from(enabled())
 }
 
 #[cfg(target_vendor = "uwp")]
@@ -64,13 +115,49 @@ pub extern "C" fn g64_uwp_dynarec_compiled_blocks() -> u64 {
     compiled_blocks()
 }
 
+#[cfg(target_vendor = "uwp")]
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_dynarec_superloop_entries() -> u64 {
+    SUPERLOOP_ENTRIES.load(Ordering::Relaxed)
+}
+
+#[cfg(target_vendor = "uwp")]
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_dynarec_miss_exits() -> u64 {
+    MISS_EXITS.load(Ordering::Relaxed)
+}
+
+#[cfg(target_vendor = "uwp")]
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_dynarec_cached_blocks() -> u64 {
+    CACHED_BLOCKS.load(Ordering::Relaxed)
+}
+
+#[cfg(all(target_vendor = "uwp", target_os = "windows", target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_dynarec_arena_kb() -> u64 {
+    arena_kb()
+}
+
+#[cfg(all(target_vendor = "uwp", target_os = "windows", target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_dynarec_arena_flushes() -> u64 {
+    arena_flushes()
+}
+
+#[cfg(all(target_vendor = "uwp", target_os = "windows", target_arch = "x86_64"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_dynarec_rx_to_rw() -> u64 {
+    rx_to_rw_state()
+}
+
 pub fn run_cached_block(device: &mut device::Device, phys_address: u64) -> bool {
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
         if !enabled() || device.cpu.branch_state.state != device::cpu::State::Step {
             return false;
         }
-        run_cached_alu_block(device, phys_address)
+        run_cached_superloop(device, phys_address)
     }
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     {
@@ -80,222 +167,897 @@ pub fn run_cached_block(device: &mut device::Device, phys_address: u64) -> bool 
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn run_cached_alu_block(device: &mut device::Device, phys_address: u64) -> bool {
-    use device::cache::{icache_fill, icache_hit};
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct JrCacheEntry {
+    pub vpc: u64,
+    pub target_rx: usize,
+}
 
-    let line_index = ((phys_address >> 5) & 0x1FF) as usize;
-    if !icache_hit(device, line_index, phys_address) {
-        icache_fill(device, line_index, phys_address);
-    }
-    let first = ((phys_address >> 2) & 7) as usize;
-    let words = device.memory.icache[line_index].words;
-    let block_pc = device.cpu.pc;
-    let Some(handler) = cached_block(block_pc, phys_address, first, words) else {
-        return false;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+impl JrCacheEntry {
+    const EMPTY: Self = Self {
+        vpc: u64::MAX,
+        target_rx: 0,
     };
-    let retired = unsafe { handler(std::ptr::from_mut(device)) };
-    if retired == 0 {
-        return false;
-    }
-    NATIVE_CALLS.fetch_add(retired, Ordering::Relaxed);
-    BLOCK_CALLS.fetch_add(1, Ordering::Relaxed);
-    finish_block(device, block_pc, phys_address, retired as usize);
-    true
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn finish_block(device: &mut device::Device, block_pc: u64, block_phys: u64, retired: usize) {
-    use device::cpu::State;
-
-    device.cpu.pc_phys = block_phys + retired.saturating_sub(1) as u64 * 4;
-    match device.cpu.branch_state.state {
-        State::Step => device.cpu.pc = block_pc + retired as u64 * 4,
-        State::Take => {
-            device.cpu.pc += 4;
-            device.cpu.branch_state.state = State::DelaySlotTaken;
-        }
-        State::NotTaken => {
-            device.cpu.pc += 4;
-            device.cpu.branch_state.state = State::DelaySlotNotTaken;
-        }
-        State::DelaySlotTaken => {
-            device.cpu.pc = device.cpu.branch_state.pc;
-            device.cpu.branch_state.state = State::Step;
-        }
-        State::DelaySlotNotTaken => {
-            device.cpu.pc += 4;
-            device.cpu.branch_state.state = State::Step;
-        }
-        State::Discard => {
-            device.cpu.pc += 8;
-            device.cpu.branch_state.state = State::Step;
-        }
-        State::Exception => device.cpu.branch_state.state = State::Step,
-    }
-    if device.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] > device.cpu.next_event_count {
-        device::events::trigger_event(device);
-    }
-}
-
-#[cfg(test)]
-fn is_supported_alu(opcode: u32) -> bool {
-    classify(opcode).is_some_and(BlockOp::is_inline)
+#[repr(C)]
+pub(super) struct JitRunCtx {
+    pub end_block_pc: u64,              // offset 0
+    pub end_block_phys: u64,            // offset 8
+    pub blocks_run: u32,                // offset 16
+    pub _pad: u32,                      // offset 20
+    pub line_sig: [u32; 512],           // offset 24 .. 2072
+    pub jr_cache: [JrCacheEntry; 1024], // offset 2072 .. 18456
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-#[derive(Clone, Copy, PartialEq)]
-enum BlockOp {
-    Addiu,
-    Andi,
-    Ori,
-    Xori,
-    Lui,
-    Slti,
-    Sltiu,
-    Sll,
-    Addu,
-    Subu,
-    And,
-    Or,
-    Xor,
-    Nor,
-    Lw,
-    Sw,
-    Cop0,
-    J,
-    Jal,
-    Beq,
-    Bne,
-    Jr,
-    Jalr,
+pub(super) type NativeBlock = unsafe extern "system" fn(*mut device::Device, *mut JitRunCtx) -> u64;
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[derive(Clone, Copy)]
+struct LinkSlot {
+    target_pc: u64,
+    target_phys: u64,
+    hot_disp_rx: *const u8,
+    tramp_rx: *const u8,
+    tramp_disp_rx: *const u8,
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-impl BlockOp {
-    fn is_inline(self) -> bool {
-        !matches!(
-            self,
-            BlockOp::Lw
-                | BlockOp::Sw
-                | BlockOp::Cop0
-                | BlockOp::J
-                | BlockOp::Jal
-                | BlockOp::Beq
-                | BlockOp::Bne
-                | BlockOp::Jr
-                | BlockOp::Jalr
-        )
-    }
-
-    fn is_branch(self) -> bool {
-        matches!(
-            self,
-            BlockOp::J | BlockOp::Jal | BlockOp::Beq | BlockOp::Bne | BlockOp::Jr | BlockOp::Jalr
-        )
-    }
-}
-
-#[cfg(test)]
-fn classify(opcode: u32) -> Option<BlockOp> {
-    supported(opcode)
+struct BlockLinkMeta {
+    cross_line_entry_rx: *const u8,
+    same_line_entry_rx: *const u8,
+    num_lines: u8,
+    first_line: u16,
+    first_tag: u32,
+    last_line: u16,
+    last_tag: u32,
+    links: [Option<LinkSlot>; 2],
+    bound_targets: [*const u8; 2],
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn supported(opcode: u32) -> Option<BlockOp> {
-    let op = match opcode >> 26 {
-        2 => BlockOp::J,
-        3 => BlockOp::Jal,
-        4 => BlockOp::Beq,
-        5 => BlockOp::Bne,
-        8 | 9 => BlockOp::Addiu,
-        10 => BlockOp::Slti,
-        11 => BlockOp::Sltiu,
-        12 => BlockOp::Andi,
-        13 => BlockOp::Ori,
-        14 => BlockOp::Xori,
-        15 => BlockOp::Lui,
-        16 if matches!((opcode >> 21) & 0x1F, 0 | 4) => BlockOp::Cop0,
-        35 => BlockOp::Lw,
-        43 => BlockOp::Sw,
-        0 => match opcode & 0x3F {
-            0 => BlockOp::Sll,
-            8 => BlockOp::Jr,
-            9 => BlockOp::Jalr,
-            33 => BlockOp::Addu,
-            35 => BlockOp::Subu,
-            36 => BlockOp::And,
-            37 => BlockOp::Or,
-            38 => BlockOp::Xor,
-            39 => BlockOp::Nor,
-            _ => return None,
-        },
-        _ => return None,
+const FAST_MAP_BITS: usize = 12;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const FAST_MAP_LEN: usize = 1 << FAST_MAP_BITS; // 4,096 L1 slots * 80B = 320 KiB (fits inside Zen 2 512 KiB L2!)
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const MAX_CACHED_BLOCKS: usize = 65_536;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const MAX_CHAINED_BLOCKS: usize = 256;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const MAX_SPAN_LINES: usize = 4; // Up to 32 instructions across 4 warm same-page i-cache lines
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[inline]
+fn hash_icache_words(words: &[u32; 8]) -> u64 {
+    let w0 = u64::from(words[0]) | (u64::from(words[1]) << 32);
+    let w1 = u64::from(words[2]) | (u64::from(words[3]) << 32);
+    let w2 = u64::from(words[4]) | (u64::from(words[5]) << 32);
+    let w3 = u64::from(words[6]) | (u64::from(words[7]) << 32);
+    let mut h = w0
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(w1.wrapping_mul(0xBF58_476D_1CE4_E5B9))
+        ^ w2.wrapping_mul(0x94D0_49BB_1331_11EB)
+            .wrapping_add(w3.wrapping_mul(0x517C_C1B7_2722_0A95));
+    h ^= h >> 30;
+    h.wrapping_mul(0xBF58_476D_1CE4_E5B9)
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[derive(Clone, Copy)]
+struct LineSig {
+    line_index: u16,
+    tag_masked: u32,
+    words_hash: u64,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+impl LineSig {
+    const EMPTY: Self = Self {
+        line_index: 0,
+        tag_masked: u32::MAX,
+        words_hash: 0,
     };
-    Some(op)
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-type NativeBlock = unsafe extern "system" fn(*mut device::Device) -> u64;
+#[derive(Clone, Copy)]
+struct CachedEntry {
+    phys: u64,
+    pc: u64,
+    num_lines: u8,
+    smc_strikes: u8,
+    can_try_multiline: bool,
+    cold_next_line: u16,
+    cold_next_tag: u32,
+    lines: [LineSig; MAX_SPAN_LINES],
+    single_handler: Option<NativeBlock>,
+    multi_handler: Option<NativeBlock>,
+}
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-struct CachedBlock {
-    words: [u32; 8],
-    code: ExecutableBlock,
+impl CachedEntry {
+    const EMPTY: Self = Self {
+        phys: u64::MAX,
+        pc: u64::MAX,
+        num_lines: 0,
+        smc_strikes: 0,
+        can_try_multiline: false,
+        cold_next_line: 0,
+        cold_next_tag: 0,
+        lines: [LineSig::EMPTY; MAX_SPAN_LINES],
+        single_handler: None,
+        multi_handler: None,
+    };
+
+    #[inline]
+    fn fast_select(
+        &self,
+        icache: &[device::cache::ICache; 512],
+        allow_multiline: bool,
+    ) -> Option<NativeBlock> {
+        if self.num_lines == 0 {
+            return None;
+        }
+        // Line 0 valid+tag was already verified by run_cached_superloop; check SMC hash on line 0.
+        if hash_icache_words(&icache[self.lines[0].line_index as usize].words)
+            != self.lines[0].words_hash
+        {
+            return None;
+        }
+        if !allow_multiline {
+            return self.single_handler;
+        }
+        if let Some(mh) = self.multi_handler {
+            let mut all_warm = true;
+            for k in 1..(self.num_lines as usize) {
+                let sig = &self.lines[k];
+                let ic = &icache[sig.line_index as usize];
+                if !ic.valid || (ic.tag & 0x1FFF_FFFC) != sig.tag_masked {
+                    all_warm = false;
+                    break;
+                }
+                if hash_icache_words(&ic.words) != sig.words_hash {
+                    // Actual SMC/overlay modification on a spanned line: force recompile.
+                    return None;
+                }
+            }
+            if all_warm {
+                return Some(mh);
+            }
+            // Spanned line evicted from N64 16 KiB icache: use single_handler with zero recompilation!
+            return self.single_handler;
+        }
+        if self.can_try_multiline {
+            let next_ic = &icache[self.cold_next_line as usize];
+            if next_ic.valid && (next_ic.tag & 0x1FFF_FFFC) == self.cold_next_tag {
+                // Next line is now warm for the first time: slow path will compile multi_handler once.
+                return None;
+            }
+        }
+        self.single_handler
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+struct JitCache {
+    fast_map: Box<[CachedEntry; FAST_MAP_LEN]>,
+    blocks: rustc_hash::FxHashMap<(u64, u64), CachedEntry>,
+    link_meta: rustc_hash::FxHashMap<usize, BlockLinkMeta>,
+    run_ctx: Box<JitRunCtx>,
+    arena: CodeArena,
+    scratch_code: Vec<u8>,
+    epoch: u64,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+impl JitCache {
+    fn new() -> Self {
+        mark_all_icache_dirty();
+        Self {
+            fast_map: vec![CachedEntry::EMPTY; FAST_MAP_LEN]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap_or_else(|_| unreachable!()),
+            blocks: rustc_hash::FxHashMap::with_capacity_and_hasher(
+                16384,
+                rustc_hash::FxBuildHasher,
+            ),
+            link_meta: rustc_hash::FxHashMap::with_capacity_and_hasher(
+                16384,
+                rustc_hash::FxBuildHasher,
+            ),
+            run_ctx: Box::new(JitRunCtx {
+                end_block_pc: 0,
+                end_block_phys: 0,
+                blocks_run: 0,
+                _pad: 0,
+                line_sig: [0; 512],
+                jr_cache: [JrCacheEntry::EMPTY; 1024],
+            }),
+            arena: CodeArena::new(),
+            scratch_code: Vec::with_capacity(1024),
+            epoch: 0,
+        }
+    }
+
+    #[cfg(test)]
+    fn clear_for_test(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.fast_map.fill(CachedEntry::EMPTY);
+        self.blocks.clear();
+        self.link_meta.clear();
+        self.run_ctx.jr_cache.fill(JrCacheEntry::EMPTY);
+        mark_all_icache_dirty();
+        CACHED_BLOCKS.store(0, Ordering::Relaxed);
+        self.arena.clear();
+    }
+
+    fn reset_on_capacity(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.fast_map.fill(CachedEntry::EMPTY);
+        self.blocks.clear();
+        self.link_meta.clear();
+        self.run_ctx.jr_cache.fill(JrCacheEntry::EMPTY);
+        mark_all_icache_dirty();
+        CACHED_BLOCKS.store(0, Ordering::Relaxed);
+        self.arena.record_capacity_flush();
+    }
+
+    #[inline]
+    fn sync_dirty_icache_sigs(&mut self, icache: &[device::cache::ICache; 512]) {
+        if !ICACHE_ANY_DIRTY.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        for (grp, atom) in ICACHE_DIRTY_MASK.iter().enumerate() {
+            let mut bits = atom.swap(0, Ordering::Relaxed);
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let line_idx = grp * 64 + bit;
+                self.run_ctx.line_sig[line_idx] = hash_icache_words(&icache[line_idx].words) as u32;
+            }
+        }
+    }
+
+    #[inline]
+    fn fast_slot(pc: u64, phys_address: u64) -> usize {
+        (((phys_address >> 2) ^ (pc >> 9)) as usize) & (FAST_MAP_LEN - 1)
+    }
+
+    fn compile_raw(
+        &mut self,
+        icache: &[device::cache::ICache; 512],
+        pc: u64,
+        phys_address: u64,
+        gathered: &GatheredBlock,
+    ) -> Option<NativeBlock> {
+        if self.blocks.len() >= MAX_CACHED_BLOCKS || self.arena.is_full() {
+            self.reset_on_capacity();
+        }
+        let mut guards = [EmitLineGuard {
+            line_index: 0,
+            tag_masked: 0,
+            words_sig32: 0,
+        }; MAX_SPAN_LINES];
+        let n_lines = gathered.num_lines as usize;
+        for (dst, sig) in guards[..n_lines].iter_mut().zip(&gathered.lines[..n_lines]) {
+            let sig32 = hash_icache_words(&icache[sig.line_index as usize].words) as u32;
+            self.run_ctx.line_sig[sig.line_index as usize] = sig32;
+            *dst = EmitLineGuard {
+                line_index: sig.line_index,
+                tag_masked: sig.tag_masked,
+                words_sig32: sig32,
+            };
+        }
+
+        self.scratch_code.clear();
+        let info = emit_block(
+            &mut self.scratch_code,
+            pc,
+            phys_address,
+            &gathered.opcodes[..gathered.op_len],
+            &guards[..n_lines],
+        );
+        if self.scratch_code.len() > 65536 {
+            return None;
+        }
+        let ptr = match self.arena.publish(&self.scratch_code) {
+            Ok(ptr) => ptr,
+            Err(_) if self.arena.is_full() => {
+                self.reset_on_capacity();
+                self.arena.publish(&self.scratch_code).ok()?
+            }
+            Err(_) => return None,
+        };
+        COMPILED_BLOCKS.fetch_add(1, Ordering::Relaxed);
+
+        let mut links: [Option<LinkSlot>; 2] = [None, None];
+        for (dst, raw_opt) in links.iter_mut().zip(info.links) {
+            if let Some(raw) = raw_opt {
+                *dst = Some(LinkSlot {
+                    target_pc: raw.target_pc,
+                    target_phys: raw.target_phys,
+                    hot_disp_rx: unsafe { ptr.add(raw.hot_disp_off) },
+                    tramp_rx: unsafe { ptr.add(raw.tramp_off) },
+                    tramp_disp_rx: unsafe { ptr.add(raw.tramp_disp_off) },
+                });
+            }
+        }
+        let cross_line_entry_rx = unsafe { ptr.add(info.cross_line_entry_off) };
+        let same_line_entry_rx = unsafe { ptr.add(info.same_line_entry_off) };
+        let rust_entry_rx = unsafe { ptr.add(info.rust_entry_off) };
+        let first_sig = gathered.lines[0];
+        let last_sig = gathered.lines[n_lines.saturating_sub(1)];
+        self.link_meta.insert(
+            rust_entry_rx as usize,
+            BlockLinkMeta {
+                cross_line_entry_rx,
+                same_line_entry_rx,
+                num_lines: gathered.num_lines,
+                first_line: first_sig.line_index,
+                first_tag: first_sig.tag_masked,
+                last_line: last_sig.line_index,
+                last_tag: last_sig.tag_masked,
+                links,
+                bound_targets: [std::ptr::null(), std::ptr::null()],
+            },
+        );
+
+        // SAFETY: arena.publish finalized W^X RX protection and flushed instruction cache.
+        Some(unsafe { std::mem::transmute::<*const u8, NativeBlock>(rust_entry_rx) })
+    }
+
+    fn try_link_edge(
+        &mut self,
+        end_pc: u64,
+        end_phys: u64,
+        next_pc: u64,
+        next_phys: u64,
+        next_handler: NativeBlock,
+    ) {
+        let Some((next_cross, next_same, next_nlines, next_line0, next_tag0)) =
+            self.link_meta.get(&(next_handler as usize)).map(|m| {
+                (
+                    m.cross_line_entry_rx,
+                    m.same_line_entry_rx,
+                    m.num_lines,
+                    m.first_line,
+                    m.first_tag,
+                )
+            })
+        else {
+            return;
+        };
+        let Some(end_entry) = self.blocks.get(&(end_phys, end_pc)).copied() else {
+            return;
+        };
+        for h in [end_entry.multi_handler, end_entry.single_handler]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(meta) = self.link_meta.get_mut(&(h as usize)) {
+                let target_rx = if next_nlines == 1
+                    && next_line0 == meta.last_line
+                    && next_tag0 == meta.last_tag
+                {
+                    next_same
+                } else {
+                    next_cross
+                };
+                for (slot_opt, bound) in meta.links.iter().zip(meta.bound_targets.iter_mut()) {
+                    if let Some(slot) = slot_opt
+                        && slot.target_pc == next_pc
+                        && slot.target_phys == next_phys
+                        && *bound != target_rx
+                        && self.arena.patch_rel32(slot.tramp_disp_rx, target_rx)
+                        && self.arena.patch_rel32(slot.hot_disp_rx, slot.tramp_rx)
+                    {
+                        *bound = target_rx;
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn lookup_or_compile(
+        &mut self,
+        icache: &[device::cache::ICache; 512],
+        pc: u64,
+        phys_address: u64,
+        allow_multiline: bool,
+    ) -> Option<NativeBlock> {
+        let slot = Self::fast_slot(pc, phys_address);
+        let fast = &self.fast_map[slot];
+        if fast.phys == phys_address
+            && fast.pc == pc
+            && let Some(handler) = fast.fast_select(icache, allow_multiline)
+        {
+            return Some(handler);
+        }
+
+        let key = (phys_address, pc);
+        let mut prev_strikes = 0u8;
+        if let Some(existing) = self.blocks.get(&key).copied() {
+            if existing.smc_strikes >= 8 {
+                // Hotspot modified >8 times dynamically: run in interpreter instead of W^X syscalls.
+                return None;
+            }
+            if existing.lines[0].words_hash
+                == hash_icache_words(&icache[existing.lines[0].line_index as usize].words)
+            {
+                if let Some(handler) = existing.fast_select(icache, allow_multiline) {
+                    self.fast_map[slot] = existing;
+                    return Some(handler);
+                }
+                let mut updated = existing;
+                // Check if multi_handler was invalidated by SMC on a spanned line (1..num_lines).
+                let mut multi_smc = false;
+                if updated.multi_handler.is_some() {
+                    for k in 1..(updated.num_lines as usize) {
+                        let sig = &updated.lines[k];
+                        let ic = &icache[sig.line_index as usize];
+                        if ic.valid
+                            && (ic.tag & 0x1FFF_FFFC) == sig.tag_masked
+                            && hash_icache_words(&ic.words) != sig.words_hash
+                        {
+                            multi_smc = true;
+                            break;
+                        }
+                    }
+                }
+                if multi_smc {
+                    updated.smc_strikes = updated.smc_strikes.saturating_add(1);
+                    updated.multi_handler = None;
+                    updated.num_lines = 1;
+                    updated.can_try_multiline = false;
+                }
+                if allow_multiline && updated.multi_handler.is_none() && updated.can_try_multiline {
+                    let gathered = gather_block_words(icache, phys_address, true)?;
+                    updated.can_try_multiline = false;
+                    if gathered.num_lines > 1 {
+                        let epoch_before = self.epoch;
+                        let mh = self.compile_raw(icache, pc, phys_address, &gathered)?;
+                        if self.epoch != epoch_before {
+                            updated.single_handler = None;
+                        }
+                        updated.num_lines = gathered.num_lines;
+                        updated.lines = gathered.lines;
+                        updated.multi_handler = Some(mh);
+                        self.blocks.insert(key, updated);
+                        CACHED_BLOCKS.store(self.blocks.len() as u64, Ordering::Relaxed);
+                        self.fast_map[slot] = updated;
+                        return Some(mh);
+                    }
+                }
+                if let Some(sh) = updated.single_handler {
+                    self.blocks.insert(key, updated);
+                    self.fast_map[slot] = updated;
+                    return Some(sh);
+                }
+                // Compile 1-line fallback once so N64 16 KiB icache evictions never recompile again!
+                let single = gather_block_words(icache, phys_address, false)?;
+                let epoch_before = self.epoch;
+                let sh = self.compile_raw(icache, pc, phys_address, &single)?;
+                if self.epoch != epoch_before {
+                    updated.multi_handler = None;
+                    updated.num_lines = 1;
+                    updated.lines = single.lines;
+                    updated.can_try_multiline = allow_multiline && single.stopped_at_cold_line;
+                    updated.cold_next_line = single.cold_next_line;
+                    updated.cold_next_tag = single.cold_next_tag;
+                }
+                updated.single_handler = Some(sh);
+                self.blocks.insert(key, updated);
+                CACHED_BLOCKS.store(self.blocks.len() as u64, Ordering::Relaxed);
+                self.fast_map[slot] = updated;
+                return Some(sh);
+            }
+            prev_strikes = existing.smc_strikes.saturating_add(1);
+            if prev_strikes >= 8 {
+                let mut retired_smc = existing;
+                retired_smc.smc_strikes = prev_strikes;
+                retired_smc.single_handler = None;
+                retired_smc.multi_handler = None;
+                self.blocks.insert(key, retired_smc);
+                self.fast_map[slot] = CachedEntry::EMPTY;
+                return None;
+            }
+        }
+
+        let gathered = gather_block_words(icache, phys_address, allow_multiline)?;
+        let handler = self.compile_raw(icache, pc, phys_address, &gathered)?;
+        let is_multi = gathered.num_lines > 1;
+        let entry = CachedEntry {
+            phys: phys_address,
+            pc,
+            num_lines: gathered.num_lines,
+            smc_strikes: prev_strikes,
+            can_try_multiline: allow_multiline && !is_multi && gathered.stopped_at_cold_line,
+            cold_next_line: gathered.cold_next_line,
+            cold_next_tag: gathered.cold_next_tag,
+            lines: gathered.lines,
+            single_handler: (!is_multi).then_some(handler),
+            multi_handler: is_multi.then_some(handler),
+        };
+        self.blocks.insert(key, entry);
+        CACHED_BLOCKS.store(self.blocks.len() as u64, Ordering::Relaxed);
+        self.fast_map[slot] = entry;
+        Some(handler)
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+struct GatheredBlock {
+    opcodes: [u32; MAX_SPAN_LINES * 8],
+    op_len: usize,
+    num_lines: u8,
+    stopped_at_cold_line: bool,
+    cold_next_line: u16,
+    cold_next_tag: u32,
+    lines: [LineSig; MAX_SPAN_LINES],
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn gather_block_words(
+    icache: &[device::cache::ICache; 512],
+    phys_address: u64,
+    allow_multiline: bool,
+) -> Option<GatheredBlock> {
+    let first_word_idx = ((phys_address >> 2) & 7) as usize;
+    let min_len = if first_word_idx == 7 { 1 } else { 2 };
+    let page_base = phys_address & !0xFFF;
+    let max_lines = if allow_multiline { MAX_SPAN_LINES } else { 1 };
+
+    let mut out = GatheredBlock {
+        opcodes: [0; MAX_SPAN_LINES * 8],
+        op_len: 0,
+        num_lines: 0,
+        stopped_at_cold_line: false,
+        cold_next_line: 0,
+        cold_next_tag: 0,
+        lines: [LineSig::EMPTY; MAX_SPAN_LINES],
+    };
+
+    let mut cur_line_phys = phys_address & !0x1F;
+    let mut start_in_line = first_word_idx;
+    let mut need_delay_only = false;
+
+    for span in 0..max_lines {
+        if span > 0 && (cur_line_phys & !0xFFF) != page_base {
+            break; // Never cross a 4 KiB physical/virtual page inside one compiled block.
+        }
+        let line_idx = ((cur_line_phys >> 5) & 0x1FF) as usize;
+        let tag_masked = (cur_line_phys & !0xFFF) as u32;
+        let ic = &icache[line_idx];
+        if span > 0 && (!ic.valid || (ic.tag & 0x1FFF_FFFC) != tag_masked) {
+            out.stopped_at_cold_line = true;
+            out.cold_next_line = line_idx as u16;
+            out.cold_next_tag = tag_masked;
+            break;
+        }
+
+        let words = ic.words;
+        let mut used_this_line = false;
+
+        if need_delay_only {
+            if let Some(delay_op) = supported(words[0])
+                && !delay_op.is_branch()
+            {
+                out.opcodes[out.op_len] = words[0];
+                out.op_len += 1;
+                used_this_line = true;
+            }
+            if used_this_line {
+                out.lines[out.num_lines as usize] = LineSig {
+                    line_index: line_idx as u16,
+                    tag_masked,
+                    words_hash: hash_icache_words(&words),
+                };
+                out.num_lines += 1;
+            }
+            break;
+        }
+
+        let mut hit_terminator = false;
+        for w_idx in start_in_line..8 {
+            let word = words[w_idx];
+            let Some(op) = supported(word) else {
+                hit_terminator = true;
+                break;
+            };
+            out.opcodes[out.op_len] = word;
+            out.op_len += 1;
+            used_this_line = true;
+
+            if op.is_branch() {
+                if w_idx + 1 < 8 {
+                    if let Some(delay_op) = supported(words[w_idx + 1])
+                        && !delay_op.is_branch()
+                    {
+                        out.opcodes[out.op_len] = words[w_idx + 1];
+                        out.op_len += 1;
+                    }
+                    hit_terminator = true;
+                } else {
+                    // Branch sits at word 7 of this i-cache line: fetch its delay slot from word 0 of next warm line!
+                    need_delay_only = true;
+                }
+                break;
+            }
+        }
+
+        if used_this_line {
+            out.lines[out.num_lines as usize] = LineSig {
+                line_index: line_idx as u16,
+                tag_masked,
+                words_hash: hash_icache_words(&words),
+            };
+            out.num_lines += 1;
+        }
+
+        if hit_terminator {
+            break;
+        }
+        cur_line_phys += 32;
+        start_in_line = 0;
+    }
+
+    (out.op_len >= min_len).then_some(out)
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 thread_local! {
-    static BLOCK_CACHE: std::cell::RefCell<std::collections::HashMap<(u64, u64), CachedBlock>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static JIT_CACHE: std::cell::RefCell<JitCache> = std::cell::RefCell::new(JitCache::new());
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
+pub(super) fn clear_block_cache() {
+    JIT_CACHE.with_borrow_mut(JitCache::clear_for_test);
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
+pub(super) fn cached_block_for_test(
+    pc: u64,
+    phys_address: u64,
+    first: usize,
+    words: [u32; 8],
+) -> Option<NativeBlock> {
+    let mut icache = [device::cache::ICache {
+        valid: false,
+        tag: 0,
+        index: 0,
+        words: [0; 8],
+        instruction: [device::cop0::reserved; 8],
+    }; 512];
+    let line_idx = ((phys_address >> 5) & 0x1FF) as usize;
+    icache[line_idx].valid = true;
+    icache[line_idx].tag = (phys_address & !0xFFF) as u32;
+    icache[line_idx].words = words;
+    let _ = first;
+    JIT_CACHE.with_borrow_mut(|cache| cache.lookup_or_compile(&icache, pc, phys_address, false))
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
+pub(super) fn is_supported_alu(opcode: u32) -> bool {
+    supported(opcode).is_some_and(|op| op.is_inline())
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn cached_block(pc: u64, phys_address: u64, first: usize, words: [u32; 8]) -> Option<NativeBlock> {
-    let key = (phys_address, pc);
-    BLOCK_CACHE.with_borrow_mut(|cache| {
-        if let Some(cached) = cache.get(&key) {
-            if cached.words == words {
-                return Some(cached.code.handler);
+fn run_cached_superloop(device: &mut device::Device, initial_phys: u64) -> bool {
+    use device::cache::{icache_fill, icache_hit};
+
+    device.cpu.gpr[0] = 0;
+
+    let mut cur_pc = device.cpu.pc;
+    let mut cur_phys = initial_phys;
+    let mut cur_page_vpc = cur_pc & !0xFFF;
+    let mut cur_page_phys = cur_phys & !0xFFF;
+    let allow_multiline = device.cpu.running;
+
+    let mut total_retired: u64 = 0;
+    let mut total_blocks: u64 = 0;
+    let mut pending_prev_end: Option<(u64, u64)> = None;
+
+    // Borrow JIT_CACHE once outside the 256-block superloop (zero TLS / RefCell churn per block).
+    JIT_CACHE.with_borrow_mut(|cache| {
+        cache.sync_dirty_icache_sigs(&device.memory.icache);
+
+        for chain_idx in 0..MAX_CHAINED_BLOCKS {
+            let line_index = ((cur_phys >> 5) & 0x1FF) as usize;
+            if !icache_hit(device, line_index, cur_phys) {
+                if chain_idx > 0 {
+                    break;
+                }
+                icache_fill(device, line_index, cur_phys);
+                cache.run_ctx.line_sig[line_index] =
+                    hash_icache_words(&device.memory.icache[line_index].words) as u32;
             }
-        }
-        let opcodes = words[first..]
-            .iter()
-            .copied()
-            .map(supported)
-            .take_while(|opcode| opcode.is_some())
-            .collect::<Vec<_>>();
-        if opcodes.len() < 2 {
-            return None;
-        }
-        let mut length = opcodes.len();
-        if let Some(branch) = opcodes.iter().position(|op| op.unwrap().is_branch()) {
-            if branch + 1 >= length || opcodes[branch + 1].unwrap().is_branch() {
-                length = branch;
+
+            let Some(handler) =
+                cache.lookup_or_compile(&device.memory.icache, cur_pc, cur_phys, allow_multiline)
+            else {
+                break;
+            };
+
+            if allow_multiline {
+                if let Some((prev_end_pc, prev_end_phys)) = pending_prev_end.take() {
+                    cache.try_link_edge(prev_end_pc, prev_end_phys, cur_pc, cur_phys, handler);
+                }
+                // Populate KSEG0 `jr_cache` entry so `jr $ra` stays 100% inside native x86_64!
+                if (cur_pc & 0xFFFF_FFFF_E000_0000) == 0xFFFF_FFFF_8000_0000
+                    && let Some(meta) = cache.link_meta.get(&(handler as usize))
+                {
+                    let jr_idx = ((cur_pc >> 2) & 0x3FF) as usize;
+                    cache.run_ctx.jr_cache[jr_idx] = JrCacheEntry {
+                        vpc: cur_pc,
+                        target_rx: meta.cross_line_entry_rx as usize,
+                    };
+                }
+            }
+
+            cache.run_ctx.end_block_pc = cur_pc;
+            cache.run_ctx.end_block_phys = cur_phys;
+            cache.run_ctx.blocks_run = 1;
+            let ctx_ptr: *mut JitRunCtx = &mut *cache.run_ctx;
+
+            // SAFETY: handler is an ABI-compatible W^X function operating on `device`; no helper accesses JIT_CACHE.
+            let raw_ret64 = unsafe { handler(std::ptr::from_mut(device), ctx_ptr) };
+            let raw_ret = raw_ret64 as u32;
+            let extra_loop_retired = raw_ret64 >> 32;
+            let retired = (raw_ret & RETIRED_MASK) as u64;
+            let end_block_pc = cache.run_ctx.end_block_pc;
+            let end_block_phys = cache.run_ctx.end_block_phys;
+            let blocks_run = cache.run_ctx.blocks_run;
+
+            if (raw_ret & FLAG_LINK_BAIL) != 0 {
+                if extra_loop_retired == 0 {
+                    break;
+                }
+                total_retired += extra_loop_retired;
+                total_blocks += u64::from(blocks_run);
+                if device.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] > device.cpu.next_event_count
+                {
+                    device::events::trigger_event(device);
+                    break;
+                }
+                pending_prev_end = Some((end_block_pc, end_block_phys));
             } else {
-                length = branch + 2;
+                if retired == 0 {
+                    break;
+                }
+                total_retired += retired + extra_loop_retired;
+                total_blocks += u64::from(blocks_run);
+
+                if (raw_ret & FLAG_SAVESTATE_LOADED) != 0 {
+                    mark_all_icache_dirty();
+                }
+
+                let event_fired = finish_block(device, end_block_pc, end_block_phys, raw_ret);
+
+                if !allow_multiline
+                    || !device.cpu.running
+                    || event_fired
+                    || (raw_ret & FLAG_STOP_CHAIN) != 0
+                    || device.cpu.branch_state.state != device::cpu::State::Step
+                    || !enabled()
+                {
+                    break;
+                }
+                pending_prev_end = Some((end_block_pc, end_block_phys));
+            }
+
+            let next_pc = device.cpu.pc;
+            let next_phys = if (next_pc ^ cur_page_vpc) < 0x1000 {
+                cur_page_phys | (next_pc & 0xFFF)
+            } else if (next_pc & 0xE000_0000) == 0x8000_0000 {
+                let phys = next_pc & 0x1FFF_FFFF;
+                cur_page_vpc = next_pc & !0xFFF;
+                cur_page_phys = phys & !0xFFF;
+                phys
+            } else if (next_pc & 0xC000_0000) != 0x8000_0000
+                && (next_pc >> 32) != 0x9000_0000
+                && let Some(lut) = device
+                    .cpu
+                    .cop0
+                    .tlb_lut_r
+                    .get(&((next_pc & 0xFFFF_FFFF) >> 12))
+                && lut.cached
+            {
+                cur_page_vpc = next_pc & !0xFFF;
+                cur_page_phys = lut.address & 0x1FFF_F000;
+                cur_page_phys | (next_pc & 0xFFF)
+            } else {
+                break;
+            };
+
+            cur_pc = next_pc;
+            cur_phys = next_phys;
+        }
+    });
+
+    if total_blocks == 0 {
+        MISS_EXITS.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+
+    SUPERLOOP_ENTRIES.fetch_add(1, Ordering::Relaxed);
+    NATIVE_CALLS.fetch_add(total_retired, Ordering::Relaxed);
+    BLOCK_CALLS.fetch_add(total_blocks, Ordering::Relaxed);
+    true
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[inline]
+fn finish_block(device: &mut device::Device, block_pc: u64, block_phys: u64, raw_ret: u32) -> bool {
+    use device::cpu::State;
+
+    let retired = (raw_ret & RETIRED_MASK) as usize;
+    if (raw_ret & FLAG_SAVESTATE_LOADED) == 0 {
+        device.cpu.pc_phys = block_phys + retired.saturating_sub(1) as u64 * 4;
+    }
+
+    if (raw_ret & FLAG_PC_DIRECT) == 0 {
+        if (raw_ret & FLAG_DELAY_INLINE_DONE) != 0 {
+            match device.cpu.branch_state.state {
+                State::Take => {
+                    device.cpu.pc = device.cpu.branch_state.pc;
+                    device.cpu.branch_state.state = State::Step;
+                }
+                State::NotTaken => {
+                    device.cpu.pc = block_pc + retired as u64 * 4;
+                    device.cpu.branch_state.state = State::Step;
+                }
+                _ => unreachable!("inline delay slot only follows Take or NotTaken"),
+            }
+        } else {
+            match device.cpu.branch_state.state {
+                State::Step => {
+                    if (raw_ret & FLAG_SAVESTATE_LOADED) != 0 {
+                        device.cpu.pc += 4;
+                    } else {
+                        device.cpu.pc = block_pc + retired as u64 * 4;
+                    }
+                }
+                State::Take => {
+                    device.cpu.pc += 4;
+                    device.cpu.branch_state.state = State::DelaySlotTaken;
+                }
+                State::NotTaken => {
+                    device.cpu.pc += 4;
+                    device.cpu.branch_state.state = State::DelaySlotNotTaken;
+                }
+                State::DelaySlotTaken => {
+                    device.cpu.pc = device.cpu.branch_state.pc;
+                    device.cpu.branch_state.state = State::Step;
+                }
+                State::DelaySlotNotTaken => {
+                    device.cpu.pc += 4;
+                    device.cpu.branch_state.state = State::Step;
+                }
+                State::Discard => {
+                    device.cpu.pc += 8;
+                    device.cpu.branch_state.state = State::Step;
+                }
+                State::Exception => {
+                    device.cpu.branch_state.state = State::Step;
+                }
             }
         }
-        if length < 2 {
-            return None;
-        }
-        let mut code = Vec::new();
-        emit_block(&mut code, pc, phys_address, &words[first..first + length]);
-        let compiled = ExecutableBlock::new(code).ok()?;
-        COMPILED_BLOCKS.fetch_add(1, Ordering::Relaxed);
-        let handler = compiled.handler;
-        if cache.len() >= 4096 {
-            cache.clear();
-        }
-        cache.insert(
-            key,
-            CachedBlock {
-                words,
-                code: compiled,
-            },
-        );
-        Some(handler)
-    })
+    }
+
+    if device.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] > device.cpu.next_event_count {
+        device::events::trigger_event(device);
+        return true;
+    }
+    false
 }
+
+// --- Standalone per-instruction handlers (D-23, D-26; used for uncached KSEG1 & single-opcode fallback) ---
 
 pub fn install(device: &mut device::Device) {
     device.cpu.instrs[9] = addiu;
@@ -310,38 +1072,20 @@ pub fn install(device: &mut device::Device) {
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub fn ori(device: &mut device::Device, opcode: u32) {
+    FALLBACK_CALLS.fetch_add(1, Ordering::Relaxed);
+    device::cpu_instructions::ori(device, opcode);
+}
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 pub fn addiu(device: &mut device::Device, opcode: u32) {
     FALLBACK_CALLS.fetch_add(1, Ordering::Relaxed);
     device::cpu_instructions::addiu(device, opcode);
 }
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-pub fn addiu(device: &mut device::Device, opcode: u32) {
-    if !enabled() {
-        return device::cpu_instructions::addiu(device, opcode);
-    }
-    execute(
-        device,
-        opcode,
-        native_addiu(),
-        device::cpu_instructions::addiu,
-    )
-}
-
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 pub fn sll(device: &mut device::Device, opcode: u32) {
     FALLBACK_CALLS.fetch_add(1, Ordering::Relaxed);
     device::cpu_instructions::sll(device, opcode);
 }
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-pub fn sll(device: &mut device::Device, opcode: u32) {
-    if !enabled() {
-        return device::cpu_instructions::sll(device, opcode);
-    }
-    execute(device, opcode, native_sll(), device::cpu_instructions::sll)
-}
-
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 pub fn addu(device: &mut device::Device, opcode: u32) {
     device::cpu_instructions::addu(device, opcode);
@@ -368,13 +1112,76 @@ pub fn nor(device: &mut device::Device, opcode: u32) {
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(super) type NativeSingle = unsafe extern "system" fn(*mut device::Device, u32);
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(super) fn execute_single(
+    device: &mut device::Device,
+    opcode: u32,
+    handler: Result<NativeSingle, &'static str>,
+    fallback: fn(&mut device::Device, u32),
+) {
+    match handler {
+        Ok(handler) => {
+            NATIVE_CALLS.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: SinglePageCode finalized an RX System-ABI function matching NativeSingle.
+            unsafe { handler(std::ptr::from_mut(device), opcode) };
+        }
+        Err(_) => {
+            FALLBACK_CALLS.fetch_add(1, Ordering::Relaxed);
+            fallback(device, opcode);
+        }
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub fn ori(device: &mut device::Device, opcode: u32) {
+    if !enabled() {
+        return device::cpu_instructions::ori(device, opcode);
+    }
+    execute_single(device, opcode, native_ori(), device::cpu_instructions::ori);
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub fn addiu(device: &mut device::Device, opcode: u32) {
+    if !enabled() {
+        return device::cpu_instructions::addiu(device, opcode);
+    }
+    execute_single(
+        device,
+        opcode,
+        native_addiu(),
+        device::cpu_instructions::addiu,
+    );
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub fn sll(device: &mut device::Device, opcode: u32) {
+    if !enabled() {
+        return device::cpu_instructions::sll(device, opcode);
+    }
+    execute_single(device, opcode, native_sll(), device::cpu_instructions::sll);
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[derive(Clone, Copy)]
+enum RAlu {
+    Addu,
+    Subu,
+    And,
+    Or,
+    Xor,
+    Nor,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 macro_rules! native_r_handler {
     ($name:ident, $mode:ident, $fallback:path) => {
         pub fn $name(device: &mut device::Device, opcode: u32) {
             if !enabled() {
                 return $fallback(device, opcode);
             }
-            execute(device, opcode, native_r_alu(RAlu::$mode), $fallback)
+            execute_single(device, opcode, native_r_alu(RAlu::$mode), $fallback);
         }
     };
 }
@@ -392,103 +1199,48 @@ native_r_handler!(xor, Xor, device::cpu_instructions::xor);
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 native_r_handler!(nor, Nor, device::cpu_instructions::nor);
 
-#[cfg(target_vendor = "uwp")]
-#[unsafe(no_mangle)]
-pub extern "C" fn g64_uwp_dynarec_set_enabled(enabled: u8) {
-    set_enabled(enabled != 0);
-}
-
-#[cfg(target_vendor = "uwp")]
-#[unsafe(no_mangle)]
-pub extern "C" fn g64_uwp_dynarec_enabled() -> u8 {
-    u8::from(enabled())
-}
-
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-pub fn ori(device: &mut device::Device, opcode: u32) {
-    FALLBACK_CALLS.fetch_add(1, Ordering::Relaxed);
-    device::cpu_instructions::ori(device, opcode);
-}
-
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-pub fn ori(device: &mut device::Device, opcode: u32) {
-    if !enabled() {
-        return device::cpu_instructions::ori(device, opcode);
-    }
-
-    execute(device, opcode, native_ori(), device::cpu_instructions::ori)
-}
-
+static ORI_CODE: std::sync::OnceLock<Result<SinglePageCode<NativeSingle>, String>> =
+    std::sync::OnceLock::new();
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn execute(
-    device: &mut device::Device,
-    opcode: u32,
-    handler: Result<NativeOri, &'static str>,
-    fallback: fn(&mut device::Device, u32),
-) {
-    match handler {
-        Ok(handler) => {
-            NATIVE_CALLS.fetch_add(1, Ordering::Relaxed);
-            // SAFETY: the code emitter produced a W^X x64 System-ABI function for exactly this
-            // Device and opcode signature. The page remains RX for the static code lifetime.
-            unsafe { handler(std::ptr::from_mut(device), opcode) };
-        }
-        Err(_) => {
-            FALLBACK_CALLS.fetch_add(1, Ordering::Relaxed);
-            fallback(device, opcode);
-        }
-    }
-}
-
+static ADDIU_CODE: std::sync::OnceLock<Result<SinglePageCode<NativeSingle>, String>> =
+    std::sync::OnceLock::new();
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-type NativeOri = unsafe extern "system" fn(*mut device::Device, u32);
-
+static SLL_CODE: std::sync::OnceLock<Result<SinglePageCode<NativeSingle>, String>> =
+    std::sync::OnceLock::new();
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-static ORI_CODE: std::sync::OnceLock<Result<ExecutableOri, String>> = std::sync::OnceLock::new();
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-static ADDIU_CODE: std::sync::OnceLock<Result<ExecutableOri, String>> = std::sync::OnceLock::new();
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-static SLL_CODE: std::sync::OnceLock<Result<ExecutableOri, String>> = std::sync::OnceLock::new();
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-#[derive(Clone, Copy)]
-enum RAlu {
-    Addu,
-    Subu,
-    And,
-    Or,
-    Xor,
-    Nor,
-}
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-static R_ALU_CODES: [std::sync::OnceLock<Result<ExecutableOri, String>>; 6] =
+static R_ALU_CODES: [std::sync::OnceLock<Result<SinglePageCode<NativeSingle>, String>>; 6] =
     [const { std::sync::OnceLock::new() }; 6];
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn native_ori() -> Result<NativeOri, &'static str> {
-    match ORI_CODE.get_or_init(|| ExecutableOri::new(emit_ori())) {
-        Ok(code) => Ok(code.handler),
-        Err(_) => Err("native ori unavailable"),
-    }
+fn native_ori() -> Result<NativeSingle, &'static str> {
+    ORI_CODE
+        .get_or_init(|| SinglePageCode::new(&emit_ori()))
+        .as_ref()
+        .map(|c| c.handler)
+        .map_err(|_| "native ori unavailable")
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn native_addiu() -> Result<NativeOri, &'static str> {
-    match ADDIU_CODE.get_or_init(|| ExecutableOri::new(emit_addiu())) {
-        Ok(code) => Ok(code.handler),
-        Err(_) => Err("native addiu unavailable"),
-    }
+fn native_addiu() -> Result<NativeSingle, &'static str> {
+    ADDIU_CODE
+        .get_or_init(|| SinglePageCode::new(&emit_addiu()))
+        .as_ref()
+        .map(|c| c.handler)
+        .map_err(|_| "native addiu unavailable")
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn native_sll() -> Result<NativeOri, &'static str> {
-    match SLL_CODE.get_or_init(|| ExecutableOri::new(emit_sll())) {
-        Ok(code) => Ok(code.handler),
-        Err(_) => Err("native sll unavailable"),
-    }
+fn native_sll() -> Result<NativeSingle, &'static str> {
+    SLL_CODE
+        .get_or_init(|| SinglePageCode::new(&emit_sll()))
+        .as_ref()
+        .map(|c| c.handler)
+        .map_err(|_| "native sll unavailable")
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn native_r_alu(mode: RAlu) -> Result<NativeOri, &'static str> {
+fn native_r_alu(mode: RAlu) -> Result<NativeSingle, &'static str> {
     let slot = match mode {
         RAlu::Addu => 0,
         RAlu::Subu => 1,
@@ -497,440 +1249,11 @@ fn native_r_alu(mode: RAlu) -> Result<NativeOri, &'static str> {
         RAlu::Xor => 4,
         RAlu::Nor => 5,
     };
-    match R_ALU_CODES[slot].get_or_init(|| ExecutableOri::new(emit_r_alu(mode))) {
-        Ok(code) => Ok(code.handler),
-        Err(_) => Err("native R-ALU unavailable"),
-    }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_block(code: &mut Vec<u8>, pc: u64, phys_address: u64, words: &[u32]) {
-    let gpr_offset =
-        std::mem::offset_of!(device::Device, cpu) + std::mem::offset_of!(device::cpu::Cpu, gpr);
-    let pc_offset =
-        std::mem::offset_of!(device::Device, cpu) + std::mem::offset_of!(device::cpu::Cpu, pc);
-    let pc_phys_offset =
-        std::mem::offset_of!(device::Device, cpu) + std::mem::offset_of!(device::cpu::Cpu, pc_phys);
-    let count_offset = std::mem::offset_of!(device::Device, cpu)
-        + std::mem::offset_of!(device::cpu::Cpu, cop0)
-        + std::mem::offset_of!(device::cop0::Cop0, regs)
-        + device::cop0::COP0_COUNT_REG * 8;
-    let next_event_offset = std::mem::offset_of!(device::Device, cpu)
-        + std::mem::offset_of!(device::cpu::Cpu, next_event_count);
-    let mut event_exits = Vec::new();
-    let mut helper_exits = Vec::new();
-
-    code.extend_from_slice(&[
-        0x41, 0x54, // push r12
-        0x49, 0x89, 0xCC, // mov r12, rcx
-        0x48, 0x83, 0xEC, 0x20, // sub rsp, 32
-    ]);
-    let mut branch_seen = false;
-    for (index, opcode) in words.iter().copied().enumerate() {
-        let op = supported(opcode).expect("cached block opcode must be supported");
-        let instruction_pc = pc + index as u64 * 4;
-        let instruction_phys = phys_address + index as u64 * 4;
-        emit_clear_gpr0(code, gpr_offset);
-        let can_exit = matches!(op, BlockOp::Lw | BlockOp::Sw | BlockOp::Cop0);
-        if !op.is_inline() {
-            emit_store_pc(
-                code,
-                pc_offset,
-                pc_phys_offset,
-                instruction_pc,
-                instruction_phys,
-            );
-            emit_call(code, helper_for(op), opcode);
-            if can_exit {
-                emit_helper_exit(code, count_offset, index + 1, &mut helper_exits);
-            }
-        } else {
-            emit_inline_alu(code, op, opcode, gpr_offset);
-        }
-        emit_add_event(
-            code,
-            count_offset,
-            next_event_offset,
-            index + 1,
-            &mut event_exits,
-        );
-        if branch_seen {
-            break;
-        }
-        if op.is_branch() {
-            branch_seen = true;
-            emit_call(code, block_begin_delay as *const () as usize as u64, 0);
-        }
-    }
-    emit_return(code, words.len() as u32);
-    let epilogue = code.len();
-    code.extend_from_slice(&[0x48, 0x83, 0xC4, 0x20, 0x41, 0x5C, 0xC3]);
-    patch_jumps(code, event_exits, epilogue);
-    patch_jumps(code, helper_exits, epilogue);
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_inline_alu(code: &mut Vec<u8>, op: BlockOp, opcode: u32, gpr_offset: usize) {
-    let rs = ((opcode >> 21) & 0x1F) as usize;
-    let rt = ((opcode >> 16) & 0x1F) as usize;
-    let rd = ((opcode >> 11) & 0x1F) as usize;
-    let sa = ((opcode >> 6) & 0x1F) as u8;
-    match op {
-        BlockOp::Addiu => {
-            emit_load_gpr32(code, rs, gpr_offset);
-            code.push(0x05);
-            code.extend_from_slice(&((opcode as u16 as i16) as i32).to_le_bytes());
-            code.extend_from_slice(&[0x48, 0x63, 0xC0]);
-            emit_store_gpr(code, rt, gpr_offset);
-        }
-        BlockOp::Andi | BlockOp::Ori | BlockOp::Xori => {
-            emit_load_gpr64(code, rs, gpr_offset);
-            code.push(0xB9); // mov ecx, zero-extended imm16
-            code.extend_from_slice(&(opcode as u16 as u32).to_le_bytes());
-            code.extend_from_slice(match op {
-                BlockOp::Andi => &[0x48, 0x21, 0xC8], // and rax, rcx
-                BlockOp::Ori => &[0x48, 0x09, 0xC8],  // or rax, rcx
-                _ => &[0x48, 0x31, 0xC8],             // xor rax, rcx
-            });
-            emit_store_gpr(code, rt, gpr_offset);
-        }
-        BlockOp::Lui => {
-            code.extend_from_slice(&[0xB8]);
-            code.extend_from_slice(&((opcode as u16 as u32) << 16).to_le_bytes());
-            code.extend_from_slice(&[0x48, 0x63, 0xC0]);
-            emit_store_gpr(code, rt, gpr_offset);
-        }
-        BlockOp::Sll => {
-            emit_load_gpr32(code, rt, gpr_offset);
-            code.extend_from_slice(&[0xC1, 0xE0, sa]);
-            code.extend_from_slice(&[0x48, 0x63, 0xC0]);
-            emit_store_gpr(code, rd, gpr_offset);
-        }
-        BlockOp::Slti
-        | BlockOp::Sltiu
-        | BlockOp::Addu
-        | BlockOp::Subu
-        | BlockOp::And
-        | BlockOp::Or
-        | BlockOp::Xor
-        | BlockOp::Nor => {
-            emit_load_gpr64(code, rs, gpr_offset);
-            let operation = match op {
-                BlockOp::Addu => 0x03,
-                BlockOp::Subu => 0x2B,
-                BlockOp::And => 0x23,
-                BlockOp::Or => 0x0B,
-                BlockOp::Xor | BlockOp::Slti | BlockOp::Sltiu => 0x33,
-                BlockOp::Nor => 0x0B,
-                _ => unreachable!(),
-            };
-            if matches!(op, BlockOp::Slti | BlockOp::Sltiu) {
-                emit_compare_immediate(code, op, opcode as u16 as i16, gpr_offset);
-                emit_store_gpr(code, rt, gpr_offset);
-            } else {
-                code.extend_from_slice(&[0x49, operation, 0x84, 0x24]);
-                emit_disp32(code, gpr_offset + rt * 8);
-                if matches!(op, BlockOp::Addu | BlockOp::Subu) {
-                    code.extend_from_slice(&[0x48, 0x63, 0xC0]);
-                }
-                if op == BlockOp::Nor {
-                    code.extend_from_slice(&[0x49, 0xF7, 0xD0]);
-                }
-                emit_store_gpr(code, rd, gpr_offset);
-            }
-        }
-        _ => unreachable!(),
-    }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_compare_immediate(code: &mut Vec<u8>, op: BlockOp, immediate: i16, _gpr_offset: usize) {
-    code.extend_from_slice(&[0x48, 0x81, 0xF8]);
-    code.extend_from_slice(&(immediate as i64 as i32).to_le_bytes());
-    let setcc = if op == BlockOp::Slti { 0x9C } else { 0x92 };
-    code.extend_from_slice(&[0x0F, setcc, 0xC0, 0x0F, 0xB6, 0xC0]);
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_clear_gpr0(code: &mut Vec<u8>, gpr_offset: usize) {
-    code.extend_from_slice(&[0x49, 0xC7, 0x84, 0x24]);
-    emit_disp32(code, gpr_offset);
-    code.extend_from_slice(&0u32.to_le_bytes());
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_load_gpr32(code: &mut Vec<u8>, register: usize, gpr_offset: usize) {
-    if register == 0 {
-        code.extend_from_slice(&[0x31, 0xC0]);
-    } else {
-        code.extend_from_slice(&[0x41, 0x8B, 0x84, 0x24]);
-        emit_disp32(code, gpr_offset + register * 8);
-    }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_load_gpr64(code: &mut Vec<u8>, register: usize, gpr_offset: usize) {
-    if register == 0 {
-        code.extend_from_slice(&[0x48, 0x31, 0xC0]);
-    } else {
-        code.extend_from_slice(&[0x49, 0x8B, 0x84, 0x24]);
-        emit_disp32(code, gpr_offset + register * 8);
-    }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_store_gpr(code: &mut Vec<u8>, register: usize, gpr_offset: usize) {
-    if register != 0 {
-        code.extend_from_slice(&[0x49, 0x89, 0x84, 0x24]);
-        emit_disp32(code, gpr_offset + register * 8);
-    }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_store_pc(code: &mut Vec<u8>, pc_offset: usize, phys_offset: usize, pc: u64, phys: u64) {
-    for (offset, value) in [(pc_offset, pc), (phys_offset, phys)] {
-        code.extend_from_slice(&[0x48, 0xB8]);
-        code.extend_from_slice(&value.to_le_bytes());
-        code.extend_from_slice(&[0x49, 0x89, 0x84, 0x24]);
-        emit_disp32(code, offset);
-    }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_call(code: &mut Vec<u8>, address: u64, opcode: u32) {
-    code.extend_from_slice(&[0x4C, 0x89, 0xE1]);
-    if opcode != 0 {
-        code.push(0xBA);
-        code.extend_from_slice(&opcode.to_le_bytes());
-    }
-    code.extend_from_slice(&[0x48, 0xB8]);
-    code.extend_from_slice(&address.to_le_bytes());
-    code.extend_from_slice(&[0xFF, 0xD0]);
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn helper_for(op: BlockOp) -> u64 {
-    let address: unsafe extern "system" fn(*mut device::Device, u32) -> u8 = match op {
-        BlockOp::Lw => block_lw,
-        BlockOp::Sw => block_sw,
-        BlockOp::Cop0 => block_cop0,
-        BlockOp::J => block_j,
-        BlockOp::Jal => block_jal,
-        BlockOp::Beq => block_beq,
-        BlockOp::Bne => block_bne,
-        BlockOp::Jr => block_jr,
-        BlockOp::Jalr => block_jalr,
-        _ => unreachable!(),
-    };
-    address as usize as u64
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-macro_rules! block_helper {
-    ($name:ident, $handler:path) => {
-        unsafe extern "system" fn $name(device: *mut device::Device, opcode: u32) -> u8 {
-            let device = unsafe { &mut *device };
-            $handler(device, opcode);
-            (device.cpu.branch_state.state == device::cpu::State::Exception) as u8
-        }
-    };
-}
-block_helper!(block_lw, device::cpu_instructions::lw);
-block_helper!(block_sw, device::cpu_instructions::sw);
-unsafe extern "system" fn block_cop0(device: *mut device::Device, opcode: u32) -> u8 {
-    let device = unsafe { &mut *device };
-    device.cpu.cop0.instrs[((opcode >> 21) & 0x1F) as usize](device, opcode);
-    (device.cpu.branch_state.state == device::cpu::State::Exception) as u8
-}
-block_helper!(block_j, device::cpu_instructions::j);
-block_helper!(block_jal, device::cpu_instructions::jal);
-block_helper!(block_beq, device::cpu_instructions::beq);
-block_helper!(block_bne, device::cpu_instructions::bne);
-block_helper!(block_jr, device::cpu_instructions::jr);
-block_helper!(block_jalr, device::cpu_instructions::jalr);
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-unsafe extern "system" fn block_begin_delay(device: *mut device::Device, opcode: u32) -> u8 {
-    let _ = opcode;
-    let device = unsafe { &mut *device };
-    match device.cpu.branch_state.state {
-        device::cpu::State::Take => {
-            device.cpu.pc += 4;
-            device.cpu.branch_state.state = device::cpu::State::DelaySlotTaken;
-        }
-        device::cpu::State::NotTaken => {
-            device.cpu.pc += 4;
-            device.cpu.branch_state.state = device::cpu::State::DelaySlotNotTaken;
-        }
-        _ => return 1,
-    }
-    0
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_add_event(
-    code: &mut Vec<u8>,
-    count_offset: usize,
-    next_offset: usize,
-    retired: usize,
-    exits: &mut Vec<usize>,
-) {
-    code.extend_from_slice(&[0x49, 0x83, 0x84, 0x24]);
-    emit_disp32(code, count_offset);
-    code.push(1);
-    code.extend_from_slice(&[0x49, 0x8B, 0x84, 0x24]);
-    emit_disp32(code, count_offset);
-    code.extend_from_slice(&[0x49, 0x3B, 0x84, 0x24]);
-    emit_disp32(code, next_offset);
-    // JA above is the strict count > next_event boundary; normal execution jumps over the exit stub.
-    code.extend_from_slice(&[0x0F, 0x87]);
-    let event_jump = code.len();
-    code.extend_from_slice(&0u32.to_le_bytes());
-    code.extend_from_slice(&[0xEB, 0x0A]);
-    let event_exit = code.len();
-    code.push(0xB8);
-    code.extend_from_slice(&(retired as u32).to_le_bytes());
-    code.push(0xE9);
-    exits.push(code.len());
-    code.extend_from_slice(&0u32.to_le_bytes());
-    let continue_at = code.len();
-    let displacement = (event_exit as i64 - (event_jump as i64 + 4)) as i32;
-    code[event_jump..event_jump + 4].copy_from_slice(&displacement.to_le_bytes());
-    debug_assert_eq!(continue_at - event_exit, 10);
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_helper_exit(
-    code: &mut Vec<u8>,
-    count_offset: usize,
-    retired: usize,
-    exits: &mut Vec<usize>,
-) {
-    code.extend_from_slice(&[0x84, 0xC0]);
-    emit_conditional_exit_with_cycle(code, count_offset, retired as u32, exits);
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_conditional_exit_with_cycle(
-    code: &mut Vec<u8>,
-    count_offset: usize,
-    retired: u32,
-    exits: &mut Vec<usize>,
-) {
-    code.extend_from_slice(&[0x0F, 0x84]);
-    let skip = code.len();
-    code.extend_from_slice(&0u32.to_le_bytes());
-    code.extend_from_slice(&[0x49, 0x83, 0x84, 0x24]);
-    emit_disp32(code, count_offset);
-    code.push(1);
-    code.push(0xB8);
-    code.extend_from_slice(&retired.to_le_bytes());
-    code.push(0xE9);
-    exits.push(code.len());
-    code.extend_from_slice(&0u32.to_le_bytes());
-    let continue_at = code.len();
-    let displacement = (continue_at as i64 - (skip as i64 + 4)) as i32;
-    code[skip..skip + 4].copy_from_slice(&displacement.to_le_bytes());
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_return(code: &mut Vec<u8>, retired: u32) {
-    code.push(0xB8);
-    code.extend_from_slice(&retired.to_le_bytes());
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn patch_jumps(code: &mut [u8], jumps: Vec<usize>, target: usize) {
-    for jump in jumps {
-        let displacement = (target as i64 - (jump as i64 + 4)) as i32;
-        code[jump..jump + 4].copy_from_slice(&displacement.to_le_bytes());
-    }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_disp32(code: &mut Vec<u8>, offset: usize) {
-    let displacement = i32::try_from(offset).expect("Device offset must fit disp32");
-    code.extend_from_slice(&displacement.to_le_bytes());
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-struct ExecutableBlock {
-    memory: *mut std::ffi::c_void,
-    handler: NativeBlock,
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-impl ExecutableBlock {
-    fn new(code: Vec<u8>) -> Result<Self, String> {
-        const PAGE_SIZE: usize = 4096;
-        if code.len() > PAGE_SIZE {
-            return Err("generated block exceeds one executable page".into());
-        }
-        let memory = allocate_rw(PAGE_SIZE)?;
-        // SAFETY: memory owns one writable page and code cannot exceed it.
-        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), memory.cast(), code.len()) };
-        if let Err(error) = protect_rx(memory, PAGE_SIZE) {
-            free(memory);
-            return Err(error);
-        }
-        if !flush(memory, code.len()) {
-            free(memory);
-            return Err("FlushInstructionCache failed".into());
-        }
-        Ok(Self {
-            memory,
-            handler: unsafe { std::mem::transmute::<*mut std::ffi::c_void, NativeBlock>(memory) },
-        })
-    }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-impl Drop for ExecutableBlock {
-    fn drop(&mut self) {
-        free(self.memory);
-    }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-struct ExecutableOri {
-    memory: *mut std::ffi::c_void,
-    handler: NativeOri,
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-unsafe impl Send for ExecutableOri {}
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-unsafe impl Sync for ExecutableOri {}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-impl ExecutableOri {
-    fn new(code: Vec<u8>) -> Result<Self, String> {
-        const PAGE_SIZE: usize = 4096;
-        let memory = allocate_rw(PAGE_SIZE)?;
-        // SAFETY: memory is a writable allocation of PAGE_SIZE bytes.
-        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), memory.cast(), code.len()) };
-        if let Err(error) = protect_rx(memory, PAGE_SIZE) {
-            free(memory);
-            return Err(error);
-        }
-        if !flush(memory, code.len()) {
-            free(memory);
-            return Err("FlushInstructionCache failed".into());
-        }
-        // SAFETY: flush completed after the final RX transition, and code is an ABI-compatible
-        // function generated by emit_ori for the exact NativeOri signature.
-        Ok(Self {
-            memory,
-            handler: unsafe { std::mem::transmute::<*mut std::ffi::c_void, NativeOri>(memory) },
-        })
-    }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-impl Drop for ExecutableOri {
-    fn drop(&mut self) {
-        free(self.memory);
-    }
+    R_ALU_CODES[slot]
+        .get_or_init(|| SinglePageCode::new(&emit_r_alu(mode)))
+        .as_ref()
+        .map(|c| c.handler)
+        .map_err(|_| "native R-ALU unavailable")
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -1030,14 +1353,14 @@ fn emit_addiu() -> Vec<u8> {
         0x83, 0xE0, 0x1F, // and eax, 31
         0xC1, 0xE0, 0x03, // shl eax, 3
         0x48, 0x03, 0xC1, // add rax, rcx
-        0x4C, 0x8B, 0x88, // mov r9, [rax + gpr_offset]
+        0x4C, 0x63, 0x88, // movsxd r9, dword ptr [rax + gpr_offset]
     ];
     code.extend_from_slice(&displacement.to_le_bytes());
     code.extend_from_slice(&[
         0x8B, 0xC2, // mov eax, edx
         0x0F, 0xBF, 0xC0, // movsx eax, ax (sign-extended 16-bit immediate)
-        0x41, 0x01, 0xC1, // add r9d, eax (wrapping 32-bit arithmetic)
-        0x4D, 0x63, 0xC9, // movsxd r9, r9d (restore 64-bit sign extension)
+        0x48, 0x63, 0xC0, // movsxd rax, eax
+        0x49, 0x01, 0xC1, // add r9, rax (64-bit wrapping add matching upstream addiu)
         0x8B, 0xC2, // mov eax, edx
         0xC1, 0xE8, 0x10, // shr eax, 16
         0x83, 0xE0, 0x1F, // and eax, 31 (rt)
@@ -1079,831 +1402,4 @@ fn emit_ori() -> Vec<u8> {
     code.extend_from_slice(&displacement.to_le_bytes());
     code.push(0xC3);
     code
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const MEM_RESERVE: u32 = 0x2000;
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const MEM_COMMIT: u32 = 0x1000;
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const MEM_RELEASE: u32 = 0x8000;
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const PAGE_READWRITE: u32 = 0x04;
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const PAGE_EXECUTE_READ: u32 = 0x20;
-
-#[cfg(all(
-    target_os = "windows",
-    target_arch = "x86_64",
-    not(target_vendor = "uwp")
-))]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn VirtualAlloc(
-        address: *mut std::ffi::c_void,
-        size: usize,
-        allocation: u32,
-        protection: u32,
-    ) -> *mut std::ffi::c_void;
-    fn VirtualProtect(
-        address: *mut std::ffi::c_void,
-        size: usize,
-        protection: u32,
-        old: *mut u32,
-    ) -> i32;
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_vendor = "uwp"))]
-#[link(name = "windowsapp")]
-unsafe extern "system" {
-    fn VirtualAllocFromApp(
-        address: *mut std::ffi::c_void,
-        size: usize,
-        allocation: u32,
-        protection: u32,
-    ) -> *mut std::ffi::c_void;
-    fn VirtualProtectFromApp(
-        address: *mut std::ffi::c_void,
-        size: usize,
-        protection: u32,
-        old: *mut u32,
-    ) -> i32;
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn VirtualFree(address: *mut std::ffi::c_void, size: usize, free_type: u32) -> i32;
-    fn GetCurrentProcess() -> *mut std::ffi::c_void;
-    fn FlushInstructionCache(
-        process: *mut std::ffi::c_void,
-        base: *const std::ffi::c_void,
-        size: usize,
-    ) -> i32;
-}
-
-#[cfg(all(
-    target_os = "windows",
-    target_arch = "x86_64",
-    not(target_vendor = "uwp")
-))]
-fn allocate_rw(size: usize) -> Result<*mut std::ffi::c_void, String> {
-    // SAFETY: VirtualAlloc is called with a fixed one-page size and standard Windows flags.
-    let memory = unsafe {
-        VirtualAlloc(
-            std::ptr::null_mut(),
-            size,
-            MEM_RESERVE | MEM_COMMIT,
-            PAGE_READWRITE,
-        )
-    };
-    if memory.is_null() {
-        Err("VirtualAlloc failed".into())
-    } else {
-        Ok(memory)
-    }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_vendor = "uwp"))]
-fn allocate_rw(size: usize) -> Result<*mut std::ffi::c_void, String> {
-    // SAFETY: VirtualAllocFromApp is called with a fixed one-page size and RW protection.
-    let memory = unsafe {
-        VirtualAllocFromApp(
-            std::ptr::null_mut(),
-            size,
-            MEM_RESERVE | MEM_COMMIT,
-            PAGE_READWRITE,
-        )
-    };
-    if memory.is_null() {
-        Err("VirtualAllocFromApp failed".into())
-    } else {
-        Ok(memory)
-    }
-}
-
-#[cfg(all(
-    target_os = "windows",
-    target_arch = "x86_64",
-    not(target_vendor = "uwp")
-))]
-fn protect_rx(memory: *mut std::ffi::c_void, size: usize) -> Result<(), String> {
-    let mut old = 0;
-    // SAFETY: memory is an RW allocation owned by this function.
-    if unsafe { VirtualProtect(memory, size, PAGE_EXECUTE_READ, &mut old) } == 0 {
-        Err("VirtualProtect failed".into())
-    } else if old != PAGE_READWRITE {
-        Err(format!("unexpected previous protection {old:#x}"))
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_vendor = "uwp"))]
-fn protect_rx(memory: *mut std::ffi::c_void, size: usize) -> Result<(), String> {
-    let mut old = 0;
-    // SAFETY: memory is an RW allocation owned by this function.
-    if unsafe { VirtualProtectFromApp(memory, size, PAGE_EXECUTE_READ, &mut old) } == 0 {
-        Err("VirtualProtectFromApp failed".into())
-    } else if old != PAGE_READWRITE {
-        Err(format!("unexpected previous protection {old:#x}"))
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn flush(memory: *mut std::ffi::c_void, size: usize) -> bool {
-    // SAFETY: memory and size describe the generated RX page.
-    unsafe { FlushInstructionCache(GetCurrentProcess(), memory.cast_const(), size) != 0 }
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn free(memory: *mut std::ffi::c_void) {
-    if !memory.is_null() {
-        // SAFETY: memory came from VirtualAlloc/VirtualAllocFromApp and is released once.
-        let _ = unsafe { VirtualFree(memory, 0, MEM_RELEASE) };
-    }
-}
-
-#[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
-mod tests {
-    use super::*;
-
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    const ORI_R2_R1_00A5: u32 = (13 << 26) | (1 << 21) | (2 << 16) | 0x00A5;
-
-    #[test]
-    fn native_ori_matches_interpreter() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        let mut expected = device::Device::new(false);
-        let mut actual = device::Device::new(false);
-        expected.cpu.gpr[1] = 0x1234_0000;
-        actual.cpu.gpr[1] = 0x1234_0000;
-
-        device::cpu_instructions::ori(&mut expected, ORI_R2_R1_00A5);
-        ori(&mut actual, ORI_R2_R1_00A5);
-
-        assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
-        assert_eq!(native_calls(), 1);
-        assert_eq!(fallback_calls(), 0);
-    }
-
-    #[test]
-    fn native_ori_handles_source_target_and_full_immediate() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        let opcode = (13 << 26) | (4 << 21) | (4 << 16) | 0xFFFF;
-        let mut expected = device::Device::new(false);
-        let mut actual = device::Device::new(false);
-        expected.cpu.gpr[4] = 0xFFFF_FFFF_1234_0000;
-        actual.cpu.gpr[4] = expected.cpu.gpr[4];
-
-        device::cpu_instructions::ori(&mut expected, opcode);
-        ori(&mut actual, opcode);
-
-        assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
-        assert_eq!(native_calls(), 1);
-    }
-
-    #[test]
-    fn zero_destination_is_cleared_before_following_instruction() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        let first: u32 = (13 << 26) | (1 << 21) | 0x00A5;
-        let second: u32 = (9 << 26) | (3 << 16) | 5;
-        let mut state = device::Device::new(false);
-        device::memory::init(&mut state);
-        device::rdram::init(&mut state);
-        device::cpu::map_instructions(&mut state);
-        device::cop0::map_instructions(&mut state);
-        install(&mut state);
-        state.cpu.pc = 0xA000_0000;
-        state.cpu.gpr[0] = 99;
-        state.cpu.gpr[1] = 0x55;
-        state.rdram.mem[0..4].copy_from_slice(&first.to_ne_bytes());
-        state.rdram.mem[4..8].copy_from_slice(&second.to_ne_bytes());
-        state.cpu.instrs[9] = |device, opcode| {
-            device::cpu_instructions::addiu(device, opcode);
-            device.cpu.running = false;
-        };
-
-        device::cpu::run(&mut state);
-
-        assert_eq!(state.cpu.gpr[0], 0);
-        assert_eq!(state.cpu.gpr[3], 5);
-        assert_eq!(native_calls(), 1);
-        assert_eq!(fallback_calls(), 0);
-    }
-
-    #[test]
-    fn native_sll_matches_interpreter_for_shift_edges() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        for opcode in [
-            (1 << 16) | (2 << 11),
-            (1 << 16) | (2 << 11) | (31 << 6),
-            (1 << 16) | 0,
-        ] {
-            let mut expected = device::Device::new(false);
-            let mut actual = device::Device::new(false);
-            expected.cpu.gpr[1] = 0x8000_0001;
-            actual.cpu.gpr[1] = expected.cpu.gpr[1];
-            device::cpu_instructions::sll(&mut expected, opcode);
-            sll(&mut actual, opcode);
-            assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
-        }
-        assert_eq!(native_calls(), 3);
-        assert_eq!(fallback_calls(), 0);
-    }
-
-    #[test]
-    fn cached_alu_block_matches_interpreter_state() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        let opcodes = [
-            (9 << 26) | (1 << 21) | (2 << 16) | 1,
-            (13 << 26) | (2 << 21) | (3 << 16) | 0x80,
-            (3 << 16) | (4 << 11) | (2 << 6),
-            (4 << 21) | (2 << 16) | (5 << 11) | 33,
-            (16 << 26) | (16 << 21) | (6 << 16),
-        ];
-        let initial = block_device(&opcodes);
-        let mut expected = device::Device::new(false);
-        let mut actual = device::Device::new(false);
-        expected.clone_state(&initial);
-        actual.clone_state(&initial);
-        device::cpu::map_instructions(&mut expected);
-        let line = ((expected.cpu.pc_phys >> 5) & 0x1FF) as usize;
-        device::cache::icache_fill(&mut expected, line, 0);
-        for (index, opcode) in opcodes[..4].iter().enumerate() {
-            expected.cpu.gpr[0] = 0;
-            expected.cpu.pc_phys = index as u64 * 4;
-            device::cpu::decode_opcode(&expected, *opcode)(&mut expected, *opcode);
-            expected.cpu.pc += 4;
-            device::cop0::add_cycles(&mut expected, 1);
-        }
-
-        assert!(opcodes[..4].iter().all(|opcode| is_supported_alu(*opcode)));
-        assert!(run_cached_block(&mut actual, 0));
-        assert_eq!(&actual.memory.icache[0].words[..5], &opcodes);
-        assert_eq!(native_calls(), 4, "all four ALU instructions must execute");
-        assert_eq!(actual.cpu.pc, expected.cpu.pc);
-        assert_eq!(actual.cpu.pc_phys, expected.cpu.pc_phys);
-        assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
-        assert_eq!(
-            actual.cpu.cop0.regs[device::cop0::COP0_COUNT_REG],
-            expected.cpu.cop0.regs[device::cop0::COP0_COUNT_REG]
-        );
-        assert_eq!(
-            postcard::to_stdvec(&actual.memory).unwrap(),
-            postcard::to_stdvec(&expected.memory).unwrap()
-        );
-        assert_eq!(
-            postcard::to_stdvec(&actual).unwrap(),
-            postcard::to_stdvec(&expected).unwrap()
-        );
-        assert_eq!(native_calls(), 4);
-    }
-
-    #[test]
-    fn cached_block_stops_on_due_event_after_each_instruction() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        let opcodes = [
-            (9 << 26) | (1 << 21) | (2 << 16) | 1,
-            (9 << 26) | (2 << 21) | (3 << 16) | 1,
-            (9 << 26) | (3 << 21) | (4 << 16) | 1,
-            (15 << 26) | (5 << 16),
-            0,
-        ];
-        let mut state = block_device(&opcodes);
-        device::cache::icache_fill(&mut state, 0, 0);
-        let deadline = state.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] + 1;
-        device::events::create_event_at(&mut state, device::events::EVENT_TYPE_COMPARE, deadline);
-
-        assert!(run_cached_block(&mut state, 0));
-        assert_eq!(state.cpu.pc, 0x8000_0008);
-        assert_eq!(state.cpu.gpr[3], 3);
-        assert_eq!(native_calls(), 2);
-        assert_eq!(
-            state.cpu.cop0.regs[device::cop0::COP0_CAUSE_REG] & device::cop0::COP0_CAUSE_IP7,
-            device::cop0::COP0_CAUSE_IP7
-        );
-    }
-
-    fn block_device(opcodes: &[u32]) -> Box<device::Device> {
-        let mut state = device::Device::new(false);
-        device::memory::init(&mut state);
-        device::rdram::init(&mut state);
-        device::cpu::map_instructions(&mut state);
-        device::cop0::map_instructions(&mut state);
-        install(&mut state);
-        state.cpu.pc = 0x8000_0000;
-        state.cpu.pc_phys = 0;
-        state.cpu.gpr[1] = 1;
-        for (index, opcode) in opcodes.iter().enumerate() {
-            state.rdram.mem[index * 4..index * 4 + 4].copy_from_slice(&opcode.to_ne_bytes());
-        }
-        state
-    }
-
-    #[test]
-    fn block_expanded_alu_matches_interpreter() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        BLOCK_CACHE.with_borrow_mut(|cache| cache.clear());
-        let opcodes = [
-            (9 << 26) | (1 << 16) | 0xfffe,
-            (12 << 26) | (1 << 21) | (2 << 16) | 0x8000,
-            (14 << 26) | (2 << 21) | (3 << 16) | 0xffff,
-            (13 << 26) | (3 << 21) | (4 << 16) | 0x8000,
-            (15 << 26) | (7 << 16) | 0x8000,
-            (10 << 26) | (1 << 21) | (5 << 16) | 0xffff,
-            (11 << 26) | (1 << 21) | (6 << 16) | 0xffff,
-            (16 << 26) | (16 << 21),
-        ];
-        let initial = block_device(&opcodes);
-        let mut actual = device::Device::new(false);
-        let mut expected = device::Device::new(false);
-        actual.clone_state(&initial);
-        expected.clone_state(&initial);
-        device::cache::icache_fill(&mut expected, 0, 0);
-        device::cpu::map_instructions(&mut expected);
-        run_interpreter_prefix(&mut expected, &opcodes[..7]);
-
-        assert!(run_cached_block(&mut actual, 0));
-        assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
-    }
-
-    #[test]
-    fn block_memory_load_store_matches_interpreter() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        BLOCK_CACHE.with_borrow_mut(|cache| cache.clear());
-        let opcodes = [
-            (15 << 26) | (1 << 16) | 0x8000,
-            (13 << 26) | (1 << 21) | (1 << 16) | 0x0100,
-            (43 << 26) | (1 << 21) | (2 << 16),
-            (35 << 26) | (1 << 21) | (3 << 16),
-            (16 << 26) | (16 << 21),
-        ];
-        let initial = block_device(&opcodes);
-        let mut actual = device::Device::new(false);
-        let mut expected = device::Device::new(false);
-        actual.clone_state(&initial);
-        expected.clone_state(&initial);
-        actual.cpu.gpr[2] = 0x89ab_cdef_0123_4567;
-        expected.cpu.gpr[2] = actual.cpu.gpr[2];
-
-        device::cache::icache_fill(&mut expected, 0, 0);
-        device::cpu::map_instructions(&mut expected);
-        run_interpreter_prefix(&mut expected, &opcodes[..4]);
-        assert!(run_cached_block(&mut actual, 0));
-        assert_eq!(native_calls(), 4);
-
-        assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
-        assert!(actual.cpu.branch_state.state == device::cpu::State::Step);
-        assert_eq!(actual.cpu.pc, expected.cpu.pc);
-        assert_eq!(actual.cpu.pc_phys, expected.cpu.pc_phys);
-        assert!(actual.cpu.branch_state.state == expected.cpu.branch_state.state);
-        assert_eq!(
-            actual.cpu.cop0.regs[device::cop0::COP0_COUNT_REG],
-            expected.cpu.cop0.regs[device::cop0::COP0_COUNT_REG]
-        );
-        assert_eq!(
-            postcard::to_stdvec(&actual.memory).unwrap(),
-            postcard::to_stdvec(&expected.memory).unwrap()
-        );
-    }
-
-    #[test]
-    fn block_cache_keeps_virtual_aliases_separate() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        reset_counters();
-        BLOCK_CACHE.with_borrow_mut(|cache| cache.clear());
-        let mut words = [0; 8];
-        words[0] = (9 << 26) | (1 << 16) | 1;
-        words[1] = (13 << 26) | (1 << 21) | (2 << 16) | 2;
-        words[2] = (16 << 26) | (16 << 21);
-
-        assert!(cached_block(0x8000_0000, 0, 0, words).is_some());
-        assert!(cached_block(0x9000_0000, 0, 0, words).is_some());
-        assert_eq!(COMPILED_BLOCKS.load(Ordering::Relaxed), 2);
-    }
-
-    #[test]
-    fn block_cop0_helper_matches_interpreter() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        BLOCK_CACHE.with_borrow_mut(|cache| cache.clear());
-        let opcodes = [
-            (16 << 26) | (2 << 16) | ((device::cop0::COP0_COUNT_REG as u32) << 11),
-            (9 << 26) | (2 << 21) | (3 << 16) | 1,
-            (16 << 26) | (16 << 21),
-            0,
-            0,
-        ];
-        let initial = block_device(&opcodes);
-        let mut actual = device::Device::new(false);
-        let mut expected = device::Device::new(false);
-        actual.clone_state(&initial);
-        expected.clone_state(&initial);
-        actual.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] = 10;
-        expected.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] = 10;
-        actual.cpu.next_event_count = u64::MAX;
-        expected.cpu.next_event_count = u64::MAX;
-        device::cache::icache_fill(&mut expected, 0, 0);
-        device::cpu::map_instructions(&mut expected);
-        run_interpreter_prefix(&mut expected, &opcodes[..2]);
-
-        assert!(supported(opcodes[0]).is_some());
-        assert!(supported(opcodes[1]).is_some());
-        assert!(run_cached_block(&mut actual, 0));
-        assert_eq!(native_calls(), 2);
-        assert_eq!(actual.cpu.next_event_count, u64::MAX);
-        assert_eq!(actual.cpu.gpr[2], expected.cpu.gpr[2]);
-        assert_eq!(actual.cpu.gpr[3], expected.cpu.gpr[3]);
-    }
-
-    #[test]
-    fn block_resets_gpr0_after_load_before_next_instruction() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        BLOCK_CACHE.with_borrow_mut(|cache| cache.clear());
-        let opcodes = [
-            (15 << 26) | (1 << 16) | 0x8000,
-            (13 << 26) | (1 << 21) | (1 << 16) | 0x0100,
-            (35 << 26) | (1 << 21),
-            (9 << 26) | (3 << 16) | 9,
-            (16 << 26) | (16 << 21),
-        ];
-        let initial = block_device(&opcodes);
-        let mut actual = device::Device::new(false);
-        actual.clone_state(&initial);
-        actual.cpu.next_event_count = u64::MAX;
-        actual.rdram.mem[0x100..0x104].copy_from_slice(&0x1234_5678u32.to_ne_bytes());
-
-        assert!(run_cached_block(&mut actual, 0));
-        assert_eq!(actual.cpu.gpr[0], 0);
-        assert_eq!(native_calls(), 4);
-        assert_eq!(actual.cpu.gpr[3], 9);
-    }
-
-    #[test]
-    fn block_memory_fault_keeps_exception_pc_and_cycles() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        BLOCK_CACHE.with_borrow_mut(|cache| cache.clear());
-        let opcodes = [
-            (15 << 26) | (1 << 16) | 0xC123,
-            (13 << 26) | (1 << 21) | (1 << 16) | 1,
-            (35 << 26) | (1 << 21) | (2 << 16),
-            (16 << 26) | (16 << 21),
-            (16 << 26) | (16 << 21),
-        ];
-        let initial = block_device(&opcodes);
-        let mut actual = device::Device::new(false);
-        let mut expected = device::Device::new(false);
-        actual.clone_state(&initial);
-        expected.clone_state(&initial);
-        device::cache::icache_fill(&mut expected, 0, 0);
-        device::cpu::map_instructions(&mut expected);
-        run_interpreter_prefix(&mut expected, &opcodes[..3]);
-
-        assert!(run_cached_block(&mut actual, 0));
-        assert_eq!(actual.cpu.pc, expected.cpu.pc);
-        assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
-        assert!(actual.cpu.branch_state.state == expected.cpu.branch_state.state);
-        assert_eq!(
-            actual.cpu.cop0.regs[device::cop0::COP0_COUNT_REG],
-            expected.cpu.cop0.regs[device::cop0::COP0_COUNT_REG]
-        );
-    }
-
-    #[test]
-    fn block_branch_family_matches_interpreter_delay_slots() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        let cases = [
-            ((2 << 26) | 8, 1, 1),
-            ((3 << 26) | 8, 1, 1),
-            ((4 << 26) | (1 << 21) | (2 << 16) | 3, 7, 7),
-            ((4 << 26) | (1 << 21) | (2 << 16) | 3, 7, 8),
-            ((5 << 26) | (1 << 21) | (2 << 16) | 3, 7, 8),
-            ((5 << 26) | (1 << 21) | (2 << 16) | 3, 7, 7),
-            ((1 << 21) | 8, 1, 1),
-            ((1 << 21) | (31 << 11) | 9, 1, 1),
-        ];
-        for (branch, r1, r2) in cases {
-            reset_counters();
-            BLOCK_CACHE.with_borrow_mut(|cache| cache.clear());
-            let opcodes = [
-                0,
-                branch,
-                (9 << 26) | (3 << 16) | 9,
-                (16 << 26) | (16 << 21),
-                0,
-            ];
-            let initial = block_device(&opcodes);
-            let mut actual = device::Device::new(false);
-            let mut expected = device::Device::new(false);
-            actual.clone_state(&initial);
-            expected.clone_state(&initial);
-            for state in [&mut actual, &mut expected] {
-                state.cpu.gpr[1] = if matches!(branch & 0x3F, 8 | 9) {
-                    0x8000_0020
-                } else {
-                    r1
-                };
-                state.cpu.gpr[2] = r2;
-            }
-            device::cache::icache_fill(&mut expected, 0, 0);
-            device::cpu::map_instructions(&mut expected);
-            run_interpreter_prefix(&mut expected, &opcodes[..3]);
-
-            assert!(run_cached_block(&mut actual, 0));
-            assert_eq!(actual.cpu.pc, expected.cpu.pc);
-            assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
-            assert!(actual.cpu.branch_state.state == expected.cpu.branch_state.state);
-            assert_eq!(
-                actual.cpu.cop0.regs[device::cop0::COP0_COUNT_REG],
-                expected.cpu.cop0.regs[device::cop0::COP0_COUNT_REG]
-            );
-        }
-    }
-
-    #[test]
-    fn block_branch_executes_delay_slot_and_target() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        BLOCK_CACHE.with_borrow_mut(|cache| cache.clear());
-        let opcodes = [
-            (9 << 26) | (1 << 16) | 7,
-            (4 << 26) | (1 << 21) | (1 << 16) | 2,
-            (9 << 26) | (2 << 16) | 9,
-            (16 << 26) | (16 << 21),
-            (16 << 26) | (16 << 21),
-        ];
-        let initial = block_device(&opcodes);
-        let mut actual = device::Device::new(false);
-        let mut expected = device::Device::new(false);
-        actual.clone_state(&initial);
-        expected.clone_state(&initial);
-        device::cache::icache_fill(&mut expected, 0, 0);
-        device::cpu::map_instructions(&mut expected);
-        run_interpreter_prefix(&mut expected, &opcodes[..3]);
-
-        assert!(run_cached_block(&mut actual, 0));
-        assert_eq!(actual.cpu.pc, expected.cpu.pc);
-        assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
-        assert!(actual.cpu.branch_state.state == expected.cpu.branch_state.state);
-        assert_eq!(
-            actual.cpu.cop0.regs[device::cop0::COP0_COUNT_REG],
-            expected.cpu.cop0.regs[device::cop0::COP0_COUNT_REG]
-        );
-    }
-
-    fn run_interpreter_prefix(device: &mut device::Device, opcodes: &[u32]) {
-        for (index, opcode) in opcodes.iter().copied().enumerate() {
-            device.cpu.pc_phys = index as u64 * 4;
-            device.cpu.gpr[0] = 0;
-            device::cpu::decode_opcode(device, opcode)(device, opcode);
-            match device.cpu.branch_state.state {
-                device::cpu::State::Step => device.cpu.pc += 4,
-                device::cpu::State::Take => {
-                    device.cpu.pc += 4;
-                    device.cpu.branch_state.state = device::cpu::State::DelaySlotTaken;
-                }
-                device::cpu::State::NotTaken => {
-                    device.cpu.pc += 4;
-                    device.cpu.branch_state.state = device::cpu::State::DelaySlotNotTaken;
-                }
-                device::cpu::State::DelaySlotTaken => {
-                    device.cpu.pc = device.cpu.branch_state.pc;
-                    device.cpu.branch_state.state = device::cpu::State::Step;
-                }
-                device::cpu::State::DelaySlotNotTaken => {
-                    device.cpu.pc += 4;
-                    device.cpu.branch_state.state = device::cpu::State::Step;
-                }
-                device::cpu::State::Discard => {
-                    device.cpu.pc += 8;
-                    device.cpu.branch_state.state = device::cpu::State::Step;
-                }
-                device::cpu::State::Exception => {
-                    device.cpu.branch_state.state = device::cpu::State::Step
-                }
-            }
-            device::cop0::add_cycles(device, 1);
-        }
-    }
-
-    #[test]
-    fn mapped_special_dispatch_reaches_native_handlers() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        let mut state = device::Device::new(false);
-        device::cpu::map_instructions(&mut state);
-        device::cop0::map_instructions(&mut state);
-        install(&mut state);
-        state.cpu.gpr[1] = 0x8000_0000;
-        state.cpu.gpr[2] = 3;
-        for function in [0, 33, 35, 36, 37, 38, 39] {
-            let opcode = (1 << 21) | (2 << 16) | (3 << 11) | function;
-            device::cpu::decode_opcode(&state, opcode)(&mut state, opcode);
-        }
-        assert_eq!(native_calls(), 7);
-        assert_eq!(fallback_calls(), 0);
-    }
-
-    #[test]
-    fn native_special_alu_family_matches_interpreter() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        let cases: &[(
-            fn(&mut device::Device, u32),
-            fn(&mut device::Device, u32),
-            u32,
-        )] = &[
-            (addu, device::cpu_instructions::addu, 33),
-            (subu, device::cpu_instructions::subu, 35),
-            (and_, device::cpu_instructions::and, 36),
-            (bit_or, device::cpu_instructions::or, 37),
-            (xor, device::cpu_instructions::xor, 38),
-            (nor, device::cpu_instructions::nor, 39),
-        ];
-        for (native, interpreter, function) in cases {
-            for (source, target) in [(u64::MAX, 2), (0x7FFF_FFFF, 1), (0x8000_0000, 0xFFFF_FFFF)] {
-                let opcode = (1 << 21) | (2 << 16) | (3 << 11) | *function;
-                let mut expected = device::Device::new(false);
-                let mut actual = device::Device::new(false);
-                expected.cpu.gpr[1] = source;
-                expected.cpu.gpr[2] = target;
-                actual.cpu.gpr[1] = source;
-                actual.cpu.gpr[2] = target;
-                interpreter(&mut expected, opcode);
-                native(&mut actual, opcode);
-                assert_eq!(actual.cpu.gpr, expected.cpu.gpr, "function {function}");
-            }
-        }
-        assert_eq!(native_calls(), 18);
-        assert_eq!(fallback_calls(), 0);
-    }
-
-    #[test]
-    fn failed_native_setup_falls_back_to_interpreter() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        reset_counters();
-        let mut state = device::Device::new(false);
-        state.cpu.gpr[1] = 9;
-
-        execute(
-            &mut state,
-            ORI_R2_R1_00A5,
-            Err("injected"),
-            device::cpu_instructions::ori,
-        );
-
-        assert_eq!(state.cpu.gpr[2], 9 | 0xA5);
-        assert_eq!(native_calls(), 0);
-        assert_eq!(fallback_calls(), 1);
-    }
-
-    #[test]
-    fn native_addiu_matches_interpreter_for_sign_wrap_and_zero_destination() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(true);
-        reset_counters();
-        for opcode in [
-            (9 << 26) | (1 << 21) | (2 << 16) | 1,
-            (9 << 26) | (1 << 21) | (2 << 16) | 0xFFFF,
-            (9 << 26) | (1 << 21) | 0x8000,
-        ] {
-            let mut expected = device::Device::new(false);
-            let mut actual = device::Device::new(false);
-            expected.cpu.gpr[1] = 0xFFFF_FFFF;
-            actual.cpu.gpr[1] = 0xFFFF_FFFF;
-
-            device::cpu_instructions::addiu(&mut expected, opcode);
-            addiu(&mut actual, opcode);
-
-            assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
-        }
-        assert_eq!(native_calls(), 3);
-        assert_eq!(fallback_calls(), 0);
-    }
-
-    #[test]
-    fn failed_setup_uses_matching_interpreter_handler() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        reset_counters();
-        let cases: &[(
-            fn(&mut device::Device, u32),
-            fn(&mut device::Device, u32),
-            u32,
-        )] = &[
-            (
-                device::cpu_instructions::ori,
-                device::cpu_instructions::ori,
-                ORI_R2_R1_00A5,
-            ),
-            (
-                device::cpu_instructions::addiu,
-                device::cpu_instructions::addiu,
-                (9 << 26) | (1 << 21) | (2 << 16) | 1,
-            ),
-            (
-                device::cpu_instructions::sll,
-                device::cpu_instructions::sll,
-                (1 << 16) | (2 << 11) | (1 << 6),
-            ),
-            (
-                device::cpu_instructions::addu,
-                device::cpu_instructions::addu,
-                (1 << 21) | (2 << 16) | (3 << 11) | 33,
-            ),
-        ];
-        for (_, fallback, opcode) in cases {
-            let mut state = device::Device::new(false);
-            state.cpu.gpr[1] = 0xFFFF_FFFF;
-            state.cpu.gpr[2] = 2;
-            let mut expected = device::Device::new(false);
-            expected.cpu.gpr[1] = state.cpu.gpr[1];
-            expected.cpu.gpr[2] = state.cpu.gpr[2];
-            fallback(&mut expected, *opcode);
-            execute(&mut state, *opcode, Err("injected"), *fallback);
-            assert_eq!(state.cpu.gpr, expected.cpu.gpr);
-        }
-        assert_eq!(native_calls(), 0);
-        assert_eq!(fallback_calls(), 4);
-    }
-
-    #[test]
-    fn disabled_ori_uses_interpreter() {
-        let _guard = TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        set_enabled(false);
-        reset_counters();
-        let mut state = device::Device::new(false);
-        state.cpu.gpr[1] = 7;
-        ori(&mut state, ORI_R2_R1_00A5);
-        assert_eq!(state.cpu.gpr[2], 7 | 0xA5);
-        assert_eq!(native_calls(), 0);
-        assert_eq!(fallback_calls(), 0);
-    }
 }

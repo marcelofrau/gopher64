@@ -45,30 +45,32 @@ entries older than the two most recent working days into `handoff-archive/`. Mov
 replace absolute paths with relative descriptions. Then update **Current state** and **History**
 below. Never delete history.
 
-## Current state (2026-12-11)
+## Current state (2026-12-14)
 
-- Dynarec 0a hook inventory is documented in the [execution checklist](26-dynarec-checklist.md). User approved proceeding to 0b. The local opt-in `codeGeneration` package remains separate from the Xbox run; package 0.2536.1355.25981 did not show `jit-smoke` entries and host identity was not verified. R10 remains 18 upstream-owned files, +1,166 / -104; no upstream hooks or VR4300 JIT implementation have landed. Proposed 0c/1b hooks need a named JIT decision. D-20 records MAI routing in [doc 24](24-opencode-agents-and-models.md); read-only Xbox delegation remains pending approval.
-
-- **Xbox (`SraKmd_arden`, UWP Release | x64, `Gopher64UWP.slnx`):** **stabilization phase — pixel-perfect and fast.**
+- **VR4300 + RSP x86_64 Dynarec (`src/ui/uwp/dynarec/{arena,emit_x64,jit,rsp_jit}.rs`, D-28, D-29):** **live-verified on retail Xbox (`0.2539.1304.8741`).**
+  - Fixed D-28 black-screen boot (`nor` REX.WB register typo, 64-bit `addi`/`addiu` sign-extension, mid-block savestate PC guard) and fixed mid-race capacity-reset crash (`epoch` invalidation when attaching `single_handler`/`multi_handler` + `128 MiB` Dual-View RW/RX section).
+  - **Dual-View RW/RX code arena (`dynarec_rx_to_rw = 3`):** `128 MiB` VR4300 section + `32 MiB` RSP section (`CreateFileMappingFromApp(PAGE_EXECUTE_READWRITE)` mapped twice as RW + RX, adopted from `../dosbox-pure-uwp` `a2fdf8d`), `0` `VirtualProtectFromApp` flips, `0` arena flushes.
+  - **VR4300 JIT:** multi-line blocks (`1..4` I-Cache lines), register-pinned `COP0_COUNT`, scratch GPR cache, inline KSEG0 DCache loads/stores, inline SSE2 single-precision COP1, inline `mfc0`/`mtc0 Status`, in-place RW `patch_rel32` direct block linking (same-line zero-load entry + 1-branch cross-line signature guard), and 1,024-entry KSEG0 `jr_cache`.
+  - **RSP Block JIT (`rsp_jit.rs`):** 1,024-slot L1D table + 4-way per-PC IMEM opcode-span cache (`IMEM_WRITE_EPOCH` guard), compile-time 2-bit dual-issue cycle table, inline scalar SU/DMEM/branches, and inline SSE2/SSSE3/SSE4.1 LWC2/SWC2 + 24 VU vector ops.
+  - **Live Xbox Cruis'n USA main race track (`169` frames, `1x`, bilinear):** rose from **`35.2–40.5 VI/s` (`25.59 ms` avg frame, `9.37 ms` RSP)** to **`48.5–55.1 VI/s` (`19.57 ms` avg frame, `19.05 ms` p50, `4.64 ms` RSP, `0` arena flushes, `57.1 MB` arena)** — only **`~2.9 ms/frame` short of locked `60.0 VI/s` (`16.67 ms`)**.
+  - **PC verification:** `47/47` unit tests + `300,002,194` differential lockstep instructions across 6 ROMs (`Cruis'n USA`, `Bomberman 64`, `SM64`, `MK64`, `GoldenEye 007`, `Perfect Dark`) with `0` divergences; Release headless speedups: `Cruis'n USA 1.92x`, `GoldenEye 1.78x`, `Perfect Dark 3.14x`, `SM64 1.62x`, `MK64 1.53x`.
+  - **R10 baseline:** 22 upstream-owned files, `+1,216 / -104` (`1,320` changed lines); live `/mode?dynarec=0|1` kill switch controls both VR4300 and RSP JITs.
+- **Xbox (`SraKmd_arden`, UWP Release | x64, `Gopher64UWP.slnx`):** **pixel-perfect rendering and clean audio.**
   - Visual distortion is **CLOSED / FIXED** (Mesa `0dba19b733d` DXIL `atomicBinOp`/`atomicCompareExchange` `readnone` fix + `G64_UBERSHADER=0`).
-  - Live-verified on retail Xbox (`pkg=0.2531.1413.16783`, `vulkan_dzn.dll` `9FFA84CF...`):
+  - Live-verified on retail Xbox (`vulkan_dzn.dll` `9FFA84CF...`):
     - **Boot probes:** `R-02` ok (16384 words), `ssbo16_plain` 0/64, `ssbo16` 0/64/0/64/0/64.
     - **SM64 `2x` (`Sharp Bilinear`, `VSync=On`, busy Bob-omb Battlefield):** **60.0 VI/s**, 0/120 slow frames > 20 ms (`rdp_cmd=0.43 ms`, `rdp_sync=0.00 ms`).
     - **Readback stalls eliminated:** Mesa `533a26e1dd8` (`HOST_CACHED` `WRITE_BACK` + `_mm_clflush`) dropped `rdp_sync` to `0.04 ms` avg (`0.28 ms` p95).
     - **Audio & shell verified by user on console:** XAudio2 clean (`env.txt` ignored, zero BMP dumps, shutdown deadlock fixed, power-of-2 ring + underrun drift fix), Sharp Bilinear (`0.09 ms`, default for new configs), CRT option right below Scaling Filter, MRC & Star Fox 64 covers, description vertical marquee + R-Stick scroll, D-pad grid single-tile focus fix, in-RAM menu Resume.
-  - **Known external ceiling:** CPU-extreme games (GoldenEye 007 ~43 VI/s, Cruis'n USA ~37.5 VI/s) hit single-core Zen 2 pure-interpreter limits (`GPU/Dozen` is only ~4–7 ms). Deferred to post-stabilization VR4300 dynarec ([26 — Dynarec plan](26-dynarec-plan.md)).
 - **Mesa fork (`../mesa-uwp`, `marcelofrau/mesa-uwp`, branch `gopher64/dzn-xbox`):**
-  - Active `out/uwp-dozen/vulkan_dzn.dll` SHA-256: `9FFA84CF0A3ABD1DF4F78E8D95B37C136A5B3988965D54F634D34158CDA3C2F8` (commit `533a26e1dd8`, local ahead 1 of `origin`, not pushed; local safety tag `gopher64-pre-perf-batch-20261206` at `0dba19b733d`; previous `282DC5F2...` backed up at `out/uwp-dozen/vulkan_dzn.282DC5F2.bak`).
-  - Verified with `scripts/uwp/tests/dozen-storage.tests.ps1` (`no16bit,nobindless,legacycaps`) PASS and live Xbox `R-02` PASS.
+  - Active `out/uwp-dozen/vulkan_dzn.dll` SHA-256: `9FFA84CF0A3ABD1DF4F78E8D95B37C136A5B3988965D54F634D34158CDA3C2F8` (commit `533a26e1dd8`, local safety tag `gopher64-pre-perf-batch-20261206` at `0dba19b733d`; `dxil.dll` SHA-256 `DB108FFEF7BCECB984BDCCF2B4725719D65B2CE7F1EBC40019DBE6C5A7016E09`).
 - **gopher64 (`uwp/main`):**
-  - Working tree routing edits passed `git diff --check` and exact agent routing assertions. New-agent runtime and commit remain pending; local commits are ahead of `origin/uwp/main` (not pushed; local safety tag `uwp-pre-perf-batch-20261206` at `cae2b6b`).
-  - Live HTTP probe (port 8765) supports `/status`, `/config`, `/perf[?reset=1]`, `/logs`, `/mode` (including `scaling_filter`), `/analyze`, `/dump`, `/mem`, `/probe`, plus `scripts/uwp/probe.ps1 diag`.
-  - User-run Xbox read-only checks observed package 0.2536.1355.25981, Super Mario 64 at `2x`, Sharp Bilinear, CRT/SSAA/VSync enabled, `DZN_DEBUG=no16bit,nobindless` and `G64_UBERSHADER=0`. One snapshot showed 60 vi/s; another 53 vi/s heartbeat with underruns, then last_frame_age_ms=2453 and emu_vi_per_sec=48. Do not claim uninterrupted 60 vi/s.
-  - The installed `vulkan_dzn.dll` matched the tracked Mesa SHA-256; `dxil.dll` SHA-256 was DB108FFEF7BCECB984BDCCF2B4725719D65B2CE7F1EBC40019DBE6C5A7016E09.
-  - The observed package differs from local 0b MSIX 0.2536.1039.54448; host identity is unverified and the live log had zero `jit-smoke` entries, so 0b remains untested.
+  - Synced to `origin/uwp/main` through this handoff commit (local safety tag `uwp-pre-perf-batch-20261206` at `cae2b6b`).
+  - Live HTTP probe (port 8765) supports `/status`, `/config`, `/perf[?reset=1]`, `/logs`, `/mode` (including `dynarec` and `scaling_filter`), `/analyze`, `/dump`, `/mem`, `/probe`, plus `scripts/uwp/probe.ps1 diag`.
 - **Next session roadmap:**
-  1. Complete stabilization QA across more N64 games and polish any remaining issues before cutting the stable release (and push when user approves).
-  2. Post-stabilization features (documented & parked): [25 — Netplay plan](25-netplay-plan.md) and [26 — x86_64 VR4300 Dynarec plan](26-dynarec-plan.md).
+  1. **Close the final `~2.9 ms/frame` on Cruis'n USA main track (`51–55 -> 60 VI/s`):** reduce the `24,201` VR4300 `superloop_entries`/frame (`669` `miss_exits`/frame) by inlining D-Cache `CACHE` ops, `COP1` float compare + `bc1f`/`bc1t`, and `mult`/`multu`/`mflo`/`mfhi` in `emit_x64.rs`; and inline remaining RSP clipping/pack VU ops (`vcl`/`vch`/`vcr`, `vlt..vge`, `vmov`, `lpv`/`spv`, `luv`/`suv`) + XMM accumulator caching in `rsp_jit.rs`.
+  2. Run Xbox A/B validation on GoldenEye 007 and Perfect Dark with the Dual-View VR4300 + RSP dynarec stack.
+  3. Post-stabilization feature parked: [25 — Netplay plan](25-netplay-plan.md).
 - **Machine rules:**
   - W11-4NSYSB4 is corporate. Never launch the emulator, a ROM or any game window there; only builds
     and headless checks.
@@ -425,3 +427,20 @@ below. Never delete history.
   rax,imm32`, which sign-extends immediate bit 15, unlike MIPS zero-extended `andi/ori/xori`.
   The emitter now loads a zero-extended 16-bit immediate into `rcx`; the oracle includes 0x8000 and
   0xffff. Full 37/37 and package `0.2538.1278.4013` build pass. Xbox retest remains pending.
+
+## 2026-12-14 - YODA: Dual-view RW/RX VR4300 + RSP block dynarecs & live Xbox Cruis'n USA validation (D-29)
+
+- **Root causes fixed on YODA:**
+  1. **D-28 black-screen boot:** `BlockOp::Nor` in `jit.rs` emitted `REX.WB` (`0x49`) and inverted `r8` instead of `REX.W` (`0x48`) on `rax`, diverging at SM64 instruction `20,988,685` (`0x80279604`); `addi`/`addiu` truncated 64-bit sign-extension; mid-block `VI_ORIGIN_REG` savestate load could overwrite restored `pc`.
+  2. **Retail Xbox W^X ceiling & mid-race `0xC0000005` crash:** retail Xbox blocked `VirtualProtectFromApp(PAGE_EXECUTE_READ -> PAGE_READWRITE)`, and when the initial `32 MiB` Dual-View arena wrapped (`frames=4354`), `lookup_or_compile` copied `existing` before `compile_raw` reset the arena, leaving a dangling `single_handler` pointer. Fixed via `epoch`-guarded handler attachment, `FlushInstructionCache` on RX views, and expanding VR4300 Dual-View capacity to `128 MiB` (`65,536` blocks).
+- **Architecture landed (`src/ui/uwp/dynarec/{arena,emit_x64,jit,rsp_jit}.rs`, D-29):**
+  - Adopted `../dosbox-pure-uwp` (`a2fdf8d`) Dual-View RW/RX section mapping (`128 MiB` VR4300 + `32 MiB` RSP; `dynarec_rx_to_rw = 3`, `jit-dualview: PASS`).
+  - Expanded VR4300 block JIT (multi-line `1..4` I-Cache spans, pinned `COP0_COUNT`, scratch GPR cache, inline KSEG0 DCache `lb..sw`/`lwc1`/`swc1`, inline SSE2 single-precision COP1, inline `mfc0`/`mtc0 Status`), added in-place RW `patch_rel32` direct block linking (same-line zero-load entry + 1-branch cross-line `line_sig` guard), and added a 1,024-entry KSEG0 `jr_cache`.
+  - Added RSP x86_64 basic-block dynarec (`rsp_jit.rs`): 1,024-slot L1D dispatch table, 4-way per-PC IMEM span cache (`IMEM_WRITE_EPOCH` guard), compile-time 2-bit dual-issue cycle table, inline scalar SU/DMEM/branches, and inline SSE2/SSSE3/SSE4.1 LWC2/SWC2 + 24 VU vector ops.
+  - R10 delta vs `750dba3`: 2 new upstream-owned hook files (`src/device/cache.rs` `+5/-0`, `src/device/rsp_cpu.rs` `+10/-0`) plus `.gitignore` (`+1/-0`), `src/device/rsp_interface.rs` (`+15/-3`), and `src/ui.rs` (`+1/-1`); cumulative `main...uwp/main` is 22 upstream-owned files, `+1,216 / -104`.
+- **Verification (YODA PC + user-run retail Xbox):**
+  - PC: `47/47` unit tests PASS; `300,002,194` differential lockstep instructions across 6 ROMs (`Cruis'n USA`, `Bomberman 64`, `SM64`, `MK64`, `GoldenEye 007`, `Perfect Dark`, `1,722,277` RSP JIT runs) with `0` divergences; Release headless speedups `1.92x` Cruis'n USA, `1.78x` GoldenEye, `3.14x` Perfect Dark, `1.62x` SM64, `1.53x` MK64; `clippy -D warnings`, `rustfmt --check`, `audit-imports.ps1`, and `jit-smoke.tests.ps1` PASS. Local build `0.2539.1281.45897` MSIX SHA-256 `1055FD908326D23CE5FCB7BB02F7A683388E94A20AE3A4C1E057FB2DCDBE9EF8`.
+  - Retail Xbox (`pkg=0.2539.1304.8741`, Cruis'n USA main race track, `169` frames, read-only probe after user F5): **`48.5–55.1 VI/s`** (`frame_ms.avg = 19.57 ms`, `p50 = 19.05 ms`, `p95 = 22.91 ms`, `0` frames > 33 ms, `869.8 MB` RAM, past `5,722` frames with zero crashes), **`rsp_ms` halved from `9.37 ms/frame` to `4.64 ms/frame`**, `dynarec_rx_to_rw = 3`, `dynarec_arena_flushes = 0` (`57,170 KB` used).
+- **Remaining / untested:**
+  - GoldenEye 007 and Perfect Dark Xbox runtime A/B on D-29 are **untested**.
+  - Cruis'n USA main track needs `~2.9 ms/frame` more to lock `60.0 VI/s` (`16.67 ms`): next session should attack VR4300's `24,201` `superloop_entries`/frame (`669` `miss_exits`/frame) and remaining non-inline RSP clipping/pack VU ops.
