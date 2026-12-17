@@ -130,7 +130,7 @@ private:
     std::string launch_path_;
     ImFont* font_ = nullptr;     // ChiKareGo2: descriptions, details card, hints
     ImFont* ui_font_ = nullptr;  // contm: sidebar menu, page titles, headers, row labels
-    Texture background_, sidebar_, mascot_, wordmark_;
+    Texture background_, sidebar_, mascot_, wordmark_, resume_icon_;
     std::vector<Texture> icons_;
     std::map<std::string, Texture> tela_;  // Tela icon theme (orange), file browser icons
     std::map<std::string, std::optional<int64_t>> settings_;  // config.json values, read once per page visit

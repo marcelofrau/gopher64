@@ -31,6 +31,9 @@ void g64_audio_put(G64Audio *audio, const void *data, int bytes);
 // Bytes currently buffered (queued but not yet played), mirroring SDL_GetAudioStreamQueued.
 int g64_audio_queued(G64Audio *audio);
 
+// Drops every queued sample (SDL_ClearAudioStream).
+void g64_audio_clear(G64Audio *audio);
+
 // Change the S16LE format (freq/channels), mirroring SDL_SetAudioStreamFormat.
 int g64_audio_set_format(G64Audio *audio, int freq, int channels);
 

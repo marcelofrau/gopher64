@@ -59,6 +59,7 @@ struct G64Audio {
 
     // Fractional read cursor for linear resampling.
     double resample_pos = 0.0;
+    int16_t last_l = 0, last_r = 0; // last emitted frame, faded out on underrun to avoid a click
 
     // Recycled output buffers.
     std::vector<std::vector<int16_t>> buffers;
@@ -188,8 +189,20 @@ size_t G64Audio::resample_locked(int16_t *out, size_t frames) {
 
     // Zero-fill the tail on underrun and mirror upstream's -0.0005 drift nudge down so
     // freq_ratio cannot stay ratcheted at 1.005 indefinitely.
+    if (produced > 0) {
+        last_l = out[(produced - 1) * 2];
+        last_r = out[(produced - 1) * 2 + 1];
+    }
     if (produced < frames) {
-        std::memset(out + produced * 2, 0, (frames - produced) * 2 * sizeof(int16_t));
+        // Ramp the last frame to silence over ~2 ms instead of a hard step to zero.
+        constexpr size_t kFade = 64;
+        for (size_t f = produced; f < frames; ++f) {
+            const size_t i = f - produced;
+            const float g = i < kFade ? 1.0f - static_cast<float>(i + 1) / kFade : 0.0f;
+            out[f * 2] = static_cast<int16_t>(last_l * g);
+            out[f * 2 + 1] = static_cast<int16_t>(last_r * g);
+        }
+        last_l = last_r = 0;
         const float next = freq_ratio - 0.0005f;
         freq_ratio = next < 0.995f ? 0.995f : next;
     }
@@ -363,6 +376,16 @@ int g64_audio_queued(G64Audio *audio) {
         return 0;
     }
     return static_cast<int>(audio->ring_count_atomic.load(std::memory_order_relaxed) * sizeof(int16_t));
+}
+
+void g64_audio_clear(G64Audio *audio) {
+    if (audio == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(audio->mutex);
+    audio->ring_head = audio->ring_tail = audio->ring_count = 0;
+    audio->ring_count_atomic.store(0, std::memory_order_relaxed);
+    audio->resample_pos = 0.0;
 }
 
 int g64_audio_set_format(G64Audio *audio, int freq, int channels) {

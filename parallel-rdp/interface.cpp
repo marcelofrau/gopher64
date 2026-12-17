@@ -1,6 +1,7 @@
 #include "interface.hpp"
 #include "../retroachievements/retroachievements.h"
 #include "rdp_device.hpp"
+#include "rdram_tracker.hpp"
 #include "spirv.hpp"
 #include "spirv_crt.hpp"
 #include "wsi.hpp"
@@ -22,22 +23,7 @@
 extern "C" PFN_vkGetInstanceProcAddr g64_uwp_dozen_loader();
 extern "C" void gopher64_uwp_log_native(const char *message);
 extern "C" void g64_uwp_install_granite_logger();
-extern "C" uint8_t G64_UWP_RDRAM_SYNC_ACTIVE;
-extern "C" uint64_t G64_UWP_RDRAM_DIRTY_PAGES[32];
 static bool g64_first_swapchain_frame = false;
-
-static inline void g64_uwp_rdram_clear_dirty() {
-  G64_UWP_RDRAM_SYNC_ACTIVE = 0;
-  std::memset(G64_UWP_RDRAM_DIRTY_PAGES, 0, sizeof(G64_UWP_RDRAM_DIRTY_PAGES));
-}
-
-static inline void g64_uwp_rdram_mark_dirty(uint32_t offset8, uint32_t end8) {
-  if (end8 <= offset8) return;
-  const uint32_t p0 = offset8 >> 9;
-  const uint32_t p1 = std::min<uint32_t>((end8 - 1) >> 9, 2047u);
-  for (uint32_t p = p0; p <= p1; ++p)
-    G64_UWP_RDRAM_DIRTY_PAGES[p >> 6] |= (uint64_t(1) << (p & 63));
-}
 #endif
 
 #ifdef _WIN32
@@ -102,21 +88,24 @@ enum user_event_codes {
 typedef struct {
   uint32_t depthbuffer_address;
   uint32_t framebuffer_address;
-  uint32_t framebuffer_y_offset;
-  uint32_t texture_address;
   uint32_t framebuffer_pixel_size;
   uint32_t framebuffer_width;
   uint32_t texture_pixel_size;
-  uint32_t texture_width;
-  uint32_t framebuffer_height;
-  bool depth_buffer_enabled;
+  bool depth_compare;
+  bool depth_update;
 } FrameBufferInfo;
 
 typedef struct {
   uint32_t cmd_data[0x00040000 >> 2];
   int cmd_cur;
   int cmd_ptr;
-  uint32_t region;
+  int32_t scissor_xh, scissor_yh, scissor_xl, scissor_yl;
+  // Last pixel column/row for the exclusive scissor edges.
+  int32_t scissor_x_last, scissor_y_last;
+  uint32_t scissor_field;    // interlace: only every other line is drawn
+  uint32_t scissor_keep_odd; // which lines are kept in field mode
+  uint32_t cycle_type;
+  uint64_t busy_until; // CPU cycle at which the RDP finishes its queued work
   FrameBufferInfo frame_buffer_info;
 } RDP_DEVICE;
 
@@ -150,8 +139,145 @@ static uint32_t g64_scaling_filter = 0;
 static const uint32_t *fragment_spirv;
 static size_t fragment_size;
 
-static std::vector<bool> rdram_dirty;
-static uint64_t sync_signal;
+// RDRAM handed to parallel-rdp that the GPU may not have finished with yet
+static RdramTracker rdram_tracker;
+static bool synchronous_rdram_uploads;
+
+// the timeline value that will cover commands enqueued now
+static uint64_t mark_stamp() { return processor->get_timeline_value() + 1; }
+
+// Upscaling reads full color and depth rows down to the lowest scissored
+// line drawn (Renderer::update_deduced_height). Fallback uploads cover the
+// same range rounded out to IncoherentPageSize. The tracker uses the possible
+// GPU write ranges and the pages queued for readback. The renderer only queues
+// depth readbacks through the last row of a depth-writing primitive. Each
+// entry remembers the end already marked for its stamp.
+struct FramebufferAccess {
+  uint64_t stamp;
+  uint32_t address;
+  uint64_t end;
+
+  void mark(uint32_t addr, uint32_t size, uint64_t s,
+            RdramTracker::Access access, bool page_aligned) {
+    if (size == 0)
+      return;
+    uint64_t begin = addr;
+    uint64_t limit = begin + size;
+    if (page_aligned) {
+      constexpr uint64_t mask =
+          RDP::ImplementationConstants::IncoherentPageSize - 1;
+      begin &= ~mask;
+      limit = (limit + mask) & ~mask;
+    }
+    if (stamp != s || address != addr)
+      *this = {s, addr, begin};
+    if (end < limit) {
+      rdram_tracker.mark(end, limit - end, access, s);
+      end = limit;
+    }
+  }
+};
+static FramebufferAccess color_access, depth_reads, depth_writes;
+
+// A primitive covering pixels [x0, x1] x [y0, y1] before scissoring.
+// Track direct primitive writes inside the scissor, in addition to the full
+// row/page accesses above. The color buffer always counts as written (that
+// also covers blender reads).
+static void mark_primitive(int32_t x0, int32_t x1, int32_t y0, int32_t y1) {
+  auto &fb = rdp_device.frame_buffer_info;
+  // parallel-rdp stores I4 color buffers as one byte per pixel
+  unsigned color_size_log2 =
+      fb.framebuffer_pixel_size ? fb.framebuffer_pixel_size - 1 : 0;
+  uint32_t bytes = 1u << color_size_log2;
+  // Mirror framebuffer bases into physical RDRAM before clipping the ranges.
+  uint32_t rdram_mask = gfx_info.RDRAM_SIZE - 1;
+  uint32_t color_base = fb.framebuffer_address & rdram_mask;
+  uint32_t depth_base = fb.depthbuffer_address & rdram_mask;
+  uint64_t stamp = mark_stamp();
+
+  y1 = std::min(y1, rdp_device.scissor_y_last);
+  // First row the RDP can touch: primitives are clipped to the scissor top
+  // (Renderer::allocate_span_jobs / compute_conservative_max_num_tiles).
+  int32_t scissor_top = std::max(rdp_device.scissor_yh, 0);
+
+  bool fallback = !processor->is_rdram_host_coherent();
+  bool upscaled = gfx_info.upscale > 1;
+  if (y1 >= 0 && (upscaled || fallback)) {
+    using Access = RdramTracker::Access;
+    if (fallback) {
+      // Whole rows are tracked, but only from the scissor top down: the
+      // RDP cannot touch anything above it, and games can keep live data
+      // in the scissored-out rows. GPU writes only reach host memory
+      // through the per-pixel write mask, which stays zero for pixels the
+      // scissor clipped away.
+      if (y1 >= scissor_top) {
+        uint32_t stride = fb.framebuffer_width;
+        uint32_t offset = stride * uint32_t(scissor_top);
+        uint32_t size = stride * uint32_t(y1 - scissor_top + 1);
+        color_access.mark(color_base + offset * bytes, size * bytes, stamp,
+                          Access::Write, !synchronous_rdram_uploads);
+        if (fb.depth_update && fb.depthbuffer_address != fb.framebuffer_address)
+          depth_writes.mark(depth_base + offset * 2, size * 2, stamp,
+                            Access::Write, !synchronous_rdram_uploads);
+        else if (upscaled || !synchronous_rdram_uploads || fb.depth_compare ||
+                 fb.depth_update)
+          depth_reads.mark(depth_base + offset * 2, size * 2, stamp,
+                           Access::Read, !synchronous_rdram_uploads);
+      }
+      return;
+    }
+    uint32_t pixels = fb.framebuffer_width * uint32_t(y1 + 1);
+    uint32_t depth_size = 2u * pixels;
+    color_access.mark(color_base, pixels * bytes, stamp, Access::Read, false);
+    if (upscaled || !synchronous_rdram_uploads || fb.depth_compare ||
+        fb.depth_update) {
+      // Direct import exposes the padding read by the word-aligned pre/post
+      // passes. The tracker block already covers the aligned-down start.
+      if ((fb.framebuffer_address & ~3u) != (fb.depthbuffer_address & ~3u)) {
+        uint32_t pixel_mask = (4u >> color_size_log2) - 1u;
+        uint32_t aligned_pixels = (pixels + pixel_mask) & ~pixel_mask;
+        uint32_t aligned_end = (depth_base & ~3u) + 2u * aligned_pixels;
+        depth_size =
+            std::max(depth_base + depth_size, aligned_end) - depth_base;
+      }
+      depth_reads.mark(depth_base, depth_size, stamp, Access::Read, false);
+    }
+  }
+
+  // The renderer includes the right scissor pixel in fill and copy modes.
+  int32_t scissor_right = rdp_device.cycle_type >= 2
+                              ? rdp_device.scissor_xl
+                              : rdp_device.scissor_x_last;
+  x0 = std::max(x0, rdp_device.scissor_xh);
+  x1 = std::min({x1, scissor_right, int32_t(fb.framebuffer_width) - 1});
+  y0 = std::max(y0, rdp_device.scissor_yh);
+  if (x1 < x0 || y1 < y0)
+    return;
+
+  rdram_tracker.mark_rect(color_base, fb.framebuffer_width, bytes, x0, x1, y0,
+                          y1, RdramTracker::Access::Write, stamp);
+
+  if (fb.depth_update)
+    rdram_tracker.mark_rect(depth_base, fb.framebuffer_width, 2, x0, x1, y0, y1,
+                            RdramTracker::Access::Write, stamp);
+  else if (fb.depth_compare && !upscaled)
+    rdram_tracker.mark_rect(depth_base, fb.framebuffer_width, 2, x0, x1, y0, y1,
+                            RdramTracker::Access::Read, stamp);
+}
+
+// Texture loads: parallel-rdp asks this about the RDRAM each TMEM upload
+// reads, as the load is enqueued (see
+// Renderer::set_texture_load_snapshot_filter). Accepted ranges are copied
+// right away, so later writes to them don't have to wait for the GPU. Ranges
+// the RDP still has pending writes to (render-to-texture) can't be copied from
+// host memory; the GPU reads those in place, so they are marked as RDP reads.
+static bool texture_load_snapshot_filter(uint32_t address, uint32_t length) {
+  if (rdram_tracker.conflict(address, length, false) <=
+      processor->get_completed_timeline())
+    return true;
+  rdram_tracker.mark(address, length, RdramTracker::Access::Read, mark_stamp());
+  return false;
+}
 
 static TTF_Font *message_font;
 static std::queue<Message> messages;
@@ -190,7 +316,7 @@ static void add_joystick_event(void *userdata) {
 
 bool sdl_event_filter(void *userdata, SDL_Event *event) {
   if (event->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
-      event->type == SDL_EVENT_TERMINATING) {
+      event->type == SDL_EVENT_TERMINATING || event->type == SDL_EVENT_QUIT) {
     callback.paused = false;
     callback.emu_running = false;
   } else if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED &&
@@ -210,6 +336,9 @@ bool sdl_event_filter(void *userdata, SDL_Event *event) {
     callback.paused = true;
   } else if (event->type == SDL_EVENT_WINDOW_RESTORED) {
     callback.paused = false;
+    if (callback.emu_running) {
+      wsi_platform->do_resize();
+    }
   } else if (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) {
     SDL_Event user_event;
     switch (event->key.scancode) {
@@ -377,11 +506,6 @@ void rdp_idle() {
 #ifdef GOPHER64_UWP
   g64_uwp_perf_add_rdp_sync(t0);
 #endif
-  sync_signal = 0;
-  rdram_dirty.assign(gfx_info.RDRAM_SIZE >> 3, false);
-#ifdef GOPHER64_UWP
-  g64_uwp_rdram_clear_dirty();
-#endif
 }
 
 static void rdp_new_processor() {
@@ -414,11 +538,27 @@ static void rdp_new_processor() {
     LOGE("Failed to get hidden_rdram\n");
   }
 
-  sync_signal = 0;
-  rdram_dirty.assign(gfx_info.RDRAM_SIZE >> 3, false);
-#ifdef GOPHER64_UWP
-  g64_uwp_rdram_clear_dirty();
-#endif
+  bool single_threaded =
+      processor->set_texture_load_snapshot_filter(texture_load_snapshot_filter);
+  if (!single_threaded)
+    LOGE("Texture load snapshots need single-threaded command processing\n");
+
+  synchronous_rdram_uploads =
+      single_threaded && !processor->is_rdram_host_coherent();
+  // Staging uploads that run on this thread cannot race CPU writes, so track
+  // the blocks the GPU may write within each readback page in that mode.
+  rdram_tracker.reset(gfx_info.RDRAM_SIZE,
+                      synchronous_rdram_uploads
+                          ? RDP::ImplementationConstants::IncoherentPageSize
+                          : 0);
+  if (synchronous_rdram_uploads)
+    processor->set_rdram_write_mask_clear_callback(
+        [](uint32_t page, uint64_t completed) {
+          rdram_tracker.retire_readback_writes(page, completed);
+        });
+  color_access = {};
+  depth_reads = {};
+  depth_writes = {};
 }
 
 static ImageHandle create_message_image(Vulkan::Device &device, int width,
@@ -497,7 +637,8 @@ static ImageHandle create_message_image(Vulkan::Device &device, int width,
 }
 
 bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
-              size_t font_size, uint32_t save_state_slot) {
+              size_t font_size, uint32_t save_state_slot,
+              bool enable_speedlimiter) {
 // UWP-PORT: Dozen WSI integration and native logging (D-07)
 #ifdef GOPHER64_UWP
   g64_uwp_install_granite_logger(); // route Granite LOGx into the host log before any LOGE fires
@@ -640,7 +781,7 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
 #endif
 
   callback.emu_running = true;
-  callback.enable_speedlimiter = true;
+  callback.enable_speedlimiter = enable_speedlimiter;
   callback.paused = false;
   callback.save_state_slot = save_state_slot;
   crop_letterbox = false;
@@ -885,7 +1026,8 @@ static void render_frame(Vulkan::Device &device) {
     // pass.
     if (image) {
       calculate_viewport(&vp.x, &vp.y, &vp.width, &vp.height,
-                         image->get_height() / gfx_info.upscale);
+                         image->get_height() /
+                             (gfx_info.ssaa ? 1 : gfx_info.upscale));
 
       if (gfx_info.crt) {
         // Set shader parameters
@@ -1072,34 +1214,25 @@ CALL_BACK rdp_check_callback() {
   return return_value;
 }
 
-void rdp_check_framebuffers(uint32_t address, uint32_t length) {
-  if (sync_signal) {
-    address >>= 3;
-    length = (length + 7) >> 3;
+void rdp_check_rdram(uint32_t address, uint32_t length, bool write) {
+  uint64_t completed = processor->get_completed_timeline();
+  // fast path: everything the RDP has touched is already done
+  if (rdram_tracker.max_stamp() <= completed)
+    return;
 
-    if (address >= rdram_dirty.size())
-      return;
-
-    uint32_t end_addr =
-        std::min(address + length, static_cast<uint32_t>(rdram_dirty.size()));
-
-    auto it = std::find(rdram_dirty.begin() + address,
-                        rdram_dirty.begin() + end_addr, true);
-    if (it != rdram_dirty.begin() + end_addr) {
+  uint64_t stamp = rdram_tracker.conflict(address, length, write);
+  if (stamp <= completed)
+    return;
+  // Signal the queued commands if they haven't been submitted yet.
+  if (stamp > processor->get_timeline_value())
+    processor->signal_timeline();
 #ifdef GOPHER64_UWP
-      const uint64_t t_sync = g64_uwp_qpc_now();
+  const uint64_t t_sync = g64_uwp_qpc_now();
 #endif
-      processor->wait_for_timeline(sync_signal);
+  processor->wait_for_timeline(stamp);
 #ifdef GOPHER64_UWP
-      g64_uwp_perf_add_rdp_sync(t_sync);
+  g64_uwp_perf_add_rdp_sync(t_sync);
 #endif
-      rdram_dirty.assign(gfx_info.RDRAM_SIZE >> 3, false);
-      sync_signal = 0;
-#ifdef GOPHER64_UWP
-      g64_uwp_rdram_clear_dirty();
-#endif
-    }
-  }
 }
 
 size_t rdp_state_size() {
@@ -1165,24 +1298,116 @@ void rdp_onscreen_message(const char *message, MESSAGE_LENGTH milliseconds) {
   SDL_RunOnMainThread(push_onscreen_message, data, false);
 }
 
-uint32_t pixel_size(uint32_t pixel_type, uint32_t area) {
-  switch (pixel_type) {
-  case 0:
-    return area / 2;
-  case 1:
-    return area;
-  case 2:
-    return area * 2;
-  case 3:
-    return area * 4;
-  default:
-    LOGE("Invalid pixel size: %u\n", pixel_type);
-    return 0;
+// Rough RDP timing model used to schedule the DP interrupt after SyncFull.
+// busy_until tracks when the RDP will finish its queued work, so that work
+// overlapping earlier submissions is not counted twice.
+// Each primitive costs its (scissor-clipped) pixel count divided by the fill
+// rate of the current cycle type, plus a small fixed setup cost. Fill and copy
+// modes write 64 bits per clock; 1-cycle mode is ~1 pixel per clock and
+// 2-cycle mode ~2 clocks per pixel. Texture loads move 64 bits per clock.
+static const uint64_t RDP_PRIMITIVE_SETUP_CLOCKS = 16;
+// Each scanline of a texture load or textured rectangle is a separate RDRAM
+// transfer, which pays a fixed overhead on top of its data.
+static const uint64_t RDP_SCANLINE_CLOCKS = 16;
+// SyncLoad / SyncPipe / SyncTile / SyncFull wait for the pipeline to drain.
+static const uint64_t RDP_SYNC_CLOCKS = 50;
+
+// RDP clocks (62.5 MHz) to CPU cycles (93.75 MHz)
+static void rdp_add_busy(uint64_t clocks) {
+  rdp_device.busy_until += clocks * 3 / 2;
+}
+
+static uint64_t rdp_pixel_clocks(uint64_t pixels) {
+  switch (rdp_device.cycle_type) {
+  case 0: // 1-cycle
+    return pixels;
+  case 1: // 2-cycle
+    return pixels * 2;
+  default: { // copy / fill: 64 bits per clock
+    uint32_t bits = 4u << rdp_device.frame_buffer_info.framebuffer_pixel_size;
+    return (pixels * bits + 63) / 64;
+  }
   }
 }
 
-uint64_t rdp_process_commands() {
+// number of scanlines in [top, bottom) that are actually rasterized: in
+// interlaced field mode only the odd or even lines are drawn
+static uint64_t rdp_scissor_rows(int32_t top, int32_t bottom) {
+  if (bottom <= top)
+    return 0;
+  if (!rdp_device.scissor_field)
+    return uint64_t(bottom - top);
+  // count lines y in [top, bottom) with (y & 1) == keep_odd
+  int32_t p = int32_t(rdp_device.scissor_keep_odd);
+  auto lines_below = [p](int32_t y) { return (y - p + 1) >> 1; };
+  return uint64_t(lines_below(bottom) - lines_below(top));
+}
+
+// coordinates are in 10.2 (rectangles) or s11.2 (triangle Y) fixed point
+static uint64_t rdp_clipped_area(int32_t xh, int32_t yh, int32_t xl,
+                                 int32_t yl) {
+  xh = std::max(xh >> 2, rdp_device.scissor_xh);
+  yh = std::max(yh >> 2, rdp_device.scissor_yh);
+  xl = std::min(xl >> 2, rdp_device.scissor_xl);
+  yl = std::min(yl >> 2, rdp_device.scissor_yl);
+  if (xl <= xh)
+    return 0;
+  return uint64_t(xl - xh) * rdp_scissor_rows(yh, yl);
+}
+
+static uint64_t rdp_rectangle_pixels(uint32_t w1, uint32_t w2) {
+  int32_t xl = (w1 >> 12) & 0xFFF, yl = w1 & 0xFFF;
+  int32_t xh = (w2 >> 12) & 0xFFF, yh = w2 & 0xFFF;
+  if (rdp_device.cycle_type >= 2) { // copy/fill include the last row/column
+    xl += 4;
+    yl += 4;
+  }
+  return rdp_clipped_area(xh, yh, xl, yl);
+}
+
+// number of scanlines a rectangle covers after scissoring
+static uint64_t rdp_rectangle_rows(uint32_t w1, uint32_t w2) {
+  int32_t yl = w1 & 0xFFF, yh = w2 & 0xFFF;
+  if (rdp_device.cycle_type >= 2) // copy/fill include the last row
+    yl += 4;
+  return rdp_scissor_rows(std::max(yh >> 2, rdp_device.scissor_yh),
+                          std::min(yl >> 2, rdp_device.scissor_yl));
+}
+
+static int32_t sign_extend_14(uint32_t v) { return int32_t(v << 18) >> 18; }
+
+// area of a triangle from its edge coefficients: half of height times the
+// span width at the middle vertex
+static uint64_t rdp_triangle_pixels(const uint32_t *cmd) {
+  int32_t yl = sign_extend_14(cmd[0]);
+  int32_t ym = sign_extend_14(cmd[1] >> 16);
+  int32_t yh = sign_extend_14(cmd[1]);
+  int32_t xl = int32_t(cmd[2]);
+  int32_t xh = int32_t(cmd[4]);
+  int32_t dxhdy = int32_t(cmd[5]);
+  int64_t major_x_at_ym = int64_t(xh) + int64_t(dxhdy) * (ym - yh) / 4;
+  int64_t width = std::llabs(major_x_at_ym - xl) >> 16;
+  int32_t sxh = rdp_device.scissor_xh, sxl = rdp_device.scissor_xl;
+  width = std::min<int64_t>(width, std::max(sxl - sxh, 0));
+  int32_t top = std::max(yh >> 2, rdp_device.scissor_yh);
+  int32_t bottom = std::min(yl >> 2, rdp_device.scissor_yl);
+  return uint64_t(width) * rdp_scissor_rows(top, bottom) / 2;
+}
+
+// keep busy_until relative to COUNT when the CPU rewrites COUNT
+void rdp_translate_busy_until(uint64_t old_count, uint64_t new_count) {
+  uint64_t remaining =
+      rdp_device.busy_until > old_count ? rdp_device.busy_until - old_count : 0;
+  rdp_device.busy_until = new_count + remaining;
+}
+
+uint64_t rdp_process_commands(uint64_t now) {
   uint64_t interrupt_timer = 0;
+
+  // the RDP starts on this batch once it has finished any earlier work
+  if (rdp_device.busy_until < now)
+    rdp_device.busy_until = now;
+
   const uint32_t DP_CURRENT = *gfx_info.DPC_CURRENT_REG & 0x00FFFFF8;
   const uint32_t DP_END = *gfx_info.DPC_END_REG & 0x00FFFFF8;
 
@@ -1243,6 +1468,40 @@ uint64_t rdp_process_commands() {
       processor->enqueue_command(cmd_length * 2,
                                  &rdp_device.cmd_data[2 * rdp_device.cmd_cur]);
 
+    if (command >= 0x26 && command <= 0x29) { // Sync{Load,Pipe,Tile,Full}
+      rdp_add_busy(RDP_SYNC_CLOCKS);
+    } else if (command >= 0x08 && command <= 0x0F) {
+      rdp_add_busy(RDP_PRIMITIVE_SETUP_CLOCKS +
+                   rdp_pixel_clocks(rdp_triangle_pixels(
+                       &rdp_device.cmd_data[2 * rdp_device.cmd_cur])));
+    } else if (command == 0x24 || command == 0x25) { // TextureRectangle(Flip)
+      rdp_add_busy(RDP_PRIMITIVE_SETUP_CLOCKS +
+                   rdp_pixel_clocks(rdp_rectangle_pixels(w1, w2)) +
+                   rdp_rectangle_rows(w1, w2) * RDP_SCANLINE_CLOCKS);
+    } else if (command == 0x36) { // FillRectangle
+      rdp_add_busy(RDP_PRIMITIVE_SETUP_CLOCKS +
+                   rdp_pixel_clocks(rdp_rectangle_pixels(w1, w2)));
+    } else if (command == 0x30) { // LoadTLUT
+      uint32_t sl = ((w1 >> 12) & 0xFFF) >> 2;
+      uint32_t sh = ((w2 >> 12) & 0xFFF) >> 2;
+      uint32_t entries = sh >= sl ? sh - sl + 1 : 0;
+      // Each 16-bit palette entry is replicated into one 64-bit TMEM word.
+      rdp_add_busy(RDP_PRIMITIVE_SETUP_CLOCKS + RDP_SCANLINE_CLOCKS + entries);
+    } else if (command == 0x33 || command == 0x34) { // LoadBlock / LoadTile
+      uint32_t sl = (w1 >> 12) & 0xFFF, tl = w1 & 0xFFF;
+      uint32_t sh = (w2 >> 12) & 0xFFF, th = w2 & 0xFFF;
+      uint64_t texels = command == 0x33
+                            ? uint64_t(sh >= sl ? sh - sl + 1 : 0)
+                            : uint64_t(sh >= sl ? ((sh - sl) >> 2) + 1 : 0) *
+                                  uint64_t(th >= tl ? ((th - tl) >> 2) + 1 : 0);
+      // LoadBlock is one contiguous transfer; LoadTile fetches row by row
+      uint64_t rows =
+          command == 0x33 ? 1 : uint64_t(th >= tl ? ((th - tl) >> 2) + 1 : 0);
+      uint32_t bits = 4u << rdp_device.frame_buffer_info.texture_pixel_size;
+      rdp_add_busy(RDP_PRIMITIVE_SETUP_CLOCKS + (texels * bits + 63) / 64 +
+                   rows * RDP_SCANLINE_CLOCKS);
+    }
+
     switch (RDP::Op(command)) {
     case RDP::Op::FillTriangle:
     case RDP::Op::FillZBufferTriangle:
@@ -1251,110 +1510,22 @@ uint64_t rdp_process_commands() {
     case RDP::Op::ShadeTriangle:
     case RDP::Op::ShadeZBufferTriangle:
     case RDP::Op::ShadeTextureTriangle:
-    case RDP::Op::ShadeTextureZBufferTriangle:
+    case RDP::Op::ShadeTextureZBufferTriangle: {
+      // s11.2 Y range, rows [yh, yl); X is only bounded by the scissor
+      int32_t yl = sign_extend_14(w1), yh = sign_extend_14(w2);
+      mark_primitive(0, INT32_MAX, yh >> 2, (yl - 1) >> 2);
+    } break;
     case RDP::Op::TextureRectangle:
     case RDP::Op::TextureRectangleFlip:
     case RDP::Op::FillRectangle: {
-      uint32_t offset_address =
-          (rdp_device.frame_buffer_info.framebuffer_address +
-           pixel_size(rdp_device.frame_buffer_info.framebuffer_pixel_size,
-                      rdp_device.frame_buffer_info.framebuffer_y_offset *
-                          rdp_device.frame_buffer_info.framebuffer_width)) >>
-          3;
-      if (offset_address < rdram_dirty.size() && !rdram_dirty[offset_address]) {
-        uint32_t end_addr = std::min(
-            offset_address +
-                ((pixel_size(
-                      rdp_device.frame_buffer_info.framebuffer_pixel_size,
-                      rdp_device.frame_buffer_info.framebuffer_width *
-                          rdp_device.frame_buffer_info.framebuffer_height) +
-                  7) >>
-                 3),
-            static_cast<uint32_t>(rdram_dirty.size()));
-        std::fill(rdram_dirty.begin() + offset_address,
-                  rdram_dirty.begin() + end_addr, true);
-#ifdef GOPHER64_UWP
-        g64_uwp_rdram_mark_dirty(offset_address, end_addr);
-#endif
-      }
-
-      if (rdp_device.frame_buffer_info.depth_buffer_enabled) {
-        offset_address =
-            (rdp_device.frame_buffer_info.depthbuffer_address +
-             pixel_size(2,
-                        rdp_device.frame_buffer_info.framebuffer_y_offset *
-                            rdp_device.frame_buffer_info.framebuffer_width)) >>
-            3;
-        if (offset_address < rdram_dirty.size() &&
-            !rdram_dirty[offset_address]) {
-          uint32_t end_addr = std::min(
-              offset_address +
-                  ((pixel_size(
-                        2,
-                        rdp_device.frame_buffer_info.framebuffer_width *
-                            rdp_device.frame_buffer_info.framebuffer_height) +
-                    7) >>
-                   3),
-              static_cast<uint32_t>(rdram_dirty.size()));
-          std::fill(rdram_dirty.begin() + offset_address,
-                    rdram_dirty.begin() + end_addr, true);
-#ifdef GOPHER64_UWP
-          g64_uwp_rdram_mark_dirty(offset_address, end_addr);
-#endif
-        }
-      }
-    } break;
-    case RDP::Op::LoadTLut:
-    case RDP::Op::LoadTile: {
-      uint32_t upper_left_t = (w1 & 0xFFF) >> 2;
-      uint32_t offset_address =
-          (rdp_device.frame_buffer_info.texture_address +
-           pixel_size(rdp_device.frame_buffer_info.texture_pixel_size,
-                      upper_left_t *
-                          rdp_device.frame_buffer_info.texture_width)) >>
-          3;
-      if (offset_address < rdram_dirty.size() && !rdram_dirty[offset_address]) {
-        uint32_t lower_right_t = (w2 & 0xFFF) >> 2;
-        uint32_t end_addr = std::min(
-            offset_address +
-                ((pixel_size(rdp_device.frame_buffer_info.texture_pixel_size,
-                             (lower_right_t - upper_left_t) *
-                                 rdp_device.frame_buffer_info.texture_width) +
-                  7) >>
-                 3),
-            static_cast<uint32_t>(rdram_dirty.size()));
-        std::fill(rdram_dirty.begin() + offset_address,
-                  rdram_dirty.begin() + end_addr, true);
-#ifdef GOPHER64_UWP
-        g64_uwp_rdram_mark_dirty(offset_address, end_addr);
-#endif
-      }
-    } break;
-    case RDP::Op::LoadBlock: {
-      uint32_t upper_left_s = ((w1 >> 12) & 0xFFF);
-      uint32_t upper_left_t = (w1 & 0xFFF);
-      uint32_t offset_address =
-          (rdp_device.frame_buffer_info.texture_address +
-           pixel_size(rdp_device.frame_buffer_info.texture_pixel_size,
-                      upper_left_s +
-                          upper_left_t *
-                              rdp_device.frame_buffer_info.texture_width)) >>
-          3;
-      if (offset_address < rdram_dirty.size() && !rdram_dirty[offset_address]) {
-        uint32_t lower_right_s = ((w2 >> 12) & 0xFFF);
-        uint32_t end_addr = std::min(
-            offset_address +
-                ((pixel_size(rdp_device.frame_buffer_info.texture_pixel_size,
-                             lower_right_s - upper_left_s) +
-                  7) >>
-                 3),
-            static_cast<uint32_t>(rdram_dirty.size()));
-        std::fill(rdram_dirty.begin() + offset_address,
-                  rdram_dirty.begin() + end_addr, true);
-#ifdef GOPHER64_UWP
-        g64_uwp_rdram_mark_dirty(offset_address, end_addr);
-#endif
-      }
+      // 10.2 coordinates; copy/fill modes include the last row and column
+      int32_t xl = (w1 >> 12) & 0xFFF, yl = w1 & 0xFFF;
+      int32_t xh = (w2 >> 12) & 0xFFF, yh = w2 & 0xFFF;
+      bool copy_fill = rdp_device.cycle_type >= 2;
+      if (copy_fill)
+        yl |= 3;
+      mark_primitive(xh >> 2, copy_fill ? xl >> 2 : (xl - 1) >> 2, yh >> 2,
+                     (yl - 1) >> 2);
     } break;
     case RDP::Op::SetColorImage:
       rdp_device.frame_buffer_info.framebuffer_address = (w2 & 0x00FFFFFF);
@@ -1365,41 +1536,39 @@ uint64_t rdp_process_commands() {
       rdp_device.frame_buffer_info.depthbuffer_address = (w2 & 0x00FFFFFF);
       break;
     case RDP::Op::SetTextureImage:
-      rdp_device.frame_buffer_info.texture_address = (w2 & 0x00FFFFFF);
       rdp_device.frame_buffer_info.texture_pixel_size = (w1 >> 19) & 0x3;
-      rdp_device.frame_buffer_info.texture_width = (w1 & 0x3FF) + 1;
       break;
     case RDP::Op::SetScissor: {
       uint32_t upper_left_x = ((w1 >> 12) & 0xFFF) >> 2;
       uint32_t upper_left_y = (w1 & 0xFFF) >> 2;
       uint32_t lower_right_x = ((w2 >> 12) & 0xFFF) >> 2;
       uint32_t lower_right_y = (w2 & 0xFFF) >> 2;
-      if (lower_right_x > upper_left_x && lower_right_y > upper_left_y) {
-        rdp_device.region =
-            (lower_right_x - upper_left_x) * (lower_right_y - upper_left_y);
-      } else {
-        rdp_device.region = 0;
-      }
+      rdp_device.scissor_xh = upper_left_x;
+      rdp_device.scissor_yh = upper_left_y;
+      rdp_device.scissor_xl = lower_right_x;
+      rdp_device.scissor_yl = lower_right_y;
+      rdp_device.scissor_field = (w2 >> 25) & 1;
+      rdp_device.scissor_keep_odd = (w2 >> 24) & 1;
 
-      rdp_device.frame_buffer_info.framebuffer_y_offset = upper_left_y;
-      rdp_device.frame_buffer_info.framebuffer_height =
-          lower_right_y - upper_left_y;
+      // Last pixels for the exclusive edges of the 10.2 scissor.
+      // Fill and copy use scissor_xl for their inclusive right edge.
+      rdp_device.scissor_x_last = (int32_t((w2 >> 12) & 0xFFF) - 1) >> 2;
+      rdp_device.scissor_y_last = (int32_t(w2 & 0xFFF) - 1) >> 2;
     } break;
     case RDP::Op::SetOtherModes: {
       uint8_t cycle_type = (w1 >> 20) & 3;
-      uint8_t depth_read_write = (w2 >> 4) & 3;
-      rdp_device.frame_buffer_info.depth_buffer_enabled =
-          ((cycle_type & 2) == 0) && (depth_read_write != 0);
+      rdp_device.cycle_type = cycle_type;
+      // z_compare_en is bit 4, z_update_en is bit 5; ignored in copy/fill
+      bool depth_allowed = (cycle_type & 2) == 0;
+      rdp_device.frame_buffer_info.depth_compare =
+          depth_allowed && (w2 & (1u << 4));
+      rdp_device.frame_buffer_info.depth_update =
+          depth_allowed && (w2 & (1u << 5));
     } break;
     case RDP::Op::SyncFull:
-      sync_signal = processor->signal_timeline();
-#ifdef GOPHER64_UWP
-      G64_UWP_RDRAM_SYNC_ACTIVE = (sync_signal != 0) ? 1 : 0;
-#endif
-
-      interrupt_timer = rdp_device.region / 2;
-      if (interrupt_timer == 0)
-        interrupt_timer = 5000;
+      processor->signal_timeline();
+      // SyncFull itself adds RDP_SYNC_CLOCKS, so busy_until > now here
+      interrupt_timer = rdp_device.busy_until - now;
       break;
     default:
       break;

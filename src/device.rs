@@ -80,7 +80,7 @@ pub fn run_game(
     // UWP-PORT: UWP bring-up diagnostics to the host log (D-07)
     #[cfg(target_vendor = "uwp")]
     ui::uwp::entry::log("audio initialized; initializing input");
-    ui::input::init(&mut device.ui);
+    ui::input::init(device, netplay_config.is_some());
     // UWP-PORT: UWP bring-up diagnostics to the host log (D-07)
     #[cfg(target_vendor = "uwp")]
     ui::uwp::entry::log("input initialized; initializing emulated hardware");
@@ -100,7 +100,7 @@ pub fn run_game(
         }
     }
 
-    init_rng_rtc(device);
+    init_rng_rtc(device, game_settings.rng_seed);
 
     // must be after video init
     let (discord_watch_tx, discord_handle) = if ra_config.enabled && device.netplay.is_none() {
@@ -111,22 +111,26 @@ pub fn run_game(
 
     mi::init(device);
     pif::init(device);
-    if device.ui.config.input.emulate_vru && device.netplay.is_none() {
+    if pif::vru_enabled(device) {
         controller::vru::init(device);
     }
     memory::init(device);
     cache::init(device);
     rsp_interface::init(device);
     rdp::init(device);
-    vi::init(device);
     cpu::init(device);
+    vi::init(device);
 
     ui::storage::init(&mut device.ui, &device.cart.rom);
-    ui::storage::load_saves(&mut device.ui, &mut device.netplay);
+    ui::storage::load_saves(&mut device.ui, &mut device.netplay, device.cart.cic_seed);
     ui::storage::format_saves(device);
 
     if !retroachievements::get_hardcore() {
-        cheats::init(device, game_settings.cheats);
+        cheats::init(
+            device,
+            &ui::storage::get_game_crc(rom_contents),
+            game_settings.cheats,
+        );
     }
 
     // UWP-PORT: UWP bring-up diagnostics to the host log (D-07)
@@ -159,8 +163,8 @@ fn set_rng() -> rand::rngs::Xoshiro256PlusPlus {
     rand::rngs::Xoshiro256PlusPlus::try_from_rng(&mut rand::rngs::SysRng).unwrap()
 }
 
-fn init_rng_rtc(device: &mut Device) {
-    let mut rng_seed = set_rng().next_u64();
+fn init_rng_rtc(device: &mut Device, fixed_rng_seed: Option<u64>) {
+    let mut rng_seed = fixed_rng_seed.unwrap_or_else(|| set_rng().next_u64());
     if let Some(netplay) = &mut device.netplay {
         if netplay.player_number == 0 {
             netplay::send_rng(netplay, rng_seed);
@@ -454,6 +458,8 @@ pub struct Device {
     #[serde(skip)]
     pub netplay: Option<netplay::Netplay>,
     #[serde(skip)]
+    pub bk2_playback: Option<controller::bk2::Playback>,
+    #[serde(skip)]
     pub ui: ui::Ui,
     pub byte_swap: usize,
     pub cpu: cpu::Cpu,
@@ -484,11 +490,11 @@ impl Device {
         self.rng.clone_from(&device.rng);
         self.cpu.clone_from(&device.cpu);
         self.pif.clone_from(&device.pif);
-        self.cart.clone_from(&device.cart);
+        self.cart.clone_state_from(&device.cart);
         self.memory.clone_from(&device.memory);
         self.rsp.clone_from(&device.rsp);
         self.rdp.clone_from(&device.rdp);
-        self.rdram.clone_from(&device.rdram);
+        self.rdram.clone_state_from(&device.rdram);
         self.mi.clone_from(&device.mi);
         self.pi.clone_from(&device.pi);
         self.vi.clone_from(&device.vi);
@@ -496,13 +502,10 @@ impl Device {
         self.si.clone_from(&device.si);
         self.ri.clone_from(&device.ri);
         self.vru.clone_from(&device.vru);
-        self.transferpaks.clone_from(&device.transferpaks);
-        self.cheats.clone_from(&device.cheats);
-
-        self.cart.rom = Vec::new();
-        for transferpak in self.transferpaks.iter_mut() {
-            transferpak.cart.rom = Vec::new();
+        for (dst, src) in self.transferpaks.iter_mut().zip(device.transferpaks.iter()) {
+            dst.clone_state_from(src);
         }
+        self.cheats.clone_from(&device.cheats);
     }
 
     pub fn new(with_ui: bool) -> Box<Device> {
@@ -515,6 +518,7 @@ impl Device {
         }
         Box::new(Device {
             netplay: None,
+            bk2_playback: None,
             ui: if with_ui {
                 ui::Ui::new()
             } else {
@@ -528,9 +532,11 @@ impl Device {
                     reg_latch: 0,
                     is_event: false,
                     instrs: [cop0::reserved; 32],
-                    instrs2: [cop0::reserved; 32],
+                    instrs2: [cop0::reserved; 64],
                     tlb_lut_w: rustc_hash::FxHashMap::default(),
                     tlb_lut_r: rustc_hash::FxHashMap::default(),
+                    tlb_cache_r: tlb::TlbCache::default(),
+                    tlb_cache_w: tlb::TlbCache::default(),
                     tlb_entries: [tlb::TlbEntry {
                         mask: 0,
                         vpn2: 0,
@@ -556,16 +562,13 @@ impl Device {
                 cop1: cop1::Cop1 {
                     fcr0: 0,
                     fcr31: 0,
-                    //#[cfg(target_arch = "x86_64")]
-                    //flush_mode: 0,
-                    fgr32: [[0; 4]; 32],
-                    fgr64: [[0; 8]; 32],
-                    instrs: [cop1::reserved; 32],
-                    b_instrs: [cop1::reserved; 4],
-                    s_instrs: [cop1::reserved; 64],
-                    d_instrs: [cop1::reserved; 64],
-                    w_instrs: [cop1::reserved; 64],
-                    l_instrs: [cop1::reserved; 64],
+                    fgr: [0; 32],
+                    instrs: [cop1::unimplemented; 32],
+                    b_instrs: [cop1::unimplemented; 32],
+                    s_instrs: [cop1::unimplemented; 64],
+                    d_instrs: [cop1::unimplemented; 64],
+                    w_instrs: [cop1::unimplemented; 64],
+                    l_instrs: [cop1::unimplemented; 64],
                 },
                 cop2: cop2::Cop2 {
                     instrs: [cop2::reserved; 32],
@@ -598,12 +601,9 @@ impl Device {
                 rom: [0; 1984],
                 ram: [0; 64],
                 channels: [pif::PifChannel {
-                    tx: None,
-                    tx_buf: None,
-                    rx: None,
-                    rx_buf: None,
+                    header: None,
                     process: None,
-                    pak_handler: None,
+                    pak_type: controller::PakType::None,
                     change_pak: controller::PakType::None,
                 }; 5],
             },
@@ -623,13 +623,14 @@ impl Device {
                     buffer: vec![0; 8192],
                     writeback_sector: vec![0; 256],
                     usb_buffer: vec![],
+                    usb_read_type: 0,
+                    usb_read_size: 0,
+                    usb_next_read: 0,
                 },
                 flashram: cart::sram::Flashram {
-                    status: 0,
-                    erase_page: 0,
-                    page_buf: [0xff; 128],
-                    silicon_id: [cart::sram::FLASHRAM_TYPE_ID, cart::sram::MX29L1100_ID],
                     mode: cart::sram::FlashramMode::ReadArray,
+                    erase_setup: cart::sram::FlashramEraseSetup::None,
+                    page_buf: [0xff; cart::sram::FLASHRAM_PAGE_SIZE],
                 },
             },
             memory: memory::Memory {
@@ -661,6 +662,7 @@ impl Device {
                     instructions: [rsp_cpu::Instructions {
                         func: rsp_su_instructions::reserved,
                         opcode: 0,
+                        instruction_type: rsp_cpu::InstructionType::Su,
                     }; 0x1000 / 4],
                     last_instruction_type: rsp_cpu::InstructionType::Su,
                     instruction_type: rsp_cpu::InstructionType::Su,
@@ -671,7 +673,6 @@ impl Device {
                     },
                     broken: false,
                     running: false,
-                    halted: false,
                     sync_point: false,
                     cycle_counter: 0,
                     gpr: [0; 32],
@@ -693,7 +694,7 @@ impl Device {
                     special_instrs: [rsp_su_instructions::reserved; 64],
                     regimm_instrs: [rsp_su_instructions::reserved; 32],
                     cop0_instrs: [rsp_su_instructions::reserved; 32],
-                    cop2_instrs: [rsp_su_instructions::reserved; 32],
+                    cop2_instrs: [rsp_su_instructions::reserved; 16],
                     lwc2_instrs: [rsp_su_instructions::reserved; 32],
                     swc2_instrs: [rsp_su_instructions::reserved; 32],
                     instrs: [rsp_su_instructions::reserved; 64],
@@ -702,8 +703,9 @@ impl Device {
                 regs: [0; rsp_interface::SP_REGS_COUNT],
                 regs2: [0; rsp_interface::SP_REGS2_COUNT],
                 mem: [0; 0x2000],
-                last_status_value: 0,
+                last_status_value: None,
                 run_after_dma: false,
+                pending_status: 0,
                 fifo: [rsp_interface::RspDma {
                     dir: rsp_interface::DmaDir::None,
                     length: 0,
@@ -736,21 +738,13 @@ impl Device {
             },
             si: si::Si {
                 regs: [0; si::SI_REGS_COUNT],
-                dma_dir: si::DmaDir::None,
+                transfer: None,
             },
             ri: ri::Ri {
                 regs: [0; ri::RI_REGS_COUNT],
                 ram_init: false,
             },
-            vi: vi::Vi {
-                regs: [0; vi::VI_REGS_COUNT],
-                clock: 0,
-                field: 0,
-                delay: 0,
-                count_per_scanline: 0,
-                frame_time: 0.0,
-                elapsed_time: 0.0,
-            },
+            vi: vi::Vi::default(),
             vru: controller::vru::Vru {
                 status: 0,
                 voice_state: 0,
@@ -759,7 +753,6 @@ impl Device {
                 word_buffer: [0; 40],
                 words: Vec::new(),
                 talking: false,
-                word_mappings: rustc_hash::FxHashMap::default(),
             },
             rng: set_rng(),
             transferpaks: [

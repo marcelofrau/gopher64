@@ -34,6 +34,12 @@ pub struct Args {
     pub overclock: Option<bool>,
     #[arg(long)]
     pub disable_expansion_pak: Option<bool>,
+    #[arg(
+        long,
+        conflicts_with = "netplay_server_addr",
+        help = "Disable the speed limiter and run as fast as possible"
+    )]
+    pub disable_speed_limiter: bool,
     #[arg(long, value_name = "CHEATS_FILE", hide = true)]
     pub cheats: Option<String>,
     #[arg(long, value_name = "NETPLAY_SERVER_ADDR", hide = true)]
@@ -92,6 +98,22 @@ pub struct Args {
         help = "Load savestate from slot 0-9 when starting the game"
     )]
     pub load_state: Option<u32>,
+    #[arg(
+        long,
+        value_name = "SEED",
+        requires = "game",
+        conflicts_with = "netplay_server_addr",
+        help = "Set the initial emulation RNG seed (unsigned 64-bit integer)"
+    )]
+    pub rng_seed: Option<u64>,
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "game",
+        conflicts_with_all = ["load_state", "netplay_server_addr", "ra_username", "ra_password"],
+        help = "Replay a standalone BizHawk N64 Input Log.txt"
+    )]
+    pub bk2_input_log: Option<std::path::PathBuf>,
     #[arg(
         long = "ra-username",
         value_name = "USERNAME",
@@ -168,7 +190,17 @@ pub fn run(args: Args, arg_count: usize) -> std::io::Result<()> {
             return Err(Error::other("Savestate slot must be between 0 and 9"));
         }
 
+        let playback = args
+            .bk2_input_log
+            .as_deref()
+            .map(device::controller::bk2::Playback::open)
+            .transpose()?;
         let mut device = device::Device::new(true);
+        device.bk2_playback = playback;
+
+        if args.disable_speed_limiter {
+            device.ui.speed_limiter.enabled = false;
+        }
 
         device.ui.config.ui.recent_roms.retain(|x| *x != game);
         device.ui.config.ui.recent_roms.insert(0, game);
@@ -201,8 +233,12 @@ pub fn run(args: Args, arg_count: usize) -> std::io::Result<()> {
                 if device.ui.config.input.transfer_pak[i]
                     && !device.ui.config.input.gb_rom_path[i].is_empty()
                     && !device.ui.config.input.gb_ram_path[i].is_empty()
-                    && let Ok(rom) = std::fs::read(&device.ui.config.input.gb_rom_path[i])
-                    && let Ok(ram) = std::fs::read(&device.ui.config.input.gb_ram_path[i])
+                    && let Some(rom) = device::controller::gbcart::read_file(
+                        &device.ui.config.input.gb_rom_path[i],
+                    )
+                    && let Some(ram) = device::controller::gbcart::read_file(
+                        &device.ui.config.input.gb_ram_path[i],
+                    )
                 {
                     device::controller::gbcart::init(&mut device.transferpaks[i].cart, &rom, &ram);
                 }
@@ -214,7 +250,8 @@ pub fn run(args: Args, arg_count: usize) -> std::io::Result<()> {
         }
 
         let file_path = dirs.config_dir.join("retroachievements.json");
-        let ra_config = if let ra_config = std::fs::read(&file_path).unwrap_or_default()
+        let ra_config = if device.bk2_playback.is_none()
+            && let ra_config = std::fs::read(&file_path).unwrap_or_default()
             && let ra_config =
                 serde_json::from_slice::<retroachievements::RAConfig>(ra_config.as_ref())
                     .unwrap_or_default()
@@ -271,6 +308,7 @@ pub fn run(args: Args, arg_count: usize) -> std::io::Result<()> {
                 disable_expansion_pak,
                 cheats,
                 load_savestate_slot: args.load_state,
+                rng_seed: args.rng_seed,
             },
             ra_config,
             netplay_config,
@@ -384,10 +422,7 @@ fn android_main(app: slint::android::AndroidApp) {
                     && let Some(weak_app_window) = weak_app_window.as_ref()
                 {
                     weak_app_window
-                        .upgrade_in_event_loop(move |handle| {
-                            ui::gui::save_settings(&handle);
-                            handle.invoke_netplay_close();
-                        })
+                        .upgrade_in_event_loop(|handle| ui::gui::save_settings(&handle))
                         .unwrap();
                 }
             }

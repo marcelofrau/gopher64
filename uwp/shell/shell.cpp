@@ -313,6 +313,7 @@ Shell::Shell(SDL_Renderer* renderer, ShellOptions options)
     sidebar_ = load(root / L"sidebar.png");
     mascot_ = load(root / L"gopher-mascot.png");
     wordmark_ = load(root / L"gopher-text.png");
+    resume_icon_ = load(root / L"icons" / L"resume-button.png");
     for (const MenuItem& item : kMenu) icons_.push_back(load(root / L"icons" / (widen(item.icon) + L".png")));
     for (const char* name : {"folder", "folder-games", "home", "drive", "rom", "archive", "computer", "go-up"})
         tela_[name] = load(root / L"browser" / (widen(name) + L".png"));
@@ -350,6 +351,7 @@ Shell::~Shell() {
     destroy(background_);
     destroy(sidebar_);
     destroy(mascot_);
+    destroy(resume_icon_);
     destroy(wordmark_);
     for (auto& entry : tela_) destroy(entry.second);
     for (auto& icon : icons_) destroy(icon);
@@ -712,21 +714,11 @@ Action Shell::draw_sidebar(float t, bool busy) {
             draw->AddRectFilled(at(22, top), at(292, top + 54), rgba(255, 255, 255, 0.28f * alpha), 10.0f * scale_);
             draw->AddRect(at(22, top), at(292, top + 54), rgba(255, 255, 255, 0.85f * alpha), 10.0f * scale_, 0, 3.0f * scale_);
         }
-        if (is_resume) {
-            const ImVec2 p0 = at(50, top + 10);
-            const ImVec2 p1 = at(50, top + 44);
-            const ImVec2 p2 = at(80, top + 27);
-            const ImVec2 s(2.0f * scale_, 3.0f * scale_);
-            draw->AddTriangleFilled(ImVec2(p0.x + s.x, p0.y + s.y), ImVec2(p1.x + s.x, p1.y + s.y),
-                                    ImVec2(p2.x + s.x, p2.y + s.y), rgba(110, 24, 30, 0.8f * alpha));
-            draw->AddTriangleFilled(p0, p1, p2, rgba(255, 255, 255, alpha));
-        } else {
-            const Texture& icon = icons_[row - resume_offset];
-            if (icon.texture) {
-                const float h = 48.0f, w = h * icon.width / icon.height;
-                draw->AddImage(texture_id(icon.texture), at(64 - w * 0.5f, top + 3), at(64 + w * 0.5f, top + 3 + h),
-                               ImVec2(0, 0), ImVec2(1, 1), rgba(255, 255, 255, alpha));
-            }
+        const Texture& icon = is_resume ? resume_icon_ : icons_[row - resume_offset];
+        if (icon.texture) {
+            const float h = 48.0f, w = h * icon.width / icon.height;
+            draw->AddImage(texture_id(icon.texture), at(64 - w * 0.5f, top + 3), at(64 + w * 0.5f, top + 3 + h),
+                           ImVec2(0, 0), ImVec2(1, 1), rgba(255, 255, 255, alpha));
         }
         const float shift = focused && item.enabled ? 6.0f : 0.0f;
         draw->AddText(ui_font_, 40.0f * scale_, at(107 + shift, top + 8), rgba(110, 24, 30, 0.8f * alpha), item.label);

@@ -8,6 +8,8 @@ pub mod config;
 pub mod gui;
 pub mod input;
 pub mod input_profile;
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub mod macos;
 #[cfg(feature = "gui")]
 pub mod netplay;
 #[cfg(feature = "gui")]
@@ -31,7 +33,13 @@ pub const APP_ID: &str = "io.github.gopher64.gopher64";
 
 pub fn install_default_crypto_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
-        rustls::crypto::ring::default_provider()
+        // UWP-PORT: UWP builds rustls with ring only (D-11).
+        #[cfg(target_vendor = "uwp")]
+        #[allow(deprecated)] // ring lacks post-quantum key exchange; aws-lc-rs is not built for UWP.
+        let provider = rustls::crypto::ring::default_provider();
+        #[cfg(not(target_vendor = "uwp"))]
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider
             .install_default()
             .expect("Failed to install default rustls crypto provider");
     }
@@ -53,7 +61,10 @@ pub static WEB_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLoc
         let root_store = rustls::RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
-        let tls = rustls::ClientConfig::builder()
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(root_store)
             .with_no_client_auth();
         builder = builder.tls_backend_preconfigured(tls);
@@ -77,6 +88,9 @@ pub struct Audio {
     #[cfg(target_vendor = "uwp")]
     pub audio_stream: *mut crate::ui::uwp::audio::SDL_AudioStream,
     pub gain: f32,
+    pub frequency_ratio: f64,
+    pub primary_buffer: Vec<i16>,
+    pub silence_buffer: Vec<u8>,
 }
 
 unsafe impl Send for Audio {}
@@ -125,6 +139,7 @@ pub struct GameSettings {
     pub disable_expansion_pak: bool,
     pub cheats: rustc_hash::FxHashMap<String, Option<String>>,
     pub load_savestate_slot: Option<u32>,
+    pub rng_seed: Option<u64>,
 }
 
 pub struct SpeedLimiter {
@@ -333,6 +348,8 @@ impl Ui {
             audio: Audio {
                 audio_stream: std::ptr::null_mut(),
                 gain: 1.0,
+                frequency_ratio: 1.0,
+                ..Default::default()
             },
             video: Video {
                 window: std::ptr::null_mut(),

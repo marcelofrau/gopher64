@@ -1,6 +1,6 @@
 use std::ops::Neg;
 
-use crate::ui;
+use crate::{device, ui};
 
 const X_AXIS_SHIFT: usize = 16;
 const Y_AXIS_SHIFT: usize = 24;
@@ -59,6 +59,16 @@ fn normalize_axis_position(axis_position: i16) -> f64 {
     axis_position as f64 * MAX_AXIS_VALUE / i16::MAX as f64
 }
 
+fn set_axis_value(x: &mut f64, y: &mut f64, axis: usize, magnitude: f64) {
+    match axis {
+        ui::input_profile::AXIS_LEFT => *x = -magnitude,
+        ui::input_profile::AXIS_RIGHT => *x = magnitude,
+        ui::input_profile::AXIS_DOWN => *y = magnitude,
+        ui::input_profile::AXIS_UP => *y = -magnitude,
+        _ => unreachable!(),
+    }
+}
+
 fn set_axis(
     profile: &ui::config::InputProfile,
     joystick: *mut sdl3_sys::joystick::SDL_Joystick,
@@ -86,14 +96,12 @@ fn set_axis(
                     )
                 };
                 if axis_position as isize * controller_axis.axis as isize > 0 {
-                    let axis_value = if axis == ui::input_profile::AXIS_LEFT
-                        || axis == ui::input_profile::AXIS_RIGHT
-                    {
-                        &mut x
-                    } else {
-                        &mut y
-                    };
-                    *axis_value = normalize_axis_position(axis_position);
+                    set_axis_value(
+                        &mut x,
+                        &mut y,
+                        axis,
+                        normalize_axis_position(axis_position).abs(),
+                    );
                     has_deadzone = true;
                 }
             } else if !joystick.is_null()
@@ -102,26 +110,18 @@ fn set_axis(
                 let axis_position =
                     unsafe { sdl3_sys::joystick::SDL_GetJoystickAxis(joystick, joystick_axis.id) };
                 if axis_position as isize * joystick_axis.axis as isize > 0 {
-                    let axis_value = if axis == ui::input_profile::AXIS_LEFT
-                        || axis == ui::input_profile::AXIS_RIGHT
-                    {
-                        &mut x
-                    } else {
-                        &mut y
-                    };
-                    *axis_value = normalize_axis_position(axis_position);
+                    set_axis_value(
+                        &mut x,
+                        &mut y,
+                        axis,
+                        normalize_axis_position(axis_position).abs(),
+                    );
                     has_deadzone = true;
                 }
             } else if let Some(ui::config::InputItem::Key(key)) = input
                 && unsafe { *keyboard_state.offset(key.id as isize) }
             {
-                match axis {
-                    ui::input_profile::AXIS_LEFT => x = -MAX_AXIS_VALUE,
-                    ui::input_profile::AXIS_RIGHT => x = MAX_AXIS_VALUE,
-                    ui::input_profile::AXIS_DOWN => y = MAX_AXIS_VALUE,
-                    ui::input_profile::AXIS_UP => y = -MAX_AXIS_VALUE,
-                    _ => unreachable!(),
-                }
+                set_axis_value(&mut x, &mut y, axis, MAX_AXIS_VALUE);
             }
         }
     }
@@ -197,8 +197,8 @@ fn set_buttons(
     alt_pressed: bool,
 ) -> u32 {
     let mut keys = 0;
-    for i in 0..14 {
-        for input in profile.inputs[i].iter() {
+    for (i, item) in profile.inputs.iter().enumerate().take(14) {
+        for input in item.iter() {
             if let Some(ui::config::InputItem::Key(key)) = input
                 && !alt_pressed
                 && unsafe { *keyboard_state.offset(key.id as isize) }
@@ -540,7 +540,8 @@ pub fn get_joysticks() -> Vec<sdl3_sys::joystick::SDL_JoystickID> {
     }
 }
 
-pub fn init(ui: &mut ui::Ui) {
+pub fn init(device: &mut device::Device, _netplay: bool) {
+    let ui = &mut device.ui;
     ui::sdl_init(sdl3_sys::init::SDL_INIT_GAMEPAD);
 
     ui.input.keyboard_state =
@@ -608,6 +609,19 @@ pub fn init(ui: &mut ui::Ui) {
     // UWP-PORT: initialize default gamepad binding (D-04).
     #[cfg(target_vendor = "uwp")]
     ui::uwp::gamepad::initialize(ui);
+
+    #[cfg(target_os = "android")]
+    {
+        // Netplay always reads local input from slot 0, even when offline port 1 is disabled.
+        let local_controller = &ui.input.controllers[0];
+        if device.bk2_playback.is_none()
+            && (_netplay || ui.config.input.controller_enabled[0])
+            && local_controller.game_controller.is_null()
+            && local_controller.joystick.is_null()
+        {
+            ui::android::show_touch_overlay();
+        }
+    }
 }
 
 pub fn close(ui: &mut ui::Ui) {

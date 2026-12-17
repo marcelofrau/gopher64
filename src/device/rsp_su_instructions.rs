@@ -140,6 +140,36 @@ fn get_vpr128(vpr: __m128i) -> u128 {
     unsafe { std::mem::transmute::<__m128i, u128>(vpr) }
 }
 
+// A branch or jump in the delay slot of a taken branch is ignored.
+// Execution continues at the first branch's target.
+fn branch(device: &mut device::Device, opcode: u32, taken: bool) {
+    if device::rsp_cpu::in_delay_slot_taken(device) {
+        return;
+    }
+    if taken {
+        device.rsp.cpu.branch_state.state = device::cpu::State::Take;
+        let pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG];
+        let target = pc.wrapping_add(se16(imm(opcode) as i16) << 2) + 4;
+        device.rsp.cpu.branch_state.pc = target;
+        // A taken branch back to the instruction before it is a 2-instruction
+        // loop, which is how RSP microcode can poll memory or a status register.
+        // End so that the CPU can react.
+        if (target & 0xFFC) == (pc.wrapping_sub(4) & 0xFFC) {
+            device.rsp.cpu.sync_point = true;
+        }
+    } else {
+        device.rsp.cpu.branch_state.state = device::cpu::State::NotTaken;
+    }
+}
+
+fn link(device: &mut device::Device, reg: usize) {
+    device.rsp.cpu.gpr[reg] = if device::rsp_cpu::in_delay_slot_taken(device) {
+        (device.rsp.cpu.branch_state.pc + 4) & 0xFFF
+    } else {
+        (device.rsp.regs2[device::rsp_interface::SP_PC_REG] + 8) & 0xFFF
+    }
+}
+
 pub fn j(device: &mut device::Device, opcode: u32) {
     if device::rsp_cpu::in_delay_slot_taken(device) {
         return;
@@ -167,47 +197,23 @@ pub fn jal(device: &mut device::Device, opcode: u32) {
 }
 
 pub fn beq(device: &mut device::Device, opcode: u32) {
-    if device.rsp.cpu.gpr[rs(opcode) as usize] == device.rsp.cpu.gpr[rt(opcode) as usize] {
-        device.rsp.cpu.branch_state.state = device::cpu::State::Take;
-        device.rsp.cpu.branch_state.pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG]
-            .wrapping_add(se16(imm(opcode) as i16) << 2)
-            + 4;
-    } else {
-        device.rsp.cpu.branch_state.state = device::cpu::State::NotTaken;
-    }
+    let taken = device.rsp.cpu.gpr[rs(opcode) as usize] == device.rsp.cpu.gpr[rt(opcode) as usize];
+    branch(device, opcode, taken)
 }
 
 pub fn bne(device: &mut device::Device, opcode: u32) {
-    if device.rsp.cpu.gpr[rs(opcode) as usize] != device.rsp.cpu.gpr[rt(opcode) as usize] {
-        device.rsp.cpu.branch_state.state = device::cpu::State::Take;
-        device.rsp.cpu.branch_state.pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG]
-            .wrapping_add(se16(imm(opcode) as i16) << 2)
-            + 4;
-    } else {
-        device.rsp.cpu.branch_state.state = device::cpu::State::NotTaken;
-    }
+    let taken = device.rsp.cpu.gpr[rs(opcode) as usize] != device.rsp.cpu.gpr[rt(opcode) as usize];
+    branch(device, opcode, taken)
 }
 
 pub fn blez(device: &mut device::Device, opcode: u32) {
-    if device.rsp.cpu.gpr[rs(opcode) as usize] as i32 <= 0 {
-        device.rsp.cpu.branch_state.state = device::cpu::State::Take;
-        device.rsp.cpu.branch_state.pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG]
-            .wrapping_add(se16(imm(opcode) as i16) << 2)
-            + 4;
-    } else {
-        device.rsp.cpu.branch_state.state = device::cpu::State::NotTaken;
-    }
+    let taken = device.rsp.cpu.gpr[rs(opcode) as usize] as i32 <= 0;
+    branch(device, opcode, taken)
 }
 
 pub fn bgtz(device: &mut device::Device, opcode: u32) {
-    if device.rsp.cpu.gpr[rs(opcode) as usize] as i32 > 0 {
-        device.rsp.cpu.branch_state.state = device::cpu::State::Take;
-        device.rsp.cpu.branch_state.pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG]
-            .wrapping_add(se16(imm(opcode) as i16) << 2)
-            + 4;
-    } else {
-        device.rsp.cpu.branch_state.state = device::cpu::State::NotTaken;
-    }
+    let taken = device.rsp.cpu.gpr[rs(opcode) as usize] as i32 > 0;
+    branch(device, opcode, taken)
 }
 
 pub fn addi(device: &mut device::Device, opcode: u32) {
@@ -502,53 +508,30 @@ pub fn sltu(device: &mut device::Device, opcode: u32) {
 }
 
 pub fn bltz(device: &mut device::Device, opcode: u32) {
-    if (device.rsp.cpu.gpr[rs(opcode) as usize] as i32) < 0 {
-        device.rsp.cpu.branch_state.state = device::cpu::State::Take;
-        device.rsp.cpu.branch_state.pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG]
-            .wrapping_add(se16(imm(opcode) as i16) << 2)
-            + 4;
-    } else {
-        device.rsp.cpu.branch_state.state = device::cpu::State::NotTaken;
-    }
+    let taken = (device.rsp.cpu.gpr[rs(opcode) as usize] as i32) < 0;
+    branch(device, opcode, taken)
 }
 
 pub fn bgez(device: &mut device::Device, opcode: u32) {
-    if device.rsp.cpu.gpr[rs(opcode) as usize] as i32 >= 0 {
-        device.rsp.cpu.branch_state.state = device::cpu::State::Take;
-        device.rsp.cpu.branch_state.pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG]
-            .wrapping_add(se16(imm(opcode) as i16) << 2)
-            + 4;
-    } else {
-        device.rsp.cpu.branch_state.state = device::cpu::State::NotTaken;
-    }
+    let taken = device.rsp.cpu.gpr[rs(opcode) as usize] as i32 >= 0;
+    branch(device, opcode, taken)
 }
 
 pub fn bltzal(device: &mut device::Device, opcode: u32) {
-    if (device.rsp.cpu.gpr[rs(opcode) as usize] as i32) < 0 {
-        device.rsp.cpu.branch_state.state = device::cpu::State::Take;
-        device.rsp.cpu.branch_state.pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG]
-            .wrapping_add(se16(imm(opcode) as i16) << 2)
-            + 4;
-    } else {
-        device.rsp.cpu.branch_state.state = device::cpu::State::NotTaken;
-    }
-    device.rsp.cpu.gpr[31] = (device.rsp.regs2[device::rsp_interface::SP_PC_REG] + 8) & 0xFFF
+    let taken = (device.rsp.cpu.gpr[rs(opcode) as usize] as i32) < 0;
+    link(device, 31);
+    branch(device, opcode, taken)
 }
 
 pub fn bgezal(device: &mut device::Device, opcode: u32) {
-    if (device.rsp.cpu.gpr[rs(opcode) as usize] as i32) >= 0 {
-        device.rsp.cpu.branch_state.state = device::cpu::State::Take;
-        device.rsp.cpu.branch_state.pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG]
-            .wrapping_add(se16(imm(opcode) as i16) << 2)
-            + 4;
-    } else {
-        device.rsp.cpu.branch_state.state = device::cpu::State::NotTaken;
-    }
-    device.rsp.cpu.gpr[31] = (device.rsp.regs2[device::rsp_interface::SP_PC_REG] + 8) & 0xFFF
+    let taken = (device.rsp.cpu.gpr[rs(opcode) as usize] as i32) >= 0;
+    link(device, 31);
+    branch(device, opcode, taken)
 }
 
 pub fn mfc0(device: &mut device::Device, opcode: u32) {
     device.rsp.cpu.cycle_counter += 2;
+    let was_sync_point = device.rsp.cpu.sync_point;
     if rd(opcode) < device::rsp_interface::SP_REGS_COUNT as u32 {
         device.rsp.cpu.gpr[rt(opcode) as usize] = device::rsp_interface::read_regs(
             device,
@@ -561,6 +544,19 @@ pub fn mfc0(device: &mut device::Device, opcode: u32) {
             ((rd(opcode) - device::rsp_interface::SP_REGS_COUNT as u32) << 2) as u64,
             device::memory::AccessSize::Word,
         )
+    }
+
+    // This read ended the RSP execution. Re-execute the mfc0 when the
+    // RSP resumes instead of acting on a stale value. Delay slots are left alone
+    // as the branch state can't be rewound. Semaphore reads are not re-executed:
+    // the read itself sets the semaphore, so the value isn't stale.
+    if !was_sync_point
+        && device.rsp.cpu.sync_point
+        && rd(opcode) != device::rsp_interface::SP_SEMAPHORE_REG as u32
+        && device.rsp.cpu.branch_state.state == device::cpu::State::Step
+    {
+        device.rsp.regs2[device::rsp_interface::SP_PC_REG] =
+            device.rsp.regs2[device::rsp_interface::SP_PC_REG].wrapping_sub(4) & 0xFFC;
     }
 }
 
@@ -579,13 +575,6 @@ pub fn mtc0(device: &mut device::Device, opcode: u32) {
             device.rsp.cpu.gpr[rt(opcode) as usize],
             0xFFFFFFFF,
         )
-    }
-    if rd(opcode) as usize == device::rsp_interface::SP_STATUS_REG
-        && device.rsp.cpu.gpr[rt(opcode) as usize] & device::rsp_interface::SP_SET_HALT != 0
-    {
-        device.rsp.regs[device::rsp_interface::SP_STATUS_REG] &=
-            !device::rsp_interface::SP_STATUS_HALT; // set halt when event happens
-        device.rsp.cpu.halted = true // the RSP can halt itself by setting SP_SET_HALT
     }
 }
 

@@ -42,6 +42,8 @@ export component AppWindow inherits Window {
     callback saves_folder_button_clicked;
     callback input_profile_button_clicked;
     callback input_profile_creation_button_clicked;
+    callback input_profile_selected(string) -> int;
+    callback input_profile_deleted(string);
     callback transferpak_toggled(int, bool);
     callback create_session_button_clicked;
     callback join_session_button_clicked;
@@ -109,8 +111,10 @@ export component AppWindow inherits Window {
 
     in-out property input_deadzone <=> InputProfileData.deadzone;
     in-out property input_profile_name <=> InputProfileData.profile_name;
+    in-out property input_profile_index <=> InputProfileData.profile_index;
     in-out property input_dinput <=> InputProfileData.dinput;
     in-out property show_input_profile <=> InputProfileData.show_input_profile;
+    in property <bool> input_profile_wizard_running;
 
     in-out property show_netplay_wait_session <=> NetplayData.show_wait_session;
     in-out property show_netplay_create_session <=> NetplayData.show_create_session;
@@ -132,6 +136,7 @@ export component AppWindow inherits Window {
     in-out property netplay_chat_text <=> NetplayWaitData.chat_text;
     in-out property netplay_input_delay <=> NetplayWaitData.input_delay;
     in-out property netplay_recommended_delay <=> NetplayWaitData.recommended_delay;
+    in-out property netplay_max_input_delay <=> NetplayWaitData.max_input_delay;
     in-out property netplay_game_pal <=> NetplayWaitData.game_pal;
     in-out property netplay_connected_peers_count <=> NetplayWaitData.connected_peers_count;
 
@@ -161,8 +166,8 @@ export component AppWindow inherits Window {
         apply_theme();
     }
 
-    min-width: 320px;
-    min-height: 240px;
+    min-width: root.is_android ? 0px : 320px;
+    min-height: root.is_android ? 0px : 240px;
     preferred-width: 800px;
     preferred-height: 650px;
     title: "Gopher64";
@@ -233,6 +238,7 @@ export component AppWindow inherits Window {
         if(side-bar.current-item == 1 && !show_input_profile): ControllerConfig {
             width: 100%;
             height: 100%;
+            profile_wizard_running: root.input_profile_wizard_running;
             input_profile_button_clicked => {
                 input_profile_button_clicked();
             }
@@ -248,6 +254,12 @@ export component AppWindow inherits Window {
             height: 100%;
             profile_creation_button_clicked => {
                 input_profile_creation_button_clicked();
+            }
+            profile_selected(name) => {
+                input_profile_selected(name);
+            }
+            profile_deleted(name) => {
+                input_profile_deleted(name);
             }
         }
         if(side-bar.current-item == 2 && !show_netplay_wait_session && !show_netplay_create_session && !show_netplay_join_session): Netplay {
@@ -371,11 +383,10 @@ export component AppWindow inherits Window {
                 background: Palette.background;
                 VerticalBox {
                     alignment: center;
-                    HorizontalBox {
-                        alignment: center;
-                        Text {
-                            text: popup_message;
-                        }
+                    Text {
+                        text: popup_message;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
                     }
 
                     if (popup_has_close):HorizontalBox {
@@ -390,8 +401,8 @@ export component AppWindow inherits Window {
                 }
             }
 
-            x: content-area.x;
-            y: content-area.y;
+            x: 0px;
+            y: 0px;
             height: content-area.height;
             width: content-area.width;
         }

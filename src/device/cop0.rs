@@ -12,6 +12,7 @@ pub const COP0_BADVADDR_REG: usize = 8;
 pub const COP0_COUNT_REG: usize = 9;
 pub const COP0_ENTRYHI_REG: usize = 10;
 const COP0_COMPARE_REG: usize = 11;
+const COMPARE_WRAP_PERIOD: u64 = 1 << 32;
 pub const COP0_STATUS_REG: usize = 12;
 pub const COP0_CAUSE_REG: usize = 13;
 pub const COP0_EPC_REG: usize = 14;
@@ -48,12 +49,13 @@ pub const COP0_STATUS_CU2: u64 = 1 << 30;
 pub const COP0_CAUSE_EXCCODE_MOD: u64 = 1 << 2;
 pub const COP0_CAUSE_EXCCODE_TLBL: u64 = 2 << 2;
 pub const COP0_CAUSE_EXCCODE_TLBS: u64 = 3 << 2;
-//const COP0_CAUSE_EXCCODE_ADEL: u64 = 4 << 2;
+pub const COP0_CAUSE_EXCCODE_ADEL: u64 = 4 << 2;
 //const COP0_CAUSE_EXCCODE_ADES: u64 = 5 << 2;
 pub const COP0_CAUSE_EXCCODE_SYS: u64 = 8 << 2;
 pub const COP0_CAUSE_EXCCODE_BP: u64 = 9 << 2;
 pub const COP0_CAUSE_EXCCODE_RI: u64 = 10 << 2;
 pub const COP0_CAUSE_EXCCODE_CPU: u64 = 11 << 2;
+pub const COP0_CAUSE_EXCCODE_OV: u64 = 12 << 2;
 pub const COP0_CAUSE_EXCCODE_TR: u64 = 13 << 2;
 pub const COP0_CAUSE_EXCCODE_FPE: u64 = 15 << 2;
 pub const COP0_CAUSE_IP2: u64 = 1 << 10;
@@ -89,7 +91,7 @@ const COP0_WATCHHI_REG_MASK: u64 = 0b00000000000000000000000000001111;
 const COP0_XCONTEXT_REG_MASK: u64 =
     0b1111111111111111111111111111111000000000000000000000000000000000;
 const COP0_PARITYERR_REG_MASK: u64 = 0b00000000000000000000000011111111;
-const COP0_TAGLO_REG_MASK: u64 = 0b00001111111111111111111111000000;
+const COP0_TAGLO_REG_MASK: u64 = 0xFFFFFFFF;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Cop0 {
@@ -99,11 +101,15 @@ pub struct Cop0 {
     #[serde(skip, default = "savestates::default_instructions")]
     pub instrs: [fn(&mut device::Device, u32); 32],
     #[serde(skip, default = "savestates::default_instructions")]
-    pub instrs2: [fn(&mut device::Device, u32); 32],
+    pub instrs2: [fn(&mut device::Device, u32); 64],
     #[serde(serialize_with = "savestates::serialize_sorted_map")]
     pub tlb_lut_r: rustc_hash::FxHashMap<u64, device::tlb::TlbLut>,
     #[serde(serialize_with = "savestates::serialize_sorted_map")]
     pub tlb_lut_w: rustc_hash::FxHashMap<u64, device::tlb::TlbLut>,
+    #[serde(skip)]
+    pub tlb_cache_r: device::tlb::TlbCache,
+    #[serde(skip)]
+    pub tlb_cache_w: device::tlb::TlbCache,
     pub tlb_entries: [device::tlb::TlbEntry; 32],
     pub is_event: bool,
 }
@@ -123,9 +129,8 @@ fn mtc0(device: &mut device::Device, opcode: u32) {
     device::cop0::set_control_registers(
         device,
         device::cpu_instructions::rd(opcode),
-        device::cpu_instructions::se32(
-            device.cpu.gpr[device::cpu_instructions::rt(opcode) as usize] as u32 as i32,
-        ),
+        // MTC0 transfers the full 64-bit GPR, same as DMTC0
+        device.cpu.gpr[device::cpu_instructions::rt(opcode) as usize],
     )
 }
 
@@ -164,6 +169,10 @@ fn eret(device: &mut device::Device, _opcode: u32) {
     }
     device.cpu.branch_state.state = device::cpu::State::Exception;
     device.cpu.llbit = false;
+    if device.cpu.pc & 3 != 0 {
+        device::exceptions::address_error_exception(device, device.cpu.pc);
+        return;
+    }
     device::exceptions::check_pending_interrupts(device)
 }
 
@@ -183,11 +192,12 @@ pub fn reserved(device: &mut device::Device, _opcode: u32) {
     device::exceptions::reserved_exception(device, 0);
 }
 
-pub fn emux_xdetect(_device: &mut device::Device, _opcode: u32) {}
+// Used for EMUX and the COP0 encodings that hardware ignores
+fn noop(_device: &mut device::Device, _opcode: u32) {}
 
 fn get_control_registers(device: &device::Device, index: u32) -> u64 {
     match index as usize {
-        COP0_COUNT_REG => device.cpu.cop0.regs[index as usize] >> 1,
+        COP0_COUNT_REG => (device.cpu.cop0.regs[index as usize] >> 1) & 0xFFFFFFFF,
         COP0_RANDOM_REG => set_random_register(device),
         7 | 21 | 22 | 23 | 24 | 25 | 31 => device.cpu.cop0.reg_latch,
         _ => device.cpu.cop0.regs[index as usize],
@@ -201,30 +211,17 @@ fn set_control_registers(device: &mut device::Device, index: u32, mut data: u64)
             data &= 0xFFFFFFFF;
             data <<= 1;
             device::events::translate_events(device, device.cpu.cop0.regs[COP0_COUNT_REG], data);
+            device::rdp::translate_busy_until(device.cpu.cop0.regs[COP0_COUNT_REG], data);
             device.cpu.cop0.regs[COP0_COUNT_REG] = data;
+            let compare = device.cpu.cop0.regs[COP0_COMPARE_REG];
+            schedule_compare_event(device, compare);
             return;
         }
         COP0_WIRED_REG => device.cpu.cop0.regs[COP0_RANDOM_REG] = 31,
         COP0_COMPARE_REG => {
             data &= 0xFFFFFFFF;
-            let current_count = (device.cpu.cop0.regs[COP0_COUNT_REG] >> 1) & 0xFFFFFFFF;
-            let mut compare_event_diff = (data as u32).wrapping_sub(current_count as u32);
-
-            if compare_event_diff == 0 {
-                compare_event_diff += u32::MAX;
-            }
-
-            device::events::create_event(
-                device,
-                device::events::EVENT_TYPE_COMPARE,
-                (compare_event_diff as u64) << 1,
-            );
+            schedule_compare_event(device, data);
             device.cpu.cop0.regs[COP0_CAUSE_REG] &= !COP0_CAUSE_IP7;
-        }
-        COP0_STATUS_REG
-            if data & COP0_STATUS_FR != device.cpu.cop0.regs[index as usize] & COP0_STATUS_FR =>
-        {
-            device::cop1::set_fgr_registers(device, data)
         }
         _ => {}
     }
@@ -236,13 +233,26 @@ fn set_control_registers(device: &mut device::Device, index: u32, mut data: u64)
     device::exceptions::check_pending_interrupts(device);
 }
 
+fn schedule_compare_event(device: &mut device::Device, compare: u64) {
+    let current_count = device.cpu.cop0.regs[COP0_COUNT_REG] >> 1;
+    let mut diff = (compare as u32).wrapping_sub(current_count as u32) as u64;
+    if diff == 0 {
+        diff = COMPARE_WRAP_PERIOD;
+    }
+    device::events::create_event_at(
+        device,
+        device::events::EVENT_TYPE_COMPARE,
+        (current_count + diff) << 1,
+    );
+}
+
 pub fn compare_event(device: &mut device::Device) {
     device.cpu.cop0.regs[device::cop0::COP0_CAUSE_REG] |= device::cop0::COP0_CAUSE_IP7;
 
     device::events::create_event_at(
         device,
         device::events::EVENT_TYPE_COMPARE,
-        device.cpu.next_event_count + (u32::MAX as u64),
+        device.cpu.next_event_count + (COMPARE_WRAP_PERIOD << 1),
     );
     device::exceptions::check_pending_interrupts(device);
 }
@@ -263,73 +273,105 @@ pub fn add_cycles(device: &mut device::Device, cycles: u64) {
 
 pub fn map_instructions(device: &mut device::Device) {
     device.cpu.cop0.instrs = [
-        device::cop0::mfc0,         // 0
-        device::cop0::dmfc0,        // 1
-        device::cop0::reserved,     // 2
-        device::cop0::reserved,     // 3
-        device::cop0::mtc0,         // 4
-        device::cop0::dmtc0,        // 5
-        device::cop0::reserved,     // 6
-        device::cop0::reserved,     // 7
-        device::cop0::reserved,     // 8
-        device::cop0::reserved,     // 9
-        device::cop0::reserved,     // 10
-        device::cop0::reserved,     // 11
-        device::cop0::reserved,     // 12
-        device::cop0::reserved,     // 13
-        device::cop0::reserved,     // 14
-        device::cop0::reserved,     // 15
-        device::cop0::execute_cp0,  // 16
-        device::cop0::reserved,     // 17
-        device::cop0::reserved,     // 18
-        device::cop0::reserved,     // 19
-        device::cop0::emux_xdetect, // 20
-        device::cop0::reserved,     // 21
-        device::cop0::reserved,     // 22
-        device::cop0::reserved,     // 23
-        device::cop0::reserved,     // 24
-        device::cop0::reserved,     // 25
-        device::cop0::reserved,     // 26
-        device::cop0::reserved,     // 27
-        device::cop0::reserved,     // 28
-        device::cop0::reserved,     // 29
-        device::cop0::reserved,     // 30
-        device::cop0::reserved,     // 31
+        device::cop0::mfc0,        // 0
+        device::cop0::dmfc0,       // 1
+        device::cop0::noop,        // 2
+        device::cop0::reserved,    // 3
+        device::cop0::mtc0,        // 4
+        device::cop0::dmtc0,       // 5
+        device::cop0::noop,        // 6
+        device::cop0::reserved,    // 7
+        device::cop0::noop,        // 8
+        device::cop0::reserved,    // 9
+        device::cop0::reserved,    // 10
+        device::cop0::reserved,    // 11
+        device::cop0::reserved,    // 12
+        device::cop0::reserved,    // 13
+        device::cop0::reserved,    // 14
+        device::cop0::reserved,    // 15
+        device::cop0::execute_cp0, // 16
+        device::cop0::execute_cp0, // 17
+        device::cop0::execute_cp0, // 18
+        device::cop0::execute_cp0, // 19
+        device::cop0::execute_cp0, // 20
+        device::cop0::execute_cp0, // 21
+        device::cop0::execute_cp0, // 22
+        device::cop0::execute_cp0, // 23
+        device::cop0::execute_cp0, // 24
+        device::cop0::execute_cp0, // 25
+        device::cop0::execute_cp0, // 26
+        device::cop0::execute_cp0, // 27
+        device::cop0::execute_cp0, // 28
+        device::cop0::execute_cp0, // 29
+        device::cop0::execute_cp0, // 30
+        device::cop0::execute_cp0, // 31
     ];
 
     device.cpu.cop0.instrs2 = [
-        device::cop0::reserved, // 0
+        device::cop0::noop,     // 0
         device::cop0::tlbr,     // 1
         device::cop0::tlbwi,    // 2
-        device::cop0::reserved, // 3
-        device::cop0::reserved, // 4
-        device::cop0::reserved, // 5
+        device::cop0::noop,     // 3
+        device::cop0::noop,     // 4
+        device::cop0::noop,     // 5
         device::cop0::tlbwr,    // 6
-        device::cop0::reserved, // 7
+        device::cop0::noop,     // 7
         device::cop0::tlbp,     // 8
-        device::cop0::reserved, // 9
-        device::cop0::reserved, // 10
-        device::cop0::reserved, // 11
-        device::cop0::reserved, // 12
-        device::cop0::reserved, // 13
-        device::cop0::reserved, // 14
-        device::cop0::reserved, // 15
+        device::cop0::noop,     // 9
+        device::cop0::noop,     // 10
+        device::cop0::noop,     // 11
+        device::cop0::noop,     // 12
+        device::cop0::noop,     // 13
+        device::cop0::noop,     // 14
+        device::cop0::noop,     // 15
         device::cop0::reserved, // 16
-        device::cop0::reserved, // 17
-        device::cop0::reserved, // 18
-        device::cop0::reserved, // 19
-        device::cop0::reserved, // 20
-        device::cop0::reserved, // 21
-        device::cop0::reserved, // 22
-        device::cop0::reserved, // 23
+        device::cop0::noop,     // 17
+        device::cop0::noop,     // 18
+        device::cop0::noop,     // 19
+        device::cop0::noop,     // 20
+        device::cop0::noop,     // 21
+        device::cop0::noop,     // 22
+        device::cop0::noop,     // 23
         device::cop0::eret,     // 24
-        device::cop0::reserved, // 25
-        device::cop0::reserved, // 26
-        device::cop0::reserved, // 27
-        device::cop0::reserved, // 28
-        device::cop0::reserved, // 29
-        device::cop0::reserved, // 30
-        device::cop0::reserved, // 31
+        device::cop0::noop,     // 25
+        device::cop0::noop,     // 26
+        device::cop0::noop,     // 27
+        device::cop0::noop,     // 28
+        device::cop0::noop,     // 29
+        device::cop0::noop,     // 30
+        device::cop0::noop,     // 31
+        device::cop0::noop,     // 32
+        device::cop0::noop,     // 33
+        device::cop0::noop,     // 34
+        device::cop0::noop,     // 35
+        device::cop0::noop,     // 36
+        device::cop0::noop,     // 37
+        device::cop0::noop,     // 38
+        device::cop0::noop,     // 39
+        device::cop0::noop,     // 40
+        device::cop0::noop,     // 41
+        device::cop0::noop,     // 42
+        device::cop0::noop,     // 43
+        device::cop0::noop,     // 44
+        device::cop0::noop,     // 45
+        device::cop0::noop,     // 46
+        device::cop0::noop,     // 47
+        device::cop0::noop,     // 48
+        device::cop0::noop,     // 49
+        device::cop0::noop,     // 50
+        device::cop0::noop,     // 51
+        device::cop0::noop,     // 52
+        device::cop0::noop,     // 53
+        device::cop0::noop,     // 54
+        device::cop0::noop,     // 55
+        device::cop0::noop,     // 56
+        device::cop0::noop,     // 57
+        device::cop0::noop,     // 58
+        device::cop0::noop,     // 59
+        device::cop0::noop,     // 60
+        device::cop0::noop,     // 61
+        device::cop0::noop,     // 62
+        device::cop0::noop,     // 63
     ];
 }
 
@@ -381,5 +423,9 @@ pub fn init(device: &mut device::Device) {
     device.cpu.cop0.regs[COP0_BADVADDR_REG] = 0xFFFFFFFF;
     device.cpu.cop0.regs[COP0_CONTEXT_REG] = 0x7FFFF0;
 
-    device::events::create_event(device, device::events::EVENT_TYPE_COMPARE, u32::MAX as u64)
+    device::events::create_event(
+        device,
+        device::events::EVENT_TYPE_COMPARE,
+        COMPARE_WRAP_PERIOD << 1,
+    )
 }

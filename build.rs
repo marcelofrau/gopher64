@@ -10,7 +10,8 @@ fn main() {
     #[cfg(feature = "gui")]
     {
         let slint_config = slint_build::CompilerConfiguration::new()
-            .with_bundled_translations("data/translations");
+            .with_bundled_translations("data/translations")
+            .with_edition((1, 19));
         slint_build::compile_with_config("src/ui/gui/appwindow.slint", slint_config).unwrap();
     }
 
@@ -286,9 +287,10 @@ fn main() {
         .allowlist_function("rdp_update_screen")
         .allowlist_function("rdp_render_frame")
         .allowlist_function("rdp_process_commands")
+        .allowlist_function("rdp_translate_busy_until")
         .allowlist_function("rdp_onscreen_message")
         .allowlist_function("rdp_check_callback")
-        .allowlist_function("rdp_check_framebuffers")
+        .allowlist_function("rdp_check_rdram")
         .allowlist_function("rdp_state_size")
         .allowlist_function("rdp_save_state")
         .allowlist_function("rdp_load_state")

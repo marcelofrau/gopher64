@@ -1046,6 +1046,16 @@ fn finish_block(device: &mut device::Device, block_pc: u64, block_phys: u64, raw
                 State::Exception => {
                     device.cpu.branch_state.state = State::Step;
                 }
+                // Mirrors cpu::run: jr/jalr to a misaligned target faults after the delay slot.
+                State::TakeAddressError => {
+                    device.cpu.pc += 4;
+                    device.cpu.branch_state.state = State::DelaySlotAddressError;
+                }
+                State::DelaySlotAddressError => {
+                    device.cpu.pc = device.cpu.branch_state.pc;
+                    device.cpu.branch_state.state = State::Step;
+                    device::exceptions::address_error_exception(device, device.cpu.pc);
+                }
             }
         }
     }

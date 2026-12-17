@@ -1,5 +1,5 @@
 // UWP-PORT: diagnostics counters & L1D-resident RDRAM dirty-page bitset shared with native (D-07).
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 static VI_PULSES: AtomicU64 = AtomicU64::new(0);
 static RSP_WALL_NS: AtomicU64 = AtomicU64::new(0);
@@ -54,6 +54,59 @@ pub extern "C" fn g64_uwp_reset_timing() {
     RSP_CALLS.store(0, Ordering::Relaxed);
     PACE_WALL_NS.store(0, Ordering::Relaxed);
     PACE_CALLS.store(0, Ordering::Relaxed);
+    for i in 0..EVENT_TYPES {
+        EVENT_WALL_NS[i].store(0, Ordering::Relaxed);
+        EVENT_CALLS[i].store(0, Ordering::Relaxed);
+    }
+}
+
+// Per-event-type wall time, sampled 1-in-16 like the RSP scope. Nested RSP time
+// (SP events) is included, so subtract rsp_ms when reading the SP slot.
+const EVENT_TYPES: usize = crate::device::events::EVENT_TYPE_COUNT;
+const EVENT_SAMPLE_SHIFT: u32 = 4;
+static EVENT_WALL_NS: [AtomicU64; EVENT_TYPES] = [const { AtomicU64::new(0) }; EVENT_TYPES];
+static EVENT_CALLS: [AtomicU64; EVENT_TYPES] = [const { AtomicU64::new(0) }; EVENT_TYPES];
+
+pub struct EventTimingScope {
+    kind: usize,
+    started: Option<std::time::Instant>,
+}
+
+impl Drop for EventTimingScope {
+    #[inline]
+    fn drop(&mut self) {
+        if let Some(started) = self.started {
+            let scaled_ns = (started.elapsed().as_nanos() << EVENT_SAMPLE_SHIFT).min(u128::from(u64::MAX)) as u64;
+            EVENT_WALL_NS[self.kind].fetch_add(scaled_ns, Ordering::Relaxed);
+        }
+    }
+}
+
+#[inline]
+pub fn begin_event_scope(kind: usize) -> EventTimingScope {
+    let kind = kind.min(EVENT_TYPES - 1);
+    let call_idx = EVENT_CALLS[kind].fetch_add(1, Ordering::Relaxed);
+    EventTimingScope {
+        kind,
+        started: ((call_idx & ((1 << EVENT_SAMPLE_SHIFT) - 1)) == 0).then(std::time::Instant::now),
+    }
+}
+
+/// Fills `ns`/`calls` (EVENT_TYPE_COUNT entries each); returns the entry count.
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_event_timing(ns: *mut u64, calls: *mut u64, cap: usize) -> usize {
+    let n = cap.min(EVENT_TYPES);
+    if ns.is_null() || calls.is_null() {
+        return 0;
+    }
+    for i in 0..n {
+        // SAFETY: caller provides `cap` writable entries in both arrays.
+        unsafe {
+            *ns.add(i) = EVENT_WALL_NS[i].load(Ordering::Relaxed);
+            *calls.add(i) = EVENT_CALLS[i].load(Ordering::Relaxed);
+        }
+    }
+    n
 }
 
 #[unsafe(no_mangle)]
@@ -74,55 +127,6 @@ pub extern "C" fn g64_uwp_pace_timing() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn g64_uwp_pace_calls() -> u64 {
     PACE_CALLS.load(Ordering::Relaxed)
-}
-
-// 256-byte bitset covering 8 MiB of RDRAM in 4 KiB pages (32 * 64 = 2048 pages).
-// Lets Rust's `check_framebuffers` skip the C++ FFI + 128 KiB `std::vector<bool>` scan on clean pages.
-#[unsafe(no_mangle)]
-pub static G64_UWP_RDRAM_SYNC_ACTIVE: AtomicBool = AtomicBool::new(false);
-#[unsafe(no_mangle)]
-pub static G64_UWP_RDRAM_DIRTY_PAGES: [AtomicU64; 32] = {
-    const ZERO: AtomicU64 = AtomicU64::new(0);
-    [ZERO; 32]
-};
-
-#[inline(always)]
-pub fn rdram_range_may_be_dirty(address: u32, length: u32) -> bool {
-    if !G64_UWP_RDRAM_SYNC_ACTIVE.load(Ordering::Relaxed) || length == 0 {
-        return false;
-    }
-    let start_page = (address >> 12) as usize;
-    if start_page >= 2048 {
-        return false;
-    }
-    let end_page = (address.saturating_add(length - 1) >> 12).min(2047) as usize;
-    let start_word = start_page >> 6;
-    let end_word = end_page >> 6;
-    if start_word == end_word {
-        let count = end_page - start_page + 1;
-        let mask = if count >= 64 {
-            u64::MAX
-        } else {
-            ((1u64 << count) - 1) << (start_page & 63)
-        };
-        return (G64_UWP_RDRAM_DIRTY_PAGES[start_word].load(Ordering::Relaxed) & mask) != 0;
-    }
-    let first_mask = u64::MAX << (start_page & 63);
-    if (G64_UWP_RDRAM_DIRTY_PAGES[start_word].load(Ordering::Relaxed) & first_mask) != 0 {
-        return true;
-    }
-    for word in &G64_UWP_RDRAM_DIRTY_PAGES[(start_word + 1)..end_word] {
-        if word.load(Ordering::Relaxed) != 0 {
-            return true;
-        }
-    }
-    let last_bits = (end_page & 63) + 1;
-    let last_mask = if last_bits >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << last_bits) - 1
-    };
-    (G64_UWP_RDRAM_DIRTY_PAGES[end_word].load(Ordering::Relaxed) & last_mask) != 0
 }
 
 /// Called once per vertical interrupt. Read by the C++ heartbeat (g64_diag.cpp).

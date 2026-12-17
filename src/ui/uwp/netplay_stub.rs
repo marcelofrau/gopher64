@@ -27,11 +27,6 @@ pub struct NetplayConfig {
     pub ice_config_path: std::path::PathBuf,
 }
 
-/// Stand-in for `ggrs::InputStatus`. The real tuple element is only ever read as
-/// `netplay.inputs[channel].0` (the `InputData`), so the status type just needs to exist.
-#[derive(Clone, Copy)]
-pub struct InputStatus;
-
 /// Stand-in for `ggrs::P2PSession`. Only `frames_ahead()` is read outside the module.
 pub struct Session;
 
@@ -50,7 +45,7 @@ pub struct Netplay {
     pub input_delay: usize,
     pub messages: std::collections::HashMap<String, Vec<u8>>,
     pub received_data: std::collections::VecDeque<Vec<u8>>,
-    pub inputs: Vec<(ui::input::InputData, InputStatus)>,
+    pub inputs: Vec<ui::input::InputData>,
     pub incoming_message: Vec<u8>,
     pub ice_config_path: std::path::PathBuf,
 }
@@ -82,12 +77,16 @@ pub fn send_save(_netplay: &mut Netplay, _save_type: &str, _save_data: &[u8]) {}
 
 pub fn receive_save(_netplay: &mut Netplay, _save_type: &str, _save_data: &mut Vec<u8>) {}
 
-pub fn send_input_delay(_netplay: &mut Netplay, _input_delay: usize) {}
+pub fn change_input_delay(_netplay: &mut Netplay, _input_delay: usize) {}
 
 pub fn in_rollback(_netplay: Option<&Netplay>) -> bool {
     false
 }
 
-pub fn process_requests(_device: &mut device::Device) -> Vec<(ui::input::InputData, InputStatus)> {
+pub fn replaying_audio(_netplay: Option<&Netplay>) -> bool {
+    false
+}
+
+pub fn process_requests(_device: &mut device::Device) -> Vec<ui::input::InputData> {
     Vec::new()
 }

@@ -8,7 +8,7 @@ const SP_WR_LEN_REG: usize = 3;
 pub const SP_STATUS_REG: usize = 4;
 const SP_DMA_FULL_REG: usize = 5;
 const SP_DMA_BUSY_REG: usize = 6;
-const SP_SEMAPHORE_REG: usize = 7;
+pub const SP_SEMAPHORE_REG: usize = 7;
 pub const SP_REGS_COUNT: usize = 8;
 
 pub const SP_PC_REG: usize = 0;
@@ -84,8 +84,9 @@ pub struct Rsp {
     #[serde(with = "serde_big_array::BigArray")]
     pub mem: [u8; 0x2000],
     pub fifo: [RspDma; 2],
-    pub last_status_value: u32,
+    pub last_status_value: Option<u32>,
     pub run_after_dma: bool,
+    pub pending_status: u32,
 }
 
 pub fn read_mem_fast(
@@ -106,7 +107,16 @@ pub fn read_mem(
     address: u64,
     access_size: device::memory::AccessSize,
 ) -> u32 {
-    device::cop0::add_cycles(device, access_size as u64 / 4);
+    // CPU access to DMEM/IMEM goes through the RCP bus (n64-systembench: SP DMEM IO R)
+    device::cop0::add_cycles(
+        device,
+        match access_size {
+            device::memory::AccessSize::Word => 27,
+            device::memory::AccessSize::Dword => 14,
+            device::memory::AccessSize::Dcache => 7,
+            _ => 4,
+        },
+    );
 
     let masked_address = address as usize & RSP_MEM_MASK;
     u32::from_be_bytes(
@@ -128,9 +138,8 @@ pub fn write_mem(device: &mut device::Device, address: u64, value: u32, _mask: u
 
     if masked_address & 0x1000 != 0 {
         // imem being updated
-        device.rsp.cpu.instructions[(masked_address & 0xFFF) / 4].func =
+        device.rsp.cpu.instructions[(masked_address & 0xFFF) / 4] =
             device::rsp_cpu::decode_opcode(device, data);
-        device.rsp.cpu.instructions[(masked_address & 0xFFF) / 4].opcode = data;
         // UWP-PORT: notify RSP block dynarec of IMEM modification (D-29).
         #[cfg(target_vendor = "uwp")]
         crate::ui::uwp::dynarec::rsp_jit::notify_imem_write();
@@ -152,8 +161,10 @@ fn do_dma(device: &mut device::Device, dma: RspDma) {
     let mut dram_addr = dma.dramaddr & 0xfffff8;
     let offset = dma.memaddr & 0x1000;
 
-    ui::video::check_framebuffers(dram_addr, count * (length + skip) - skip);
+    let dram_length = count * (length + skip) - skip;
     if dma.dir == DmaDir::Read {
+        // SP read DMA: DMEM/IMEM -> RDRAM
+        ui::video::check_rdram_write(dram_addr, dram_length);
         let mut j = 0;
         while j < count {
             let mut i = 0;
@@ -178,6 +189,7 @@ fn do_dma(device: &mut device::Device, dma: RspDma) {
             j += 1;
         }
     } else {
+        ui::video::check_rdram_read(dram_addr, dram_length);
         let mut j = 0;
         while j < count {
             let mut i = 0;
@@ -194,9 +206,8 @@ fn do_dma(device: &mut device::Device, dma: RspDma) {
 
                 if offset != 0 {
                     // imem being updated
-                    device.rsp.cpu.instructions[((mem_addr & 0xFFF) / 4) as usize].func =
+                    device.rsp.cpu.instructions[((mem_addr & 0xFFF) / 4) as usize] =
                         device::rsp_cpu::decode_opcode(device, data);
-                    device.rsp.cpu.instructions[((mem_addr & 0xFFF) / 4) as usize].opcode = data;
                 }
                 device.rsp.mem[(offset + (mem_addr & 0xFFF)) as usize
                     ..(offset + (mem_addr & 0xFFF)) as usize + 4]
@@ -223,11 +234,28 @@ fn do_dma(device: &mut device::Device, dma: RspDma) {
     device.rsp.regs[SP_RD_LEN_REG] = 0xff8;
     device.rsp.regs[SP_WR_LEN_REG] = 0xff8;
 
+    let rsp_cycles = if device.rsp.cpu.running {
+        device::rsp_cpu::elapsed_cpu_cycles(device)
+    } else {
+        0
+    };
     device::events::create_event(
         device,
         device::events::EVENT_TYPE_SPDMA,
-        device::rdram::rdram_calculate_cycles((count * length) as u64) + 9,
+        rsp_cycles + dma_cycles(dma.dir, count as u64, length as u64),
     );
+}
+
+// based on n64-systembench
+fn dma_cycles(dir: DmaDir, count: u64, length: u64) -> u64 {
+    let (row, min_row) = if dir == DmaDir::Read {
+        // DMEM/IMEM -> RDRAM
+        (length * 217 / 1000, 15)
+    } else {
+        // RDRAM -> DMEM/IMEM
+        (length * 23 / 100, 22)
+    };
+    37 + row + (count - 1) * row.max(min_row)
 }
 
 fn fifo_push(device: &mut device::Device, dir: DmaDir) {
@@ -304,11 +332,11 @@ pub fn read_regs(
                     | SP_STATUS_SIG5
                     | SP_STATUS_SIG6
                     | SP_STATUS_SIG7);
-            if value == device.rsp.last_status_value && value != 0 {
+            if device.rsp.last_status_value == Some(value) {
                 device.rsp.cpu.sync_point = true;
             }
 
-            device.rsp.last_status_value = value;
+            device.rsp.last_status_value = Some(value);
             device.rsp.regs[reg as usize]
         }
         SP_SEMAPHORE_REG => {
@@ -326,7 +354,15 @@ pub fn read_regs(
 pub fn write_regs(device: &mut device::Device, address: u64, value: u32, mask: u32) {
     let reg = (address & 0xFFFF) >> 2;
     match reg as usize {
-        SP_STATUS_REG => update_sp_status(device, value),
+        SP_STATUS_REG => {
+            if device.rsp.cpu.running {
+                device.rsp.pending_status = value;
+                device.rsp.cpu.sync_point = true;
+            } else {
+                apply_pending_status(device);
+                update_sp_status(device, value)
+            }
+        }
         SP_RD_LEN_REG => {
             device::memory::masked_write_32(&mut device.rsp.regs[reg as usize], value, mask);
             fifo_push(device, DmaDir::Write)
@@ -360,6 +396,8 @@ pub fn write_regs2(device: &mut device::Device, address: u64, value: u32, mask: 
                 value & 0xFFC,
                 mask,
             );
+            // writing SP_PC resets the pipeline, discarding any pending branch
+            device.rsp.cpu.branch_state.state = device::cpu::State::Step;
         }
         _ => device::memory::masked_write_32(&mut device.rsp.regs2[reg as usize], value, mask),
     }
@@ -473,14 +511,14 @@ fn update_sp_status(device: &mut device::Device, w: u32) {
 
     if device.rsp.regs[SP_STATUS_REG] & SP_STATUS_HALT == 0 && was_halted {
         device.rsp.cpu.broken = false;
-        device.rsp.cpu.halted = false;
         do_task(device);
     }
 }
 
 fn do_task(device: &mut device::Device) {
-    device.rsp.cpu.sync_point = false;
-    device.rsp.last_status_value = 0;
+    // single-step mode: the burst ends after one instruction
+    device.rsp.cpu.sync_point = device.rsp.regs[SP_STATUS_REG] & SP_STATUS_SSTEP != 0;
+    device.rsp.last_status_value = None;
     device.rdp.last_status_value = 0;
     if device.rsp.regs[SP_DMA_BUSY_REG] == 1 {
         device.rsp.run_after_dma = true
@@ -494,7 +532,15 @@ fn do_task(device: &mut device::Device) {
     }
 }
 
+fn apply_pending_status(device: &mut device::Device) {
+    let pending = std::mem::take(&mut device.rsp.pending_status);
+    if pending != 0 {
+        update_sp_status(device, pending)
+    }
+}
+
 pub fn rsp_event(device: &mut device::Device) {
+    apply_pending_status(device);
     if device.rsp.cpu.broken {
         device.rsp.regs[SP_STATUS_REG] |= SP_STATUS_HALT | SP_STATUS_BROKE;
 
@@ -503,7 +549,11 @@ pub fn rsp_event(device: &mut device::Device) {
         }
         return;
     }
-    if device.rsp.cpu.halted {
+    if device.rsp.regs[SP_STATUS_REG] & SP_STATUS_HALT != 0 {
+        return;
+    }
+    // single-step mode: the RSP halts itself after each instruction
+    if device.rsp.regs[SP_STATUS_REG] & SP_STATUS_SSTEP != 0 {
         device.rsp.regs[SP_STATUS_REG] |= SP_STATUS_HALT;
         return;
     }

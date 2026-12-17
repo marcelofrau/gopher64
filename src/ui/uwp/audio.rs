@@ -70,6 +70,25 @@ pub unsafe fn SDL_GetAudioStreamQueued(stream: *mut SDL_AudioStream) -> c_int {
     unsafe { ffi::g64_audio_queued(stream) }
 }
 
+// The ring holds only playable samples, so available equals queued.
+pub unsafe fn SDL_GetAudioStreamAvailable(stream: *mut SDL_AudioStream) -> c_int {
+    unsafe { ffi::g64_audio_queued(stream) }
+}
+
+pub unsafe fn SDL_ClearAudioStream(stream: *mut SDL_AudioStream) -> bool {
+    unsafe { ffi::g64_audio_clear(stream) };
+    true
+}
+
+// Each shim call takes the backend mutex itself; no outer lock is needed.
+pub unsafe fn SDL_LockAudioStream(_stream: *mut SDL_AudioStream) -> bool {
+    true
+}
+
+pub unsafe fn SDL_UnlockAudioStream(_stream: *mut SDL_AudioStream) -> bool {
+    true
+}
+
 pub unsafe fn SDL_SetAudioStreamFormat(
     stream: *mut SDL_AudioStream,
     src_spec: *const SDL_AudioSpec,

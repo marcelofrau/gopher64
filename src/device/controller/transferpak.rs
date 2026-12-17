@@ -1,4 +1,5 @@
 use crate::device;
+use device::controller::PAK_CHUNK_SIZE;
 
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TransferPak {
@@ -8,22 +9,39 @@ pub struct TransferPak {
     pub cart: device::controller::gbcart::GbCart,
 }
 
-pub fn read(device: &mut device::Device, channel: usize, address: u16, data: usize, size: usize) {
+impl TransferPak {
+    /// Clone everything except the GB cart ROM; `self.cart.rom` is left untouched.
+    pub fn clone_state_from(&mut self, other: &TransferPak) {
+        let TransferPak {
+            enabled,
+            reset_state,
+            bank,
+            cart,
+        } = other;
+        self.enabled = *enabled;
+        self.reset_state = *reset_state;
+        self.bank = *bank;
+        self.cart.clone_state_from(cart);
+    }
+}
+
+pub fn read(
+    device: &mut device::Device,
+    channel: usize,
+    address: u16,
+    data: &mut [u8; PAK_CHUNK_SIZE],
+) {
     let pak = &mut device.transferpaks[channel];
 
     match address >> 12 {
         0x8 => {
             let value = if pak.enabled { 0x84 } else { 0x00 };
-            for i in 0..size {
-                device.pif.ram[data + i] = value;
-            }
+            data.fill(value);
             return;
         }
         _ => {
             if !pak.enabled {
-                for i in 0..size {
-                    device.pif.ram[data + i] = 0x00;
-                }
+                data.fill(0);
                 return;
             }
         }
@@ -47,17 +65,15 @@ pub fn read(device: &mut device::Device, channel: usize, address: u16, data: usi
             } else if !pak.cart.enabled && pak.reset_state == 1 {
                 pak.reset_state = 0
             }
-            for i in 0..size {
-                device.pif.ram[data + i] = value;
-            }
+            data.fill(value);
         }
         0xC..=0xF => {
             device::controller::gbcart::read(
-                &mut device.pif.ram,
-                &mut pak.cart,
-                0x4000 * pak.bank + (address & 0x7fff) - 0x4000,
                 data,
-                size,
+                &mut pak.cart,
+                0x4000 * pak.bank + (address & 0x3fff),
+                0,
+                PAK_CHUNK_SIZE,
             );
         }
         _ => {
@@ -66,10 +82,10 @@ pub fn read(device: &mut device::Device, channel: usize, address: u16, data: usi
     }
 }
 
-pub fn write(device: &mut device::Device, channel: usize, address: u16, data: usize, size: usize) {
+pub fn write(device: &mut device::Device, channel: usize, address: u16, data: &[u8]) {
     let pak = &mut device.transferpaks[channel];
 
-    let value = device.pif.ram[data + size - 1];
+    let value = *data.last().unwrap();
     match address >> 12 {
         0x8 => {
             match value {
@@ -109,8 +125,6 @@ pub fn write(device: &mut device::Device, channel: usize, address: u16, data: us
                     pak.cart.rom_bank = 1;
                     pak.cart.ram_bank = 0;
                     pak.cart.ram_enabled = false;
-                    pak.cart.cart_type =
-                        device::controller::gbcart::get_cart_type(pak.cart.rom[0x147]);
                 }
                 pak.cart.enabled = true;
             } else {
@@ -119,11 +133,11 @@ pub fn write(device: &mut device::Device, channel: usize, address: u16, data: us
         }
         0xC..=0xF => {
             device::controller::gbcart::write(
-                &device.pif.ram,
-                &mut pak.cart,
-                0x4000 * pak.bank + (address & 0x7fff) - 0x4000,
                 data,
-                size,
+                &mut pak.cart,
+                0x4000 * pak.bank + (address & 0x3fff),
+                0,
+                data.len(),
                 device.vi.elapsed_time as i64,
             );
         }

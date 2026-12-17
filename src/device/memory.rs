@@ -13,7 +13,7 @@ const MM_AI_REGS: usize = 0x04500000;
 const MM_PI_REGS: usize = 0x04600000;
 const MM_RI_REGS: usize = 0x04700000;
 const MM_SI_REGS: usize = 0x04800000;
-//const MM_DOM2_ADDR1: usize = 0x05000000;
+const MM_DOM2_ADDR1: usize = 0x05000000;
 pub const MM_DOM2_ADDR2: usize = 0x08000000;
 pub const MM_CART_ROM: usize = 0x10000000;
 pub const MM_PIF_MEM: usize = 0x1fc00000;
@@ -60,30 +60,46 @@ pub fn masked_write_64(dst: &mut u64, value: u64, mask: u64) {
     *dst = (*dst & !mask) | (value & mask);
 }
 
+#[inline(always)]
 pub fn translate_address(
     device: &mut device::Device,
     mut address: u64,
     access_type: AccessType,
-) -> (u64, bool, bool) {
+) -> (u64, Option<u64>, bool) {
     if (address & 0xc0000000) != 0x80000000 {
         if (address & 0xFFFFFFFF00000000) == 0x9000000000000000 {
             // this is a hack to support 64-bit addresses used by some homebrew
             address |= 0xA0000000;
         } else {
-            return device::tlb::get_physical_address(device, address, access_type);
+            let (phys_address, cached, err) =
+                device::tlb::get_physical_address(device, address, access_type);
+            return (phys_address, cached.then_some(address), err);
         }
     }
-    (address & 0x1FFFFFFF, address & 0x20000000 == 0, false)
+    (
+        address & 0x1FFFFFFF,
+        (address & 0x20000000 == 0).then_some(address),
+        false,
+    )
+}
+
+// Uncached CPU write costs (n64-systembench: RDRAM U32W, RCP I/O W)
+fn write_cycles(phys_address: u64) -> u64 {
+    match phys_address as usize {
+        MM_RDRAM_DRAM..MM_RDRAM_REGS => 12,
+        MM_RSP_MEM..MM_DOM2_ADDR1 => 7,
+        _ => 0,
+    }
 }
 
 pub fn data_read(
     device: &mut device::Device,
     phys_address: u64,
     access_size: AccessSize,
-    cached: bool,
+    cached: Option<u64>,
 ) -> u32 {
-    if cached {
-        device::cache::dcache_read(device, phys_address)
+    if let Some(virt_address) = cached {
+        device::cache::dcache_read(device, virt_address, phys_address)
     } else {
         device.memory.memory_map_read[(phys_address >> 16) as usize](
             device,
@@ -98,11 +114,12 @@ pub fn data_write(
     phys_address: u64,
     value: u32,
     mask: u32,
-    cached: bool,
+    cached: Option<u64>,
 ) {
-    if cached {
-        device::cache::dcache_write(device, phys_address, value, mask)
+    if let Some(virt_address) = cached {
+        device::cache::dcache_write(device, virt_address, phys_address, value, mask)
     } else {
+        device::cop0::add_cycles(device, write_cycles(phys_address));
         device.memory.memory_map_write[(phys_address >> 16) as usize](
             device,
             phys_address,
@@ -155,7 +172,7 @@ pub fn init(device: &mut device::Device) {
         } else if i >= MM_SI_REGS >> 16 && i <= (MM_SI_REGS + 0xFFFF) >> 16 {
             device.memory.memory_map_read[i] = device::si::read_regs;
             device.memory.memory_map_write[i] = device::si::write_regs;
-        } else if (MM_DOM2_ADDR2 >> 16..=(MM_DOM2_ADDR2 + 0x1FFFF) >> 16).contains(&i) {
+        } else if (MM_DOM2_ADDR2 >> 16..=(MM_DOM2_ADDR2 + 0xFFFFF) >> 16).contains(&i) {
             device.memory.memory_map_read[i] = device::cart::sram::read_mem;
             device.memory.memory_map_write[i] = device::cart::sram::write_mem;
         } else if device.cart.rom.len() <= MM_IS_VIEWER - MM_CART_ROM

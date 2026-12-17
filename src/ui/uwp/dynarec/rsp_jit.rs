@@ -25,10 +25,28 @@ const SAFETY_BLOCK_BUDGET: u32 = 262_144;
 static IMEM_WRITE_EPOCH: AtomicU64 = AtomicU64::new(1);
 static RSP_JIT_RUNS: AtomicU64 = AtomicU64::new(0);
 static RSP_JIT_COMPILES: AtomicU64 = AtomicU64::new(0);
+static RSP_INTERP_STEPS: AtomicU64 = AtomicU64::new(0);
+static RSP_RCP_CYCLES: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
 pub fn notify_imem_write() {
     IMEM_WRITE_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Live-probe counters: [jit bursts, compiled blocks, IMEM write epoch, interp steps, RCP cycles].
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_rsp_jit_counters(out: *mut u64) {
+    if out.is_null() {
+        return;
+    }
+    // SAFETY: caller passes 5 writable u64s.
+    unsafe {
+        *out = RSP_JIT_RUNS.load(Ordering::Relaxed);
+        *out.add(1) = RSP_JIT_COMPILES.load(Ordering::Relaxed);
+        *out.add(2) = IMEM_WRITE_EPOCH.load(Ordering::Relaxed);
+        *out.add(3) = RSP_INTERP_STEPS.load(Ordering::Relaxed);
+        *out.add(4) = RSP_RCP_CYCLES.load(Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
@@ -75,6 +93,7 @@ pub fn try_run(device: &mut device::Device) -> Option<u64> {
     }
 
     device.rsp.cpu.running = false;
+    RSP_RCP_CYCLES.fetch_add(device.rsp.cpu.cycle_counter, Ordering::Relaxed);
     Some((device.rsp.cpu.cycle_counter as f64 * 1.5) as u64)
 }
 
@@ -91,6 +110,7 @@ pub(super) fn clear_rsp_cache() {
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 fn step_rsp_one_interp(device: &mut device::Device) {
+    RSP_INTERP_STEPS.fetch_add(1, Ordering::Relaxed);
     device.rsp.cpu.gpr[0] = 0;
     let sp_pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG];
     let instruction = device.rsp.cpu.instructions[((sp_pc & 0xFFF) >> 2) as usize];
@@ -132,6 +152,9 @@ fn step_rsp_one_interp(device: &mut device::Device) {
             device.rsp.cpu.branch_state.state = device::cpu::State::Step;
         }
         device::cpu::State::Exception => panic!("rsp exception"),
+        device::cpu::State::TakeAddressError | device::cpu::State::DelaySlotAddressError => {
+            unreachable!() // VR4300-only states
+        }
     }
     device.rsp.regs2[device::rsp_interface::SP_PC_REG] &= 0xFFC;
 

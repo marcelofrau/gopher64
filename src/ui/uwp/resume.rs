@@ -52,12 +52,12 @@ pub fn maybe_restore(device: &mut device::Device) {
     let Some(snapshot) = snapshot else {
         return;
     };
+    // Highest key so load_savestate(rewind, None) pops this snapshot.
     device
         .ui
         .savestate
         .rewind_pool
-        .blocking_lock()
-        .insert(0, snapshot);
+        .insert(i32::MAX, snapshot);
     savestates::load_savestate(device, true, None);
     device.cpu.running = true;
     ui::video::onscreen_message("Game resumed", ui::video::MESSAGE_LENGTH_MESSAGE_VERY_SHORT);

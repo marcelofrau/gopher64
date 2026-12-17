@@ -273,8 +273,7 @@ struct Offsets {
     next_event: usize,
     mi_intr: usize,
     mi_mask: usize,
-    fgr32: usize,
-    fgr64: usize,
+    fgr: usize,
     dcache: usize,
     icache: usize,
     running: usize,
@@ -302,8 +301,7 @@ impl Offsets {
             next_event: cpu + std::mem::offset_of!(device::cpu::Cpu, next_event_count),
             mi_intr: mi_regs + device::mi::MI_INTR_REG * 4,
             mi_mask: mi_regs + device::mi::MI_INTR_MASK_REG * 4,
-            fgr32: cop1 + std::mem::offset_of!(device::cop1::Cop1, fgr32),
-            fgr64: cop1 + std::mem::offset_of!(device::cop1::Cop1, fgr64),
+            fgr: cop1 + std::mem::offset_of!(device::cop1::Cop1, fgr),
             dcache: std::mem::offset_of!(device::Device, memory)
                 + std::mem::offset_of!(device::memory::Memory, dcache),
             icache: std::mem::offset_of!(device::Device, memory)
@@ -1492,10 +1490,10 @@ fn emit_inline_dcache_mem(code: &mut Vec<u8>, opcode: u32, off: &Offsets) -> [Op
             emit_store_fpr_single_eax(code, rt, false, off);
         }
         57 => {
-            code.push(0xB9); // mov ecx, off.fgr32 + ft*4
-            code.extend_from_slice(&((off.fgr32 + rt * 4) as u32).to_le_bytes());
-            code.extend_from_slice(&[0x41, 0xB8]); // mov r8d, off.fgr64 + ft*8
-            code.extend_from_slice(&((off.fgr64 + rt * 8) as u32).to_le_bytes());
+            code.push(0xB9); // mov ecx, FR=0 word address of ft
+            code.extend_from_slice(&(fpr_word_fr0(off, rt) as u32).to_le_bytes());
+            code.extend_from_slice(&[0x41, 0xB8]); // mov r8d, FR=1 word address of ft
+            code.extend_from_slice(&((off.fgr + rt * 8) as u32).to_le_bytes());
             code.extend_from_slice(&[0x41, 0xF7, 0x84, 0x24]); // test [r12 + status], FR
             emit_disp32(code, off.status);
             code.extend_from_slice(&0x0400_0000u32.to_le_bytes());
@@ -1644,7 +1642,7 @@ fn emit_inline_cop1(code: &mut Vec<u8>, opcode: u32, off: &Offsets) -> Option<(u
         0 => {
             // mfc1 rt, fs
             if ft != 0 {
-                emit_load_fpr_single_eax(code, fs, off);
+                emit_load_fpr_word_eax(code, fs, off);
                 code.extend_from_slice(&[0x48, 0x63, 0xC0]); // movsxd rax, eax
                 emit_store_gpr_mem(code, ft, off.gpr);
             }
@@ -1661,7 +1659,7 @@ fn emit_inline_cop1(code: &mut Vec<u8>, opcode: u32, off: &Offsets) -> Option<(u
                 // add.s (0), sub.s (1), mul.s (2), div.s (3)
                 emit_load_fpr_single_eax(code, fs, off);
                 code.extend_from_slice(&[0x66, 0x0F, 0x6E, 0xC0]); // movd xmm0, eax
-                emit_load_fpr_single_eax(code, ft, off);
+                emit_load_fpr_ft_eax(code, ft, off);
                 code.extend_from_slice(&[0x66, 0x0F, 0x6E, 0xC8]); // movd xmm1, eax
                 let sse_op = match funct {
                     0 => 0x58, // addss
@@ -1696,15 +1694,15 @@ fn emit_inline_cop1(code: &mut Vec<u8>, opcode: u32, off: &Offsets) -> Option<(u
                 3
             }
             6 => {
-                // mov.s (copies full 64-bit FPR pair/slot matching get_fpr_double/set_fpr_double)
-                code.push(0xB9); // mov ecx, fgr32 + (fs & !1)*4
-                code.extend_from_slice(&((off.fgr32 + (fs & !1) * 4) as u32).to_le_bytes());
-                code.push(0xBA); // mov edx, fgr64 + fs*8
-                code.extend_from_slice(&((off.fgr64 + fs * 8) as u32).to_le_bytes());
-                code.extend_from_slice(&[0x41, 0xB8]); // mov r8d, fgr32 + (fd & !1)*4
-                code.extend_from_slice(&((off.fgr32 + (fd & !1) * 4) as u32).to_le_bytes());
-                code.extend_from_slice(&[0x41, 0xB9]); // mov r9d, fgr64 + fd*8
-                code.extend_from_slice(&((off.fgr64 + fd * 8) as u32).to_le_bytes());
+                // mov.s: fgr[fd] = fgr[fs_index(fs)] (64-bit copy, matching fpu_instructions::mov_s)
+                code.push(0xB9); // mov ecx, fgr + (fs & !1)*8
+                code.extend_from_slice(&((off.fgr + (fs & !1) * 8) as u32).to_le_bytes());
+                code.push(0xBA); // mov edx, fgr + fs*8
+                code.extend_from_slice(&((off.fgr + fs * 8) as u32).to_le_bytes());
+                code.extend_from_slice(&[0x41, 0xB8]); // mov r8d, fgr + fd*8
+                code.extend_from_slice(&((off.fgr + fd * 8) as u32).to_le_bytes());
+                code.extend_from_slice(&[0x41, 0xB9]); // mov r9d, fgr + fd*8
+                code.extend_from_slice(&((off.fgr + fd * 8) as u32).to_le_bytes());
                 code.extend_from_slice(&[0x41, 0xF7, 0x84, 0x24]); // test [r12 + status], FR
                 emit_disp32(code, off.status);
                 code.extend_from_slice(&0x0400_0000u32.to_le_bytes());
@@ -1731,11 +1729,33 @@ fn emit_inline_cop1(code: &mut Vec<u8>, opcode: u32, off: &Offsets) -> Option<(u
     Some((cu1_patch, total_cycles))
 }
 
+// Byte offset of the 32-bit word that MFC1/MTC1/LWC1/SWC1 access when Status.FR = 0: odd
+// indices address the upper half of the even register (cop1::get_fpr_word).
+fn fpr_word_fr0(off: &Offsets, idx: usize) -> usize {
+    off.fgr + (idx & !1) * 8 + (idx & 1) * 4
+}
+
+// MFC1/MTC1/LWC1/SWC1 word access (cop1::get_fpr_word).
+fn emit_load_fpr_word_eax(code: &mut Vec<u8>, idx: usize, off: &Offsets) {
+    emit_load_fpr_select_eax(code, fpr_word_fr0(off, idx), off.fgr + idx * 8, off);
+}
+
+// Arithmetic fs operand: FR = 0 ignores the lowest index bit (cop1::fs_index).
 fn emit_load_fpr_single_eax(code: &mut Vec<u8>, idx: usize, off: &Offsets) {
-    code.push(0xB9); // mov ecx, off.fgr32 + idx*4
-    code.extend_from_slice(&((off.fgr32 + idx * 4) as u32).to_le_bytes());
-    code.push(0xBA); // mov edx, off.fgr64 + idx*8
-    code.extend_from_slice(&((off.fgr64 + idx * 8) as u32).to_le_bytes());
+    emit_load_fpr_select_eax(code, off.fgr + (idx & !1) * 8, off.fgr + idx * 8, off);
+}
+
+// Arithmetic ft operand: always the full index.
+fn emit_load_fpr_ft_eax(code: &mut Vec<u8>, idx: usize, off: &Offsets) {
+    code.extend_from_slice(&[0x41, 0x8B, 0x84, 0x24]); // mov eax, [r12 + fgr + idx*8]
+    emit_disp32(code, off.fgr + idx * 8);
+}
+
+fn emit_load_fpr_select_eax(code: &mut Vec<u8>, fr0: usize, fr1: usize, off: &Offsets) {
+    code.push(0xB9); // mov ecx, fr0
+    code.extend_from_slice(&(fr0 as u32).to_le_bytes());
+    code.push(0xBA); // mov edx, fr1
+    code.extend_from_slice(&(fr1 as u32).to_le_bytes());
     code.extend_from_slice(&[0x41, 0xF7, 0x84, 0x24]); // test [r12 + status], FR
     emit_disp32(code, off.status);
     code.extend_from_slice(&0x0400_0000u32.to_le_bytes());
@@ -1745,12 +1765,14 @@ fn emit_load_fpr_single_eax(code: &mut Vec<u8>, idx: usize, off: &Offsets) {
     ]);
 }
 
+// clear_high = false: MTC1/LWC1 word write (cop1::set_fpr_word).
+// clear_high = true: 32-bit fd result zero-extended into fgr[fd] (fpu set_fd).
 fn emit_store_fpr_single_eax(code: &mut Vec<u8>, idx: usize, clear_high: bool, off: &Offsets) {
     if !clear_high {
         code.push(0xB9);
-        code.extend_from_slice(&((off.fgr32 + idx * 4) as u32).to_le_bytes());
+        code.extend_from_slice(&(fpr_word_fr0(off, idx) as u32).to_le_bytes());
         code.push(0xBA);
-        code.extend_from_slice(&((off.fgr64 + idx * 8) as u32).to_le_bytes());
+        code.extend_from_slice(&((off.fgr + idx * 8) as u32).to_le_bytes());
         code.extend_from_slice(&[0x41, 0xF7, 0x84, 0x24]);
         emit_disp32(code, off.status);
         code.extend_from_slice(&0x0400_0000u32.to_le_bytes());
@@ -1759,17 +1781,9 @@ fn emit_store_fpr_single_eax(code: &mut Vec<u8>, idx: usize, clear_high: bool, o
             0x41, 0x89, 0x04, 0x0C, // mov [r12 + rcx], eax
         ]);
     } else {
-        // eax has zero-extended upper 32 bits in rax: FR=0 writes 4B to fgr32, FR=1 writes 8B to fgr64.
-        code.extend_from_slice(&[0x41, 0xF7, 0x84, 0x24]); // test [r12 + status], FR
-        emit_disp32(code, off.status);
-        code.extend_from_slice(&0x0400_0000u32.to_le_bytes());
-        code.extend_from_slice(&[0x75, 0x0A]); // jnz fr1_store (+10 bytes)
-        code.extend_from_slice(&[0x41, 0x89, 0x84, 0x24]); // mov dword ptr [r12 + fgr32 + idx*4], eax (8B)
-        emit_disp32(code, off.fgr32 + idx * 4);
-        code.extend_from_slice(&[0xEB, 0x08]); // jmp done (+8 bytes)
-        // fr1_store:
-        code.extend_from_slice(&[0x49, 0x89, 0x84, 0x24]); // mov qword ptr [r12 + fgr64 + idx*8], rax (8B)
-        emit_disp32(code, off.fgr64 + idx * 8);
+        // eax writes zero-extend rax, so the upper half is cleared.
+        code.extend_from_slice(&[0x49, 0x89, 0x84, 0x24]); // mov qword ptr [r12 + fgr + idx*8], rax
+        emit_disp32(code, off.fgr + idx * 8);
     }
 }
 

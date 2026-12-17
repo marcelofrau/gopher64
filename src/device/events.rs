@@ -4,7 +4,7 @@ use crate::ui;
 pub const EVENT_TYPE_NONE: usize = 0;
 pub const EVENT_TYPE_AI: usize = 1;
 pub const EVENT_TYPE_SI: usize = 2;
-pub const EVENT_TYPE_VI: usize = 3;
+pub const EVENT_TYPE_VI_FIELD: usize = 3;
 pub const EVENT_TYPE_PI: usize = 4;
 pub const EVENT_TYPE_DP: usize = 5;
 pub const EVENT_TYPE_SP: usize = 6;
@@ -15,8 +15,9 @@ pub const EVENT_TYPE_VRU: usize = 10;
 pub const EVENT_TYPE_PAK: usize = 11;
 pub const EVENT_TYPE_SAVE: usize = 12;
 pub const EVENT_TYPE_NMI: usize = 13;
-pub const EVENT_TYPE_UPDATE_SCREEN: usize = 14;
-pub const EVENT_TYPE_COUNT: usize = 15;
+pub const EVENT_TYPE_VI_INTERRUPT: usize = 14;
+pub const EVENT_TYPE_UPDATE_SCREEN: usize = 15;
+pub const EVENT_TYPE_COUNT: usize = 16;
 
 #[derive(PartialEq, Copy, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Event {
@@ -49,23 +50,25 @@ pub fn get_event(device: &device::Device, name: usize) -> Option<&Event> {
 
 pub fn remove_event(device: &mut device::Device, name: usize) {
     device.cpu.events[name].enabled = false;
+    set_next_event(device);
 }
 
 fn get_event_handler(name: usize) -> fn(&mut device::Device) {
     match name {
         EVENT_TYPE_AI => device::ai::dma_event,
         EVENT_TYPE_SI => device::si::dma_event,
-        EVENT_TYPE_VI => device::vi::vertical_interrupt_event,
+        EVENT_TYPE_VI_FIELD => device::vi::field_event,
         EVENT_TYPE_PI => device::pi::dma_event,
         EVENT_TYPE_DP => device::rdp::rdp_interrupt_event,
         EVENT_TYPE_SP => device::rsp_interface::rsp_event,
-        EVENT_TYPE_INT => device::exceptions::interrupt_exception,
+        EVENT_TYPE_INT => device::exceptions::check_pending_interrupts,
         EVENT_TYPE_SPDMA => device::rsp_interface::fifo_pop,
         EVENT_TYPE_COMPARE => device::cop0::compare_event,
         EVENT_TYPE_VRU => device::controller::vru::vru_talking_event,
         EVENT_TYPE_PAK => device::controller::pak_switch_event,
         EVENT_TYPE_SAVE => ui::storage::save_event,
         EVENT_TYPE_NMI => device::exceptions::reset_event,
+        EVENT_TYPE_VI_INTERRUPT => device::vi::vertical_interrupt_event,
         EVENT_TYPE_UPDATE_SCREEN => device::vi::update_screen,
         _ => dummy_event,
     }
@@ -77,6 +80,9 @@ pub fn trigger_event(device: &mut device::Device) {
 
     let handler = get_event_handler(next_event_name);
     device.cpu.cop0.is_event = true;
+    // UWP-PORT: temporary 0c per-event wall-time hook for Xbox CPU-time evidence (D-21).
+    #[cfg(target_vendor = "uwp")]
+    let _event_scope = crate::ui::uwp::diag::begin_event_scope(next_event_name);
     handler(device);
     device.cpu.cop0.is_event = false;
     set_next_event(device);
@@ -95,7 +101,7 @@ fn set_next_event(device: &mut device::Device) {
 pub fn translate_events(device: &mut device::Device, old_count: u64, new_count: u64) {
     for i in device.cpu.events.iter_mut() {
         if i.enabled {
-            i.count = i.count - old_count + new_count;
+            i.count = new_count + i.count.saturating_sub(old_count);
         }
     }
     set_next_event(device);

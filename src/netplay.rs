@@ -1,6 +1,9 @@
 use crate::device;
+use crate::savestates;
 use crate::ui;
 use sha2::digest::Digest;
+
+pub const MAX_PREDICTION_WINDOW: usize = 16;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RtcIceServerConfig {
@@ -57,10 +60,32 @@ pub struct Netplay {
     pub input_delay: usize,
     pub messages: std::collections::HashMap<String, Vec<u8>>,
     pub received_data: std::collections::VecDeque<Vec<u8>>,
-    pub inputs: Vec<(ui::input::InputData, ggrs::InputStatus)>,
+    pub inputs: Vec<ui::input::InputData>,
     pub requests: std::collections::VecDeque<ggrs::GgrsRequest<GgrsConfig>>,
+    frame_progress: FrameProgress,
     pub incoming_message: Vec<u8>,
     pub ice_config_path: std::path::PathBuf,
+}
+
+#[derive(Default)]
+struct FrameProgress {
+    next_frame: i32,
+    next_audio_frame: i32,
+    replaying: bool,
+}
+
+impl FrameProgress {
+    fn load(&mut self, frame: i32) {
+        self.next_frame = frame;
+    }
+
+    fn advance(&mut self) {
+        // Audio already submitted to SDL survives a rollback. Only extend its
+        // timeline when we simulate a frame beyond the previous frontier.
+        self.replaying = self.next_frame < self.next_audio_frame;
+        self.next_frame += 1;
+        self.next_audio_frame = self.next_audio_frame.max(self.next_frame);
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -104,7 +129,6 @@ fn process_reliable_messages(netplay: &mut Netplay) {
                     .messages
                     .insert(decoded_message.name, decoded_message.data);
                 netplay.incoming_message.clear();
-                check_input_delay(netplay);
                 check_disconnect(netplay);
             }
         }
@@ -200,20 +224,11 @@ pub fn receive_save(netplay: &mut Netplay, save_type: &str, save_data: &mut Vec<
     *save_data = message;
 }
 
-pub fn send_input_delay(netplay: &mut Netplay, input_delay: usize) {
-    if input_delay < 1 {
+pub fn change_input_delay(netplay: &mut Netplay, input_delay: usize) {
+    if input_delay > MAX_PREDICTION_WINDOW {
         return;
     }
 
-    let message = NetplayMessage {
-        name: "input_delay".to_string(),
-        data: (input_delay as u64).to_be_bytes().to_vec(),
-    };
-    send_message(netplay, message);
-    change_input_delay(netplay, input_delay);
-}
-
-fn change_input_delay(netplay: &mut Netplay, input_delay: usize) {
     netplay.input_delay = input_delay;
     for handle in netplay.session.local_player_handles() {
         if let Err(e) = netplay.session.set_input_delay(handle, input_delay) {
@@ -223,15 +238,6 @@ fn change_input_delay(netplay: &mut Netplay, input_delay: usize) {
                 &format!("Input delay: {}", input_delay),
                 ui::video::MESSAGE_LENGTH_MESSAGE_VERY_SHORT,
             );
-        }
-    }
-}
-
-fn check_input_delay(netplay: &mut Netplay) {
-    if let Some(data) = netplay.messages.remove("input_delay") {
-        let input_delay = u64::from_be_bytes(data.try_into().unwrap()) as usize;
-        if input_delay != netplay.input_delay {
-            change_input_delay(netplay, input_delay);
         }
     }
 }
@@ -246,30 +252,27 @@ fn check_disconnect(netplay: &mut Netplay) {
     }
 }
 
-fn pending_frames(netplay: &Netplay) -> usize {
-    netplay
-        .requests
-        .iter()
-        .filter(|r| matches!(r, ggrs::GgrsRequest::AdvanceFrame { .. }))
-        .count()
-}
-
 pub fn in_rollback(netplay: Option<&Netplay>) -> bool {
-    if let Some(netplay) = netplay {
-        pending_frames(netplay) != 0
-    } else {
-        false
-    }
+    netplay.is_some_and(|netplay| {
+        netplay
+            .requests
+            .iter()
+            .any(|r| matches!(r, ggrs::GgrsRequest::AdvanceFrame { .. }))
+    })
 }
 
-pub fn process_requests(
-    device: &mut device::Device,
-) -> Vec<(ui::input::InputData, ggrs::InputStatus)> {
+pub fn replaying_audio(netplay: Option<&Netplay>) -> bool {
+    // A replay-only batch can end while prediction is still blocked. Even its
+    // final frame must not resubmit audio, regardless of the pending requests.
+    netplay.is_some_and(|netplay| netplay.frame_progress.replaying)
+}
+
+pub fn process_requests(device: &mut device::Device) -> Vec<ui::input::InputData> {
     loop {
         if let Some(request) = device.netplay.as_mut().unwrap().requests.pop_front() {
             match request {
                 ggrs::GgrsRequest::SaveGameState { cell, frame } => {
-                    //savestates::create_savestate(device, true, Some(frame));
+                    savestates::create_savestate(device, true, Some(frame));
 
                     let mut hasher = sha2::Sha256::new();
                     for reg in device.cpu.cop0.regs.as_ref() {
@@ -279,13 +282,14 @@ pub fn process_requests(
                     cell.save(frame, Some(frame), Some(hash));
                 }
                 ggrs::GgrsRequest::LoadGameState { cell, frame: _ } => {
-                    eprintln!("attempting to load game state");
-                    if let Some(_frame) = cell.load() {
-                        //    savestates::load_savestate(device, true, Some(frame));
+                    if let Some(frame) = cell.load() {
+                        savestates::load_savestate(device, true, Some(frame));
+                        device.netplay.as_mut().unwrap().frame_progress.load(frame);
                     }
                 }
                 ggrs::GgrsRequest::AdvanceFrame { inputs } => {
-                    return inputs;
+                    device.netplay.as_mut().unwrap().frame_progress.advance();
+                    return inputs.into_iter().map(|(input, _)| input).collect();
                 }
             }
         } else {
@@ -339,25 +343,12 @@ fn process_netplay(device: &mut device::Device) {
 
 fn advance_frame(device: &mut device::Device) {
     let netplay = device.netplay.as_mut().unwrap();
-    let local_input = if netplay.session.current_frame() > netplay.session.max_prediction() as i32 {
-        ui::input::get(&mut device.ui, 0)
-    } else {
-        //workaround for disabled rollback
-        ui::input::InputData::default()
-    };
+    let local_input = ui::input::get(&mut device.ui, 0);
     let local_handle = *netplay.session.local_player_handles().first().unwrap();
     netplay
         .session
         .add_local_input(local_handle, local_input)
         .unwrap();
-
-    // avoid rollback
-    while !netplay.disconnected
-        && netplay.session.current_frame() > netplay.session.confirmed_frame()
-        && netplay.session.confirmed_frame() != ggrs::NULL_FRAME
-    {
-        poll_clients(netplay);
-    }
 
     if netplay.disconnected {
         netplay.requests.push_back(ggrs::GgrsRequest::AdvanceFrame {
@@ -501,10 +492,11 @@ pub fn init(
         .with_num_players(netplay_config.number_of_players)
         .unwrap()
         .with_input_delay(netplay_config.input_delay)
+        .with_sparse_saving_mode(true)
         .with_fps(if pal { 50 } else { 60 })
         .unwrap()
         .with_desync_detection_mode(ggrs::DesyncDetection::On { interval: 60 })
-        .with_max_prediction_window(16)
+        .with_max_prediction_window(MAX_PREDICTION_WINDOW)
         .with_disconnect_timeout(std::time::Duration::from_secs(if cfg!(debug_assertions) {
             10
         } else {
@@ -564,8 +556,9 @@ pub fn init(
             netplay_config.number_of_players > 2,
             netplay_config.number_of_players > 3,
         ],
-        inputs: Vec::new(),
+        inputs: vec![ui::input::InputData::default(); netplay_config.number_of_players],
         requests: std::collections::VecDeque::new(),
+        frame_progress: FrameProgress::default(),
         received_data: std::collections::VecDeque::new(),
         messages: std::collections::HashMap::new(),
         ice_config_path: netplay_config.ice_config_path.clone(),

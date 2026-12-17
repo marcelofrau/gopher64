@@ -27,6 +27,13 @@ if ($missing.Count) {
 
 if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) { throw 'rustup not found on PATH.' }
 if (-not (Get-Command clang-cl -ErrorAction SilentlyContinue)) { throw 'clang-cl not found on PATH; install LLVM and add clang-cl to PATH.' }
+# The MSVC STL rejects older Clang (STL1000), so put the newest clang-cl on PATH first;
+# an older VS-bundled LLVM can otherwise shadow a newer standalone install.
+$clang = Get-Command clang-cl -All |
+    Sort-Object { [version]($_.FileVersionInfo.ProductVersion -replace '[^\d.].*$') } -Descending |
+    Select-Object -First 1
+$env:PATH = "$(Split-Path $clang.Source);$env:PATH"
+Write-Host "clang-cl: $($clang.Source)"
 $toolchainFile = Get-Content (Join-Path $repoRoot 'rust-toolchain.toml') -Raw
 $toolchainMatch = [regex]::Match($toolchainFile, '(?m)^\s*channel\s*=\s*"([^"]+)"')
 if (-not $toolchainMatch.Success) { throw 'Could not read the pinned Rust channel from rust-toolchain.toml.' }
@@ -98,11 +105,15 @@ try {
 }
 
 $profile = $Configuration.ToLowerInvariant()
-$artifactDir = Join-Path $repoRoot "target\x86_64-uwp-windows-msvc\$profile\deps"
-$artifact = Get-ChildItem -LiteralPath $artifactDir -Filter 'gopher64-*.lib' -File |
-    Sort-Object LastWriteTimeUtc -Descending |
-    Select-Object -First 1
-if (-not $artifact) { throw "Cargo succeeded but expected hashed static library was not produced in: $artifactDir" }
+$profileDir = Join-Path $repoRoot "target\x86_64-uwp-windows-msvc\$profile"
+$artifactDir = Join-Path $profileDir 'deps'
+# Newer cargo writes the staticlib only as <profile>\gopher64.lib; older builds left a hashed copy in deps.
+# Pick the newest so a stale deps copy is never linked.
+$artifact = @(
+    Get-ChildItem -LiteralPath $artifactDir -Filter 'gopher64-*.lib' -File -ErrorAction SilentlyContinue
+    Get-Item -LiteralPath (Join-Path $profileDir 'gopher64.lib') -ErrorAction SilentlyContinue
+) | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+if (-not $artifact) { throw "Cargo succeeded but no gopher64 static library was found in: $profileDir" }
 $alias = Join-Path $artifactDir 'gopher64.lib'
 $tempAlias = "$alias.tmp"
 Copy-Item -LiteralPath $artifact.FullName -Destination $tempAlias -Force

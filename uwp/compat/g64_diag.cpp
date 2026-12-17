@@ -40,6 +40,8 @@ extern "C" uint64_t g64_uwp_dynarec_block_calls();
 extern "C" uint64_t g64_uwp_dynarec_compiled_blocks();
 extern "C" uint64_t g64_uwp_dynarec_superloop_entries();
 extern "C" uint64_t g64_uwp_dynarec_miss_exits();
+extern "C" size_t g64_uwp_event_timing(uint64_t *ns, uint64_t *calls, size_t cap);
+extern "C" void g64_uwp_rsp_jit_counters(uint64_t *out);
 extern "C" uint64_t g64_uwp_dynarec_cached_blocks();
 extern "C" uint64_t g64_uwp_dynarec_arena_kb();
 extern "C" uint64_t g64_uwp_dynarec_arena_flushes();
@@ -1474,6 +1476,31 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
   const double rsp_ms = double(rsp_ns) / 1000000.0;
   const double pace_ms = double(pace_ns) / 1000000.0;
 
+  static const char *const kEventNames[] = {"none", "ai", "si", "vi_field", "pi", "dp", "sp", "int",
+                                            "spdma", "compare", "vru", "pak", "save", "nmi", "vi_interrupt",
+                                            "update_screen"};
+  uint64_t ev_ns[16] = {}, ev_calls[16] = {};
+  const size_t ev_n = g64_uwp_event_timing(ev_ns, ev_calls, 16);
+  char events[1024];
+  int ev_len = std::snprintf(events, sizeof(events), "{");
+  for (size_t i = 0; i < ev_n && ev_len > 0 && ev_len < int(sizeof(events)); ++i) {
+    if (ev_calls[i] == 0) {
+      continue;
+    }
+    ev_len += std::snprintf(events + ev_len, sizeof(events) - size_t(ev_len), "%s\"%s\":[%.3f,%llu]",
+                            ev_len > 1 ? "," : "", kEventNames[i], double(ev_ns[i]) / 1000000.0,
+                            (unsigned long long)ev_calls[i]);
+  }
+  if (ev_len > 0 && ev_len < int(sizeof(events)) - 64) {
+    uint64_t rj[5] = {};
+    g64_uwp_rsp_jit_counters(rj);
+    std::snprintf(events + ev_len, sizeof(events) - size_t(ev_len), ",\"rsp_jit\":[%llu,%llu,%llu,%llu,%llu]}",
+                  (unsigned long long)rj[0], (unsigned long long)rj[1], (unsigned long long)rj[2],
+                  (unsigned long long)rj[3], (unsigned long long)rj[4]);
+  } else {
+    std::snprintf(events, sizeof(events), "{}");
+  }
+
   const char *dominant = "none";
   if (n_samples > 0) {
     double best = st_y.avg;
@@ -1496,6 +1523,7 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       "\"dynarec_native_calls\":%llu,\"dynarec_fallback_calls\":%llu,\"dynarec_block_calls\":%llu,\"dynarec_compiled_blocks\":%llu,"
       "\"dynarec_superloop_entries\":%llu,\"dynarec_miss_exits\":%llu,\"dynarec_cached_blocks\":%llu,"
       "\"dynarec_arena_kb\":%llu,\"dynarec_arena_flushes\":%llu,\"dynarec_rx_to_rw\":%llu},"
+      "\"events_ms_calls\":%s,"
       "\"frame_ms\":{\"avg\":%.2f,\"min\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
       "\"scanout_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
       "\"blit_ms\":{\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"max\":%.2f},"
@@ -1511,7 +1539,7 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       (unsigned long long)dynarec_block_calls, (unsigned long long)dynarec_compiled_blocks,
       (unsigned long long)dynarec_superloop_entries, (unsigned long long)dynarec_miss_exits,
       (unsigned long long)dynarec_cached_blocks, (unsigned long long)dynarec_arena_kb,
-      (unsigned long long)dynarec_arena_flushes, (unsigned long long)dynarec_rx_to_rw,
+      (unsigned long long)dynarec_arena_flushes, (unsigned long long)dynarec_rx_to_rw, events,
       st_f.avg, st_f.min_v, st_f.p50, st_f.p95, st_f.max_v,
       st_s.avg, st_s.p50, st_s.p95, st_s.max_v,
       st_b.avg, st_b.p50, st_b.p95, st_b.max_v,

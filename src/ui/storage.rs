@@ -7,6 +7,8 @@ pub enum SaveTypes {
     Eeprom4k,
     Eeprom16k,
     Sram,
+    Sram768k,
+    Sram1m,
     Flash,
     Mempak,
     Sdcard,
@@ -39,7 +41,7 @@ pub struct RomSave {
     pub write_pending: bool,
 }
 
-#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Saves {
     pub eeprom: Save,
     pub sram: Save,
@@ -48,6 +50,52 @@ pub struct Saves {
     pub sdcard: Save,
     pub romsave: RomSave,
     pub write_to_disk: bool,
+}
+
+impl Save {
+    fn copy_from(&mut self, other: &Save) {
+        let Save {
+            data,
+            write_pending,
+        } = other;
+        self.data.clone_from(data);
+        self.write_pending = *write_pending;
+    }
+}
+
+impl RomSave {
+    fn copy_from(&mut self, other: &RomSave) {
+        let RomSave {
+            data,
+            write_pending,
+        } = other;
+        self.data.clone_from(data);
+        self.write_pending = *write_pending;
+    }
+}
+
+impl Saves {
+    /// Copy `other` into `self`, reusing `self`'s buffers. A derived `clone_from` would
+    /// allocate new ones on every savestate snapshot/load.
+    pub fn copy_from(&mut self, other: &Saves) {
+        // Destructure so adding a field forces this to be updated.
+        let Saves {
+            eeprom,
+            sram,
+            flash,
+            mempak,
+            sdcard,
+            romsave,
+            write_to_disk,
+        } = other;
+        self.eeprom.copy_from(eeprom);
+        self.sram.copy_from(sram);
+        self.flash.copy_from(flash);
+        self.mempak.copy_from(mempak);
+        self.sdcard.copy_from(sdcard);
+        self.romsave.copy_from(romsave);
+        self.write_to_disk = *write_to_disk;
+    }
 }
 
 fn get_save_type(rom: &[u8], game_id: &str) -> Vec<SaveTypes> {
@@ -60,9 +108,9 @@ fn get_save_type(rom: &[u8], game_id: &str) -> Vec<SaveTypes> {
             1 => return vec![SaveTypes::Eeprom4k],
             2 => return vec![SaveTypes::Eeprom16k],
             3 => return vec![SaveTypes::Sram],
-            4 => panic!("Unsupported save type: {save_type}"),
+            4 => return vec![SaveTypes::Sram768k],
             5 => return vec![SaveTypes::Flash],
-            6 => panic!("Unsupported save type: {save_type}"),
+            6 => return vec![SaveTypes::Sram1m],
             _ => panic!("Unknown save type: {save_type}"),
         }
     }
@@ -115,6 +163,8 @@ fn get_save_type(rom: &[u8], game_id: &str) -> Vec<SaveTypes> {
         =>{
             vec![SaveTypes::Flash]
         }
+        "CDZ" // Dezaemon 3D
+        => {vec![SaveTypes::Sram768k]}
         "NPQ" // Powerpuff Girls: Chemical X Traction
         => {vec![]}
         _ => {
@@ -208,7 +258,7 @@ pub fn init(ui: &mut ui::Ui, rom: &[u8]) {
     ));
 }
 
-pub fn load_saves(ui: &mut ui::Ui, netplay: &mut Option<netplay::Netplay>) {
+pub fn load_saves(ui: &mut ui::Ui, netplay: &mut Option<netplay::Netplay>, cic_seed: u8) {
     if netplay.is_none() || netplay.as_ref().unwrap().player_number == 0 {
         let eep = std::fs::read(&ui.storage.paths.eep_file_path);
         if let Ok(eep) = eep {
@@ -231,7 +281,8 @@ pub fn load_saves(ui: &mut ui::Ui, netplay: &mut Option<netplay::Netplay>) {
             ui.storage.saves.sdcard.data = sdcard;
         }
         let romsave = std::fs::read(&ui.storage.paths.romsave_file_path);
-        if let Ok(romsave) = romsave
+        if device::cart::rom::romsave_persists(cic_seed)
+            && let Ok(romsave) = romsave
             && let Ok(romsave_data) = postcard::from_bytes(romsave.as_ref())
         {
             ui.storage.saves.romsave.data = romsave_data;
@@ -378,11 +429,11 @@ fn writeback_sdcard(device: &mut device::Device) {
         save_data = device.ui.storage.saves.eeprom.data.as_ref();
         device.ui.storage.saves.eeprom.write_pending = false;
     } else if device.ui.storage.saves.sram.write_pending {
-        length = device.ui.storage.saves.sram.data.len() / 512;
+        length = device::cart::sram::sram_size(device) / 512;
         save_data = device.ui.storage.saves.sram.data.as_ref();
         device.ui.storage.saves.sram.write_pending = false;
     } else if device.ui.storage.saves.flash.write_pending {
-        length = device.ui.storage.saves.flash.data.len() / 512;
+        length = device::cart::sram::FLASHRAM_SIZE / 512;
         save_data = device.ui.storage.saves.flash.data.as_ref();
         device.ui.storage.saves.flash.write_pending = false;
     } else {
@@ -433,7 +484,7 @@ pub fn schedule_save(device: &mut device::Device, save_type: SaveTypes) {
         SaveTypes::Eeprom4k | SaveTypes::Eeprom16k => {
             device.ui.storage.saves.eeprom.write_pending = true;
         }
-        SaveTypes::Sram => {
+        SaveTypes::Sram | SaveTypes::Sram768k | SaveTypes::Sram1m => {
             device.ui.storage.saves.sram.write_pending = true;
         }
         SaveTypes::Flash => {
@@ -446,6 +497,9 @@ pub fn schedule_save(device: &mut device::Device, save_type: SaveTypes) {
             device.ui.storage.saves.sdcard.write_pending = true;
         }
         SaveTypes::Romsave => {
+            if !device::cart::rom::romsave_persists(device.cart.cic_seed) {
+                return;
+            }
             device.ui.storage.saves.romsave.write_pending = true;
         }
     }
@@ -465,7 +519,7 @@ fn write_save(ui: &mut ui::Ui, save_type: SaveTypes) {
             save_data = ui.storage.saves.eeprom.data.clone();
             ui.storage.saves.eeprom.write_pending = false;
         }
-        SaveTypes::Sram => {
+        SaveTypes::Sram | SaveTypes::Sram768k | SaveTypes::Sram1m => {
             save_path = ui.storage.paths.sra_file_path.clone();
             save_data = ui.storage.saves.sram.data.clone();
             ui.storage.saves.sram.write_pending = false;

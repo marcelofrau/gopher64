@@ -1,16 +1,15 @@
 use crate::device;
+use crate::netplay;
 use crate::netplay::RtcIceServerConfig;
 use crate::ui;
-use crate::ui::gui::{AppWindow, open_uri, run_rom, save_settings, show_touch_overlay};
+use crate::ui::gui::{AppWindow, open_uri, run_rom, save_settings};
 use futures::{SinkExt, StreamExt};
 use sha2::digest::Digest;
 use slint::ComponentHandle;
-use slint::Model;
-use tokio_tungstenite::tungstenite::Bytes;
-use tokio_tungstenite::tungstenite::Utf8Bytes;
+use std::sync::{Arc, Mutex};
+use tokio::task::JoinSet;
+use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Message};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 enum MessageType {
@@ -91,6 +90,11 @@ fn select_rom(
                 }
 
                 weak.upgrade_in_event_loop(move |handle| {
+                    if handle.get_netplay_pending_session()
+                        || handle.get_show_netplay_wait_session()
+                    {
+                        return;
+                    }
                     handle.set_netplay_game_name(game_name.into());
                     handle.set_netplay_game_pal(pal);
                     handle.set_netplay_game_hash(hash.into());
@@ -100,6 +104,11 @@ fn select_rom(
                 .unwrap();
             } else {
                 weak.upgrade_in_event_loop(move |handle| {
+                    if handle.get_netplay_pending_session()
+                        || handle.get_show_netplay_wait_session()
+                    {
+                        return;
+                    }
                     handle.invoke_show_message("Could not read ROM".into(), true);
 
                     handle.set_netplay_game_name(String::new().into());
@@ -123,6 +132,7 @@ fn setup_callbacks(
     close_ping_tx: &tokio::sync::broadcast::Sender<()>,
     close_ping_rx: &tokio::sync::broadcast::Receiver<()>,
     no_intro_map: std::sync::Arc<tokio::sync::Mutex<rustc_hash::FxHashMap<String, String>>>,
+    lobby_tasks: &Arc<Mutex<JoinSet<()>>>,
 ) {
     let weak = app.as_weak();
     let netplay_write_sender_create_session = netplay_write_sender.clone();
@@ -131,6 +141,7 @@ fn setup_callbacks(
     let netplay_read_sender_create_session = netplay_read_sender.clone();
     let close_ping_tx_create_session = close_ping_tx.clone();
     let close_ping_rx_create_session = close_ping_rx.resubscribe();
+    let create_lobby_tasks = lobby_tasks.clone();
     app.on_netplay_create_session(
         move |session_name,
               player_name,
@@ -146,8 +157,11 @@ fn setup_callbacks(
                 &close_ping_tx_create_session,
             );
             manage_websocket(
+                &create_lobby_tasks,
                 netplay_read_sender_create_session.clone(),
                 netplay_write_receiver_create_session.resubscribe(),
+                close_ping_rx_create_session.resubscribe(),
+                weak.clone(),
             );
 
             create_session(
@@ -174,7 +188,7 @@ fn setup_callbacks(
             sessions: std::collections::HashMap::new(),
             message: Some(message.into()),
         };
-        write_sender_chat_message.send(Some(send_chat)).unwrap();
+        let _ = write_sender_chat_message.send(Some(send_chat));
     });
 
     let write_sender_begin_game = netplay_write_sender.clone();
@@ -184,7 +198,7 @@ fn setup_callbacks(
             sessions: std::collections::HashMap::new(),
             message: Some(chosen_input_delay.to_string()),
         };
-        write_sender_begin_game.send(Some(begin_game)).unwrap();
+        let _ = write_sender_begin_game.send(Some(begin_game));
     });
 
     let write_sender_refresh_sessions = netplay_write_sender.clone();
@@ -220,6 +234,7 @@ fn setup_callbacks(
     let netplay_write_receiver_join_session_button = netplay_write_receiver.resubscribe();
     let close_ping_tx_join_session_button = close_ping_tx.clone();
     let close_ping_rx_join_session_button = close_ping_rx.resubscribe();
+    let join_lobby_tasks = lobby_tasks.clone();
     app.on_join_session_button_clicked(move || {
         let netplay_write_sender = netplay_write_sender_join_session_button.clone();
         let netplay_read_receiver = netplay_read_receiver_join_session_button.resubscribe();
@@ -227,6 +242,7 @@ fn setup_callbacks(
         let netplay_write_receiver = netplay_write_receiver_join_session_button.resubscribe();
         let close_ping_tx = close_ping_tx_join_session_button.clone();
         let close_ping_rx = close_ping_rx_join_session_button.resubscribe();
+        let join_lobby_tasks = join_lobby_tasks.clone();
         weak_app
             .upgrade_in_event_loop(move |handle| {
                 save_settings(&handle);
@@ -238,6 +254,7 @@ fn setup_callbacks(
                     netplay_write_receiver,
                     close_ping_tx,
                     close_ping_rx,
+                    &join_lobby_tasks,
                 );
             })
             .unwrap();
@@ -253,15 +270,13 @@ fn setup_callbacks(
     let netplay_read_sender = netplay_read_sender.clone();
     let close_ping_tx = close_ping_tx.clone();
     app.on_netplay_close(move || {
-        weak_app
-            .upgrade_in_event_loop(move |handle| {
-                handle.set_show_netplay_wait_session(false);
-                handle.set_show_netplay_create_session(false);
-                handle.set_show_netplay_join_session(false);
-                handle.invoke_clear_netplay_data();
-                handle.invoke_close_message();
-            })
-            .unwrap();
+        if let Some(handle) = weak_app.upgrade() {
+            handle.set_show_netplay_wait_session(false);
+            handle.set_show_netplay_create_session(false);
+            handle.set_show_netplay_join_session(false);
+            handle.invoke_clear_netplay_data();
+            handle.invoke_close_message();
+        }
         close_connections(&netplay_write_sender, &netplay_read_sender, &close_ping_tx);
     });
 
@@ -288,8 +303,11 @@ fn setup_create_window(app: &AppWindow) {
 }
 
 fn manage_websocket(
+    lobby_tasks: &Mutex<JoinSet<()>>,
     netplay_read_sender: tokio::sync::broadcast::Sender<Option<NetplayLobbyMessage>>,
     mut netplay_write_receiver: tokio::sync::broadcast::Receiver<Option<NetplayLobbyMessage>>,
+    mut close_receiver: tokio::sync::broadcast::Receiver<()>,
+    weak: slint::Weak<AppWindow>,
 ) {
     let mut request = std::env::var("NETPLAY_SERVER_URL")
         .unwrap_or("wss://netplay.gopher64.com".to_string())
@@ -314,79 +332,92 @@ fn manage_websocket(
 
     ui::install_default_crypto_provider();
 
-    tokio::spawn(async move {
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(3),
+    let mut lobby_tasks = lobby_tasks.lock().unwrap();
+    while lobby_tasks.try_join_next().is_some() {}
+    lobby_tasks.spawn(async move {
+        let result = match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
             tokio_tungstenite::connect_async(request),
         )
         .await
         {
-            Ok(Ok((socket, _response))) => {
+            Ok(Ok((socket, _))) => async {
                 let (mut write, mut read) = socket.split();
-
-                tokio::spawn(async move {
-                    while let Some(Ok(response)) = read.next().await {
-                        match response {
-                            Message::Binary(data) => {
-                                let decoded_response =
-                                    postcard::from_bytes::<NetplayLobbyMessage>(&data);
-                                match decoded_response {
-                                    Ok(message) => {
-                                        let _ = netplay_read_sender.send(Some(message));
-                                    }
-                                    Err(e) => {
-                                        eprintln!("Failed to parse message: {}", e);
-                                    }
+                // Keep idle connections alive.
+                let keepalive_period = std::time::Duration::from_secs(30);
+                let mut keepalive = tokio::time::interval_at(
+                    tokio::time::Instant::now() + keepalive_period,
+                    keepalive_period,
+                );
+                keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tokio::select! {
+                        _ = keepalive.tick() => {
+                            tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                write.send(Message::Ping(Vec::new().into())),
+                            ).await.map_err(|_| "Lobby keepalive timed out".to_string())?
+                                .map_err(|e| e.to_string())?;
+                        }
+                        request = netplay_write_receiver.recv() => {
+                            match request {
+                                Ok(Some(message)) => {
+                                    let data = postcard::to_stdvec(&message).map_err(|e| e.to_string())?;
+                                    tokio::time::timeout(
+                                        std::time::Duration::from_secs(5),
+                                        write.send(Message::Binary(data.into())),
+                                    ).await.map_err(|_| "Lobby send timed out".to_string())?
+                                        .map_err(|e| e.to_string())?;
+                                }
+                                Ok(None) | Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                    let _ = tokio::time::timeout(
+                                        std::time::Duration::from_secs(1), write.close(),
+                                    ).await;
+                                    break Ok(());
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                    break Err("Lobby message queue overflowed".to_string());
                                 }
                             }
-                            Message::Close(_) => {
-                                return;
-                            }
-                            _ => {}
                         }
-                    }
-                });
-                tokio::spawn(async move {
-                    loop {
-                        match netplay_write_receiver.recv().await {
-                            Ok(Some(response)) => {
-                                if let Err(e) = write
-                                    .send(Message::Binary(Bytes::from(
-                                        postcard::to_stdvec(&response).unwrap(),
-                                    )))
-                                    .await
-                                {
-                                    eprintln!("Failed to send message: {}", e);
+                        response = read.next() => {
+                            match response {
+                                Some(Ok(Message::Binary(data))) => {
+                                    let message = postcard::from_bytes::<NetplayLobbyMessage>(&data)
+                                        .map_err(|e| e.to_string())?;
+                                    let _ = netplay_read_sender.send(Some(message));
                                 }
-                            }
-                            Ok(None) => {
-                                break;
-                            }
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                panic!("netplay_write_receiver lagged");
-                            }
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                                break; // exit the loop if the receiver is closed
+                                Some(Ok(Message::Close(_))) | None => {
+                                    break Err("Lobby server disconnected".to_string());
+                                }
+                                Some(Err(e)) => break Err(e.to_string()),
+                                Some(Ok(_)) => {}
                             }
                         }
                     }
-                    if let Err(e) = write
-                        .send(Message::Close(Some(CloseFrame {
-                            code: CloseCode::Normal,
-                            reason: Utf8Bytes::from(""),
-                        })))
-                        .await
-                    {
-                        eprintln!("Failed to send close message: {}", e);
-                    }
-                });
-            }
-            Ok(Err(e)) => {
-                eprintln!("Failed to connect to netplay: {}", e);
-            }
-            Err(e) => {
-                eprintln!("Failed to connect to netplay: {}", e);
-            }
+                }
+            }.await,
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err("Lobby connection timed out".into()),
+        };
+        if let Err(error) = result {
+            eprintln!("Netplay lobby connection ended: {error}");
+            let _ = weak.upgrade_in_event_loop(move |handle| {
+                // Check on the UI thread: this attempt may have been cancelled or
+                // replaced after its error was queued for the event loop.
+                if !matches!(
+                    close_receiver.try_recv(),
+                    Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+                ) {
+                    return;
+                }
+                handle.invoke_netplay_close();
+                handle.invoke_show_message(
+                    "Lost connection to the netplay lobby. Please create or join a session again."
+                        .into(),
+                    true,
+                );
+            });
         }
     });
 }
@@ -400,7 +431,7 @@ fn update_sessions(
         message: None,
     };
 
-    netplay_write_sender.send(Some(request_sessions)).unwrap();
+    let _ = netplay_write_sender.send(Some(request_sessions));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -453,10 +484,10 @@ fn create_session(
             message: None,
         };
 
-        netplay_write_sender.send(Some(create_session)).unwrap();
+        let _ = netplay_write_sender.send(Some(create_session));
 
         match tokio::time::timeout(
-            std::time::Duration::from_secs(3),
+            std::time::Duration::from_secs(5),
             netplay_read_receiver.recv(),
         )
         .await
@@ -501,6 +532,7 @@ fn create_session(
                                     disable_expansion_pak: disable_expansion_pak.parse().unwrap(),
                                     cheats: serde_json::from_str(cheats).unwrap(),
                                     load_savestate_slot: None,
+                                    rng_seed: None,
                                 },
                                 &handle,
                             );
@@ -524,7 +556,7 @@ fn create_session(
             Err(e) => {
                 weak_app
                     .upgrade_in_event_loop(move |handle| {
-                        handle.set_netplay_pending_session(false);
+                        handle.invoke_netplay_close();
                         handle.invoke_show_message(
                             format!("Server did not respond: {e}").into(),
                             true,
@@ -565,7 +597,7 @@ fn join_session(
         message: None,
     };
 
-    netplay_write_sender.send(Some(join_session)).unwrap();
+    let _ = netplay_write_sender.send(Some(join_session));
 }
 
 fn update_ping(
@@ -688,8 +720,8 @@ fn update_ping(
                                                 60.0
                                             };
                                             let latency_frames = (ping_avg / (1000.0 / refresh_rate)).ceil() as i32;
-                                            let recommendation =
-                                                (latency_frames + 1).min(16);
+                                            let recommendation = (latency_frames + 1)
+                                                .min(netplay::MAX_PREDICTION_WINDOW as i32);
 
                                             if handle.get_netplay_recommended_delay() == 0 {
                                                 handle.set_netplay_input_delay(recommendation);
@@ -749,15 +781,16 @@ fn setup_wait_window(
 
     app.set_netplay_session_name(session_name);
     app.set_netplay_game_name(game_name);
-    app.set_netplay_rom_path(rom_path);
+    app.set_netplay_rom_path(rom_path.clone());
     app.set_netplay_can_start(true);
+    let player_name = app.get_netplay_player_name();
 
     let request_update = NetplayLobbyMessage {
         message_type: MessageType::RequestUpdateSession,
         sessions: std::collections::HashMap::new(),
         message: None,
     };
-    netplay_write_sender.send(Some(request_update)).unwrap();
+    let _ = netplay_write_sender.send(Some(request_update));
 
     let weak_app = app.as_weak();
     tokio::spawn(async move {
@@ -765,6 +798,15 @@ fn setup_wait_window(
             match netplay_read_receiver.recv().await {
                 Ok(Some(response)) => match response.message_type {
                     MessageType::ResponseSession => {
+                        if let Some(error) = response.message {
+                            let _ = weak_app.upgrade_in_event_loop(move |handle| {
+                                handle.invoke_show_message(error.into(), true);
+                            });
+                            continue;
+                        }
+                        if response.sessions.is_empty() {
+                            continue;
+                        }
                         weak_app
                             .upgrade_in_event_loop(move |handle| {
                                 let session = response.sessions.iter().next().unwrap().1;
@@ -797,34 +839,36 @@ fn setup_wait_window(
                             let weak_app2 = weak_app.clone();
                             weak_app
                                 .upgrade_in_event_loop(move |handle| {
-                                    let player_name = handle.get_netplay_player_name();
-                                    let players = handle.get_netplay_players();
-                                    let input_delay = response
-                                        .sessions
+                                    let session = response.sessions.values().next().unwrap();
+                                    let players = &session.players;
+                                    // Input delay is per-player: use our own choice, falling back
+                                    // to the host's if our recommendation hasn't been calculated yet.
+                                    let input_delay = if handle.get_netplay_recommended_delay() > 0
+                                    {
+                                        handle.get_netplay_input_delay() as usize
+                                    } else {
+                                        session.input_delay.unwrap()
+                                    };
+                                    let player_number = players
                                         .iter()
-                                        .next()
-                                        .unwrap()
-                                        .1
-                                        .input_delay
+                                        .position(|x| x == player_name.as_str())
                                         .unwrap();
-                                    let player_number =
-                                        players.iter().position(|x| x == player_name).unwrap();
                                     run_rom(
-                                        handle.get_netplay_rom_path().as_str().into(),
+                                        rom_path.as_str().into(),
                                         ui::GameSettings {
                                             overclock: game_settings.overclock,
                                             disable_expansion_pak: game_settings
                                                 .disable_expansion_pak,
                                             cheats: game_settings.cheats,
                                             load_savestate_slot: None,
+                                            rng_seed: None,
                                         },
                                         Some(ui::gui::NetplayDevice {
                                             server_addr: server_addresses.game.clone(),
                                             player_number,
-                                            number_of_players: players.row_count(),
+                                            number_of_players: players.len(),
                                             input_delay,
                                         }),
-                                        show_touch_overlay(&handle),
                                         weak_app2,
                                     );
                                     handle.invoke_netplay_close();
@@ -864,6 +908,7 @@ fn setup_wait_window(
     app.invoke_close_message();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn setup_join_window(
     app: &AppWindow,
     netplay_write_sender: tokio::sync::broadcast::Sender<Option<NetplayLobbyMessage>>,
@@ -872,11 +917,15 @@ fn setup_join_window(
     netplay_write_receiver: tokio::sync::broadcast::Receiver<Option<NetplayLobbyMessage>>,
     close_ping_tx: tokio::sync::broadcast::Sender<()>,
     close_ping_rx: tokio::sync::broadcast::Receiver<()>,
+    lobby_tasks: &Mutex<JoinSet<()>>,
 ) {
     close_connections(&netplay_write_sender, &netplay_read_sender, &close_ping_tx);
     manage_websocket(
+        lobby_tasks,
         netplay_read_sender.clone(),
         netplay_write_receiver.resubscribe(),
+        close_ping_rx.resubscribe(),
+        app.as_weak(),
     );
 
     app.set_netplay_pending_refresh(true);
@@ -892,7 +941,6 @@ fn setup_join_window(
                         && message.message.is_none()
                     {
                         let sender = write_sender.clone();
-                        let receiver = read_receiver.resubscribe();
                         weak.upgrade_in_event_loop(move |handle| {
                             let (session_name, session) = message.sessions.iter().next().unwrap();
                             let features_default = "false".to_string();
@@ -917,7 +965,7 @@ fn setup_join_window(
                                 .unwrap_or(&cheats_default);
                             setup_wait_window(
                                 sender,
-                                receiver,
+                                read_receiver,
                                 close_ping_rx.resubscribe(),
                                 session.server_address.as_ref().unwrap().clone(),
                                 session_name.into(),
@@ -929,6 +977,7 @@ fn setup_join_window(
                                     disable_expansion_pak: disable_expansion_pak.parse().unwrap(),
                                     cheats: serde_json::from_str(cheats).unwrap(),
                                     load_savestate_slot: None,
+                                    rng_seed: None,
                                 },
                                 &handle,
                             );
@@ -1019,7 +1068,9 @@ fn setup_join_window(
 pub fn netplay_window(
     app: &AppWindow,
     no_intro_map: std::sync::Arc<tokio::sync::Mutex<rustc_hash::FxHashMap<String, String>>>,
-) {
+) -> Arc<Mutex<JoinSet<()>>> {
+    app.set_netplay_max_input_delay(netplay::MAX_PREDICTION_WINDOW as i32);
+
     let (netplay_read_sender, netplay_read_receiver): (
         tokio::sync::broadcast::Sender<Option<NetplayLobbyMessage>>,
         tokio::sync::broadcast::Receiver<Option<NetplayLobbyMessage>>,
@@ -1035,6 +1086,7 @@ pub fn netplay_window(
         tokio::sync::broadcast::Receiver<()>,
     ) = tokio::sync::broadcast::channel(5);
 
+    let lobby_tasks = Arc::new(Mutex::new(JoinSet::new()));
     setup_callbacks(
         app,
         &netplay_write_sender,
@@ -1044,5 +1096,7 @@ pub fn netplay_window(
         &close_ping_tx,
         &close_ping_rx,
         no_intro_map,
+        &lobby_tasks,
     );
+    lobby_tasks
 }

@@ -2,6 +2,8 @@ import groovy.json.JsonSlurper
 import java.util.Properties
 import java.io.FileInputStream
 import java.net.URI
+import java.security.MessageDigest
+import java.util.HexFormat
 import org.gradle.internal.os.OperatingSystem
 
 plugins {
@@ -182,18 +184,12 @@ val sdlLibsArm64 = tasks.register<Copy>("sdlLibsArm64") {
     val jniLibsFolder = "$rootDir/app/src/$jniType/jniLibs/arm64-v8a"
 
     from("$rootDir/../target/aarch64-linux-android/$jniType/build") {
-        include("sdl3-sys-*/out/build/libSDL3.so")
-        include("sdl3-ttf-sys-*/out/build/libSDL3_ttf.so")
+        include("sdl3-sys*/**/out/build/libSDL3.so")
+        include("sdl3-ttf-sys*/**/out/build/libSDL3_ttf.so")
     }
     eachFile { path = name }
     duplicatesStrategy = DuplicatesStrategy.FAIL
     into(jniLibsFolder)
-
-    doLast {
-        listOf("libSDL3.so", "libSDL3_ttf.so").forEach {
-            require(File(jniLibsFolder, it).exists()) { "Missing required native lib: $it" }
-        }
-    }
 }
 
 val sdlLibsX64 = tasks.register<Copy>("sdlLibsX64") {
@@ -202,24 +198,20 @@ val sdlLibsX64 = tasks.register<Copy>("sdlLibsX64") {
     val jniLibsFolder = "$rootDir/app/src/$jniType/jniLibs/x86_64"
 
     from("$rootDir/../target/x86_64-linux-android/$jniType/build") {
-        include("sdl3-sys-*/out/build/libSDL3.so")
-        include("sdl3-ttf-sys-*/out/build/libSDL3_ttf.so")
+        include("sdl3-sys*/**/out/build/libSDL3.so")
+        include("sdl3-ttf-sys*/**/out/build/libSDL3_ttf.so")
     }
     eachFile { path = name }
     duplicatesStrategy = DuplicatesStrategy.FAIL
     into(jniLibsFolder)
-
-    doLast {
-        listOf("libSDL3.so", "libSDL3_ttf.so").forEach {
-            require(File(jniLibsFolder, it).exists()) { "Missing required native lib: $it" }
-        }
-    }
 }
 
 // Bundled Turnip Vulkan driver, loaded through libadrenotools at runtime. arm64-only.
+val turnipArchive = "DD-Turnip-Emu-v1.7.0.zip"
 val turnipDriverUrl =
-    "https://github.com/whitebelyash/AdrenoToolsDrivers/releases/download/stu_v2/stable-turnip-sync-V2.zip"
-val turnipZip = layout.buildDirectory.file("turnip/stable-turnip-V2.zip")
+    "https://github.com/Droid-Deck/Drivers/releases/download/DD-Turnip-v1.7.0/$turnipArchive"
+val turnipZip = layout.buildDirectory.file("turnip/$turnipArchive")
+val turnipDriverSha256 = "ae808df4c4377d61087b12523500593a57af52c82f42373d610371fa0d15c4c8"
 
 val turnipDownload = tasks.register("turnipDownload") {
     val zip = turnipZip.get().asFile
@@ -246,10 +238,34 @@ val turnipDriverArm64 = tasks.register<Copy>("turnipDriverArm64") {
     into(jniLibsFolder)
 }
 
+// Copy tasks with no matching source files are skipped as NO-SOURCE (including
+// their doLast actions), so verify the copied libs in a separate task.
+val verifyNativeLibs = tasks.register("verifyNativeLibs") {
+    dependsOn(sdlLibsArm64, sdlLibsX64, turnipDriverArm64)
+    doLast {
+        val isRelease = gradle.startParameter.taskNames.any { it.endsWith("Release", ignoreCase = true) }
+        val jniType = if (isRelease) "release" else "debug"
+        val jniLibsFolder = File("$rootDir/app/src/$jniType/jniLibs")
+        val required = mapOf(
+            "arm64-v8a" to listOf("libgopher64.so", "libSDL3.so", "libSDL3_ttf.so", "libvulkan_freedreno.so"),
+            "x86_64" to listOf("libgopher64.so", "libSDL3.so", "libSDL3_ttf.so"),
+        )
+        val missing = required.flatMap { (abi, libs) ->
+            libs.map { File(jniLibsFolder, "$abi/$it") }.filterNot { it.exists() }
+        }
+        require(missing.isEmpty()) { "Missing required native libs: ${missing.joinToString()}" }
+
+        val driver = File(jniLibsFolder, "arm64-v8a/libvulkan_freedreno.so")
+        val digest = MessageDigest.getInstance("SHA-256").digest(driver.readBytes())
+        val actualSha256 = HexFormat.of().formatHex(digest)
+        require(actualSha256 == turnipDriverSha256) {
+            "SHA-256 mismatch for $driver: expected $turnipDriverSha256, got $actualSha256"
+        }
+    }
+}
+
 tasks.named("preBuild") {
-    dependsOn(sdlLibsArm64)
-    dependsOn(sdlLibsX64)
-    dependsOn(turnipDriverArm64)
+    dependsOn(verifyNativeLibs)
 }
 
 tasks.named("sdlLibsArm64") {

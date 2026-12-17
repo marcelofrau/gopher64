@@ -173,6 +173,7 @@ pub fn init(device: &mut device::Device, netplay: bool) -> std::io::Result<()> {
             font_bytes.as_ptr() as *const std::ffi::c_void,
             font_bytes.len(),
             device.ui.storage.save_state_slot,
+            device.ui.speed_limiter.enabled,
         ) {
             // UWP-PORT: UWP video bring-up: host logging and error propagation instead of panic (D-07)
             #[cfg(target_vendor = "uwp")]
@@ -255,8 +256,8 @@ pub fn load_state(device: &mut device::Device, rdp_state: *const u8, rdp_state_l
     let gfx_info = build_gfx_info(device, device.netplay.is_some());
     unsafe {
         rdp_load_state(gfx_info, rdp_state, rdp_state_len);
-        for reg in 0..device::vi::VI_REGS_COUNT {
-            rdp_set_vi_register(reg as u32, device.vi.regs[reg])
+        for (reg, item) in device.vi.regs.iter().enumerate() {
+            rdp_set_vi_register(reg as u32, *item)
         }
     }
 }
@@ -279,7 +280,7 @@ pub fn check_callback(device: &mut device::Device) -> (bool, bool) {
     let mut speed_limiter_toggled = false;
     let callback = unsafe { rdp_check_callback() };
     device.cpu.running = callback.emu_running;
-    if device.netplay.is_none() {
+    if device.netplay.is_none() && device.bk2_playback.is_none() {
         if callback.save_state {
             device.ui.savestate.save_state = true;
         } else if callback.load_state {
@@ -299,10 +300,10 @@ pub fn check_callback(device: &mut device::Device) -> (bool, bool) {
                 device.cpu.clock_rate, // 1 second
             );
         }
-        if device.ui.speed_limiter.enabled != callback.enable_speedlimiter {
-            speed_limiter_toggled = true;
-            device.ui.speed_limiter.enabled = callback.enable_speedlimiter;
-        }
+    }
+    if device.netplay.is_none() && device.ui.speed_limiter.enabled != callback.enable_speedlimiter {
+        speed_limiter_toggled = true;
+        device.ui.speed_limiter.enabled = callback.enable_speedlimiter;
     }
 
     if device.ui.storage.save_state_slot != callback.save_state_slot {
@@ -324,13 +325,11 @@ pub fn check_callback(device: &mut device::Device) -> (bool, bool) {
         ui::audio::raise_audio_volume(&mut device.ui);
     }
 
-    if let Some(netplay) = &mut device.netplay
-        && netplay.player_number == 0
-    {
+    if let Some(netplay) = &mut device.netplay {
         if callback.decrease_input_delay {
-            netplay::send_input_delay(netplay, netplay.input_delay - 1);
+            netplay::change_input_delay(netplay, netplay.input_delay.saturating_sub(1));
         } else if callback.increase_input_delay {
-            netplay::send_input_delay(netplay, netplay.input_delay + 1);
+            netplay::change_input_delay(netplay, netplay.input_delay + 1);
         }
     }
     (speed_limiter_toggled, callback.paused)
@@ -342,18 +341,22 @@ pub fn set_register(reg: u32, value: u32) {
     }
 }
 
-pub fn process_rdp_list() -> u64 {
-    unsafe { rdp_process_commands() }
+pub fn process_rdp_list(now: u64) -> u64 {
+    unsafe { rdp_process_commands(now) }
 }
 
-#[inline(always)]
-pub fn check_framebuffers(address: u32, length: u32) {
-    // UWP-PORT: L1D-resident 256-byte dirty-page fast-path avoids crossing FFI on clean pages (D-07).
-    #[cfg(target_vendor = "uwp")]
-    if !crate::ui::uwp::diag::rdram_range_may_be_dirty(address, length) {
-        return;
-    }
-    unsafe { rdp_check_framebuffers(address, length) }
+pub fn translate_rdp_busy_until(old_count: u64, new_count: u64) {
+    unsafe { rdp_translate_busy_until(old_count, new_count) }
+}
+
+// emulated read: wait if the RDP has queued writes to this range
+pub fn check_rdram_read(address: u32, length: u32) {
+    unsafe { rdp_check_rdram(address, length, false) }
+}
+
+// emulated write: wait if the RDP has queued reads or writes to this range
+pub fn check_rdram_write(address: u32, length: u32) {
+    unsafe { rdp_check_rdram(address, length, true) }
 }
 
 pub fn onscreen_message(message: &str, milliseconds: MESSAGE_LENGTH) {

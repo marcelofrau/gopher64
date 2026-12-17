@@ -53,7 +53,8 @@ typedef enum {
 } MESSAGE_LENGTH;
 
 bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
-              size_t font_size, uint32_t save_state_slot);
+              size_t font_size, uint32_t save_state_slot,
+              bool enable_speedlimiter);
 void rdp_close();
 void rdp_set_vi_register(uint32_t reg, uint32_t value);
 void rdp_update_screen();
@@ -63,10 +64,11 @@ void rdp_render_frame();
 void rdp_set_scaling_filter(uint32_t scaling_filter);
 #endif
 CALL_BACK rdp_check_callback();
-uint64_t rdp_process_commands();
+uint64_t rdp_process_commands(uint64_t now);
+void rdp_translate_busy_until(uint64_t old_count, uint64_t new_count);
 void rdp_idle();
 void rdp_onscreen_message(const char *message, MESSAGE_LENGTH milliseconds);
-void rdp_check_framebuffers(uint32_t address, uint32_t length);
+void rdp_check_rdram(uint32_t address, uint32_t length, bool write);
 size_t rdp_state_size();
 void rdp_save_state(uint8_t *state);
 void rdp_load_state(GFX_INFO _gfx_info, const uint8_t *state,

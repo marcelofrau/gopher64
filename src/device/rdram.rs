@@ -167,6 +167,18 @@ pub struct Rdram {
     pub regs: [[u32; RDRAM_REGS_COUNT]; 4],
 }
 
+impl Rdram {
+    /// Clone `other` into `self`, reusing `self.mem`'s allocation so it is not reallocated
+    /// (and keeps its address, which the RDP holds) when the sizes match.
+    pub fn clone_state_from(&mut self, other: &Rdram) {
+        // Destructure so adding a field to Rdram forces this to be updated.
+        let Rdram { mem, size, regs } = other;
+        self.mem.clone_from(mem);
+        self.size = *size;
+        self.regs = *regs;
+    }
+}
+
 pub fn read_mem_fast(
     device: &device::Device,
     address: u64,
@@ -201,7 +213,7 @@ pub fn read_mem(
     );
     let masked_address = address as usize & RDRAM_MASK;
 
-    ui::video::check_framebuffers(masked_address as u32, 4);
+    ui::video::check_rdram_read(masked_address as u32, 4);
 
     u32::from_ne_bytes(
         device
@@ -215,13 +227,15 @@ pub fn read_mem(
 }
 
 pub fn write_mem(device: &mut device::Device, address: u64, value: u32, mask: u32) {
-    ui::video::check_framebuffers(address as u32, 4);
+    let masked_address = address as usize & RDRAM_MASK;
+
+    ui::video::check_rdram_write(masked_address as u32, 4);
 
     let mut data = u32::from_ne_bytes(
         device
             .rdram
             .mem
-            .get(address as usize..(address + 4) as usize)
+            .get(masked_address..masked_address + 4)
             .unwrap_or(&[0; 4])
             .try_into()
             .unwrap_or_default(),
@@ -230,9 +244,23 @@ pub fn write_mem(device: &mut device::Device, address: u64, value: u32, mask: u3
     device
         .rdram
         .mem
-        .get_mut(address as usize..(address + 4) as usize)
+        .get_mut(masked_address..masked_address + 4)
         .unwrap_or(&mut [0; 4])
         .copy_from_slice(&data.to_ne_bytes());
+}
+
+pub fn set_write_handler(
+    device: &mut device::Device,
+    handler: fn(&mut device::Device, u64, u32, u32),
+) {
+    for item in device
+        .memory
+        .memory_map_write
+        .iter_mut()
+        .take(0x3F00000 >> 16)
+    {
+        *item = handler;
+    }
 }
 
 pub fn write_mem_repeat(device: &mut device::Device, address: u64, value: u32, mask: u32) {
@@ -240,39 +268,47 @@ pub fn write_mem_repeat(device: &mut device::Device, address: u64, value: u32, m
         panic!("RDRAM write_mem_repeat called with mask {:#x}", mask);
     }
 
-    let repeat_length =
-        (device.mi.regs[device::mi::MI_INIT_MODE_REG] & device::mi::MI_INIT_LENGTH_MASK) + 1;
+    let length = ((device.mi.regs[device::mi::MI_INIT_MODE_REG] & device::mi::MI_INIT_LENGTH_MASK)
+        + 1) as usize;
+    let masked_address = address as usize & RDRAM_MASK;
 
-    if !repeat_length.is_multiple_of(4) {
-        panic!(
-            "RDRAM write_mem_repeat called with non-word-aligned length {}",
-            repeat_length
-        );
-    }
+    ui::video::check_rdram_write(masked_address as u32, length.next_multiple_of(4) as u32);
 
-    ui::video::check_framebuffers(address as u32, repeat_length);
-
-    for i in (0..repeat_length as u64).step_by(4) {
-        device
+    for offset in (0..length).step_by(4) {
+        let remaining = length - offset;
+        let word_mask = if remaining >= 4 {
+            0xFFFFFFFF
+        } else {
+            0xFFFFFFFF << (8 * (4 - remaining))
+        };
+        if let Some(word) = device
             .rdram
             .mem
-            .get_mut((address + i) as usize..(address + i) as usize + 4)
-            .unwrap_or(&mut [0; 4])
-            .copy_from_slice(&value.to_ne_bytes());
+            .get_mut(masked_address + offset..masked_address + offset + 4)
+        {
+            let mut data = u32::from_ne_bytes(word.try_into().unwrap());
+            device::memory::masked_write_32(&mut data, value, word_mask);
+            word.copy_from_slice(&data.to_ne_bytes());
+        }
     }
 
     device.mi.regs[device::mi::MI_INIT_MODE_REG] &= !device::mi::MI_INIT_MODE;
-    for i in 0..(0x3F00000 >> 16) {
-        device.memory.memory_map_write[i] = device::rdram::write_mem;
-    }
+    set_write_handler(device, write_mem);
 }
 
 pub fn read_regs(
     device: &mut device::Device,
     address: u64,
-    _access_size: device::memory::AccessSize,
+    access_size: device::memory::AccessSize,
 ) -> u32 {
-    device::cop0::add_cycles(device, 20);
+    // register reads use the same RDRAM transfer as memory (n64-systembench: RDRAM U64R)
+    device::cop0::add_cycles(
+        device,
+        match access_size {
+            device::memory::AccessSize::Dword => const { rdram_cycles_per_word(8) },
+            _ => const { rdram_cycles_per_word(4) },
+        },
+    );
     let chip_id = (address >> 13) & 3;
     let reg = (address & 0x3FF) >> 2;
     match reg as usize {
