@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <vulkan/vulkan.h>
+#include "dozen_timing.h"
 
 #include <cstdio>
 #include <fstream>
@@ -104,5 +105,6 @@ extern "C" PFN_vkGetInstanceProcAddr g64_uwp_dozen_loader() {
     std::snprintf(message, sizeof(message), "Dozen: 8-bit storage and DZN_DEBUG=%s requested; UWP RDP host import forced off",
                   dzn_debug_utf8);
     gopher64_uwp_log_native(message);
-    return gipa;
+    if (!G64Video::instance_proc) G64Video::instance_proc = gipa;
+    return G64Video::instance_proc == gipa ? G64Video::get_instance : gipa;
 }

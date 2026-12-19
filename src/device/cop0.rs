@@ -111,6 +111,10 @@ pub struct Cop0 {
     #[serde(skip)]
     pub tlb_cache_w: device::tlb::TlbCache,
     pub tlb_entries: [device::tlb::TlbEntry; 32],
+    // UWP-PORT: flat page-table mirror for the x86_64 dynarec (D-30).
+    #[cfg(any(target_vendor = "uwp", all(test, not(target_os = "android"))))]
+    #[serde(skip)]
+    pub tlb_flat: device::tlb::TlbFlat,
     pub is_event: bool,
 }
 

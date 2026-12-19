@@ -157,7 +157,7 @@ pub fn run_cached_block(device: &mut device::Device, phys_address: u64) -> bool 
         if !enabled() || device.cpu.branch_state.state != device::cpu::State::Step {
             return false;
         }
-        run_cached_superloop(device, phys_address)
+        run_cached_superloop(device, phys_address, u64::MAX)
     }
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     {
@@ -617,7 +617,7 @@ impl JitCache {
                     updated.can_try_multiline = false;
                 }
                 if allow_multiline && updated.multi_handler.is_none() && updated.can_try_multiline {
-                    let gathered = gather_block_words(icache, phys_address, true)?;
+                    let gathered = gather_block_words(icache, pc, phys_address, true)?;
                     updated.can_try_multiline = false;
                     if gathered.num_lines > 1 {
                         let epoch_before = self.epoch;
@@ -640,7 +640,7 @@ impl JitCache {
                     return Some(sh);
                 }
                 // Compile 1-line fallback once so N64 16 KiB icache evictions never recompile again!
-                let single = gather_block_words(icache, phys_address, false)?;
+                let single = gather_block_words(icache, pc, phys_address, false)?;
                 let epoch_before = self.epoch;
                 let sh = self.compile_raw(icache, pc, phys_address, &single)?;
                 if self.epoch != epoch_before {
@@ -669,7 +669,7 @@ impl JitCache {
             }
         }
 
-        let gathered = gather_block_words(icache, phys_address, allow_multiline)?;
+        let gathered = gather_block_words(icache, pc, phys_address, allow_multiline)?;
         let handler = self.compile_raw(icache, pc, phys_address, &gathered)?;
         let is_multi = gathered.num_lines > 1;
         let entry = CachedEntry {
@@ -705,6 +705,7 @@ struct GatheredBlock {
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 fn gather_block_words(
     icache: &[device::cache::ICache; 512],
+    pc: u64,
     phys_address: u64,
     allow_multiline: bool,
 ) -> Option<GatheredBlock> {
@@ -731,7 +732,8 @@ fn gather_block_words(
         if span > 0 && (cur_line_phys & !0xFFF) != page_base {
             break; // Never cross a 4 KiB physical/virtual page inside one compiled block.
         }
-        let line_idx = ((cur_line_phys >> 5) & 0x1FF) as usize;
+        // The icache is virtually indexed (cache::icache_line); bits 12-13 come from the virtual PC.
+        let line_idx = device::cache::icache_line((pc & 0x3000) | (cur_line_phys & 0xFFF));
         let tag_masked = (cur_line_phys & !0xFFF) as u32;
         let ic = &icache[line_idx];
         if span > 0 && (!ic.valid || (ic.tag & 0x1FFF_FFFC) != tag_masked) {
@@ -747,6 +749,7 @@ fn gather_block_words(
         if need_delay_only {
             if let Some(delay_op) = supported(words[0])
                 && !delay_op.is_branch()
+                && delay_op != super::emit_x64::BlockOp::Cache
             {
                 out.opcodes[out.op_len] = words[0];
                 out.op_len += 1;
@@ -778,6 +781,7 @@ fn gather_block_words(
                 if w_idx + 1 < 8 {
                     if let Some(delay_op) = supported(words[w_idx + 1])
                         && !delay_op.is_branch()
+                && delay_op != super::emit_x64::BlockOp::Cache
                     {
                         out.opcodes[out.op_len] = words[w_idx + 1];
                         out.op_len += 1;
@@ -848,10 +852,54 @@ pub(super) fn is_supported_alu(opcode: u32) -> bool {
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn run_cached_superloop(device: &mut device::Device, initial_phys: u64) -> bool {
-    use device::cache::{icache_fill, icache_hit};
+#[inline(never)]
+pub(super) fn fill_jit_line(device: &mut device::Device, index: usize, phys: u64) {
+    #[cfg(test)]
+    {
+        static WORD_READS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var_os("GOPHER64_WORD_REFILL").is_some()
+        });
+        if *WORD_READS {
+            device::cache::icache_fill(device, index, phys);
+            return;
+        }
+    }
+    let tag = (phys & !0xfff) as u32;
+    let address = (tag | u32::from(device.memory.icache[index].index)) & 0x1fff_fffc;
+    let offset = address as usize & device::rdram::RDRAM_MASK;
+    let read = device.memory.memory_map_read[(address >> 16) as usize];
+    if offset & 31 != 0 || offset + 32 > device.rdram.mem.len()
+        || !std::ptr::fn_addr_eq(
+            read,
+            device::rdram::read_mem as fn(&mut device::Device, u64, device::memory::AccessSize) -> u32,
+        )
+    {
+        device::cache::icache_fill(device, index, phys);
+        return;
+    }
+
+    // One aligned conflict check covers all eight words. Preserve upstream per-word rounding.
+    device::cop0::add_cycles(device, 8 + (device::rdram::rdram_calculate_cycles(32) / 8) * 8);
+    crate::ui::video::check_rdram_read(offset as u32, 32);
+    let bytes = &device.rdram.mem[offset..offset + 32];
+    let words = std::array::from_fn(|i| {
+        u32::from_ne_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+    });
+    let instruction = words.map(|word| device::cpu::decode_opcode(device, word));
+    let line = &mut device.memory.icache[index];
+    line.valid = true;
+    line.tag = tag;
+    line.words = words;
+    line.instruction = instruction;
+    // The caller immediately refreshes line_sig, so no deferred notification is needed.
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn run_cached_superloop(device: &mut device::Device, initial_phys: u64, budget: u64) -> bool {
+    use device::cache::icache_hit;
 
     device.cpu.gpr[0] = 0;
+    super::tlb_flat::ensure_built(device);
 
     let mut cur_pc = device.cpu.pc;
     let mut cur_phys = initial_phys;
@@ -868,12 +916,12 @@ fn run_cached_superloop(device: &mut device::Device, initial_phys: u64) -> bool 
         cache.sync_dirty_icache_sigs(&device.memory.icache);
 
         for chain_idx in 0..MAX_CHAINED_BLOCKS {
-            let line_index = ((cur_phys >> 5) & 0x1FF) as usize;
+            let line_index = device::cache::icache_line(cur_pc);
             if !icache_hit(device, line_index, cur_phys) {
                 if chain_idx > 0 {
                     break;
                 }
-                icache_fill(device, line_index, cur_phys);
+                fill_jit_line(device, line_index, cur_phys);
                 cache.run_ctx.line_sig[line_index] =
                     hash_icache_words(&device.memory.icache[line_index].words) as u32;
             }
@@ -951,6 +999,9 @@ fn run_cached_superloop(device: &mut device::Device, initial_phys: u64) -> bool 
                 pending_prev_end = Some((end_block_pc, end_block_phys));
             }
 
+            if cfg!(test) && total_retired >= budget {
+                break;
+            }
             let next_pc = device.cpu.pc;
             let next_phys = if (next_pc ^ cur_page_vpc) < 0x1000 {
                 cur_page_phys | (next_pc & 0xFFF)
@@ -961,16 +1012,11 @@ fn run_cached_superloop(device: &mut device::Device, initial_phys: u64) -> bool 
                 phys
             } else if (next_pc & 0xC000_0000) != 0x8000_0000
                 && (next_pc >> 32) != 0x9000_0000
-                && let Some(lut) = device
-                    .cpu
-                    .cop0
-                    .tlb_lut_r
-                    .get(&((next_pc & 0xFFFF_FFFF) >> 12))
-                && lut.cached
+                && let Some(phys) = super::tlb_flat::lookup_read(device, next_pc)
             {
                 cur_page_vpc = next_pc & !0xFFF;
-                cur_page_phys = lut.address & 0x1FFF_F000;
-                cur_page_phys | (next_pc & 0xFFF)
+                cur_page_phys = phys & !0xFFF;
+                phys
             } else {
                 break;
             };
@@ -989,6 +1035,20 @@ fn run_cached_superloop(device: &mut device::Device, initial_phys: u64) -> bool 
     NATIVE_CALLS.fetch_add(total_retired, Ordering::Relaxed);
     BLOCK_CALLS.fetch_add(total_blocks, Ordering::Relaxed);
     true
+}
+
+#[cfg(test)]
+pub(super) fn bench_block(device: &mut device::Device, phys: u64, budget: u64) -> bool {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        enabled() && device.cpu.branch_state.state == device::cpu::State::Step
+            && run_cached_superloop(device, phys, budget)
+    }
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    {
+        let _ = budget;
+        run_cached_block(device, phys)
+    }
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -1370,7 +1430,8 @@ fn emit_addiu() -> Vec<u8> {
         0x8B, 0xC2, // mov eax, edx
         0x0F, 0xBF, 0xC0, // movsx eax, ax (sign-extended 16-bit immediate)
         0x48, 0x63, 0xC0, // movsxd rax, eax
-        0x49, 0x01, 0xC1, // add r9, rax (64-bit wrapping add matching upstream addiu)
+        0x49, 0x01, 0xC1, // add r9, rax
+        0x4D, 0x63, 0xC9, // movsxd r9, r9d (upstream addiu: se32 of the 32-bit sum)
         0x8B, 0xC2, // mov eax, edx
         0xC1, 0xE8, 0x10, // shr eax, 16
         0x83, 0xE0, 0x1F, // and eax, 31 (rt)

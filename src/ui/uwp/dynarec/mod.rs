@@ -17,7 +17,10 @@ mod exit;
 pub(crate) mod jit;
 #[cfg(test)]
 mod oracle;
+pub(crate) mod scheduling;
 #[cfg(any(target_vendor = "uwp", test))]
 pub(crate) mod rsp_jit;
+#[cfg(any(target_vendor = "uwp", test))]
+pub(crate) mod tlb_flat;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
 mod tests;

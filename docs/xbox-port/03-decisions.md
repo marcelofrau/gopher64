@@ -452,4 +452,66 @@ Surface: `VK_KHR_surface` + `VK_KHR_win32_surface`, `vkCreateWin32SurfaceKHR` wi
 3. **RSP x86_64 basic-block dynarec (`rsp_jit.rs`, `src/device/rsp_cpu.rs`, `src/device/rsp_interface.rs`):** add a UWP-gated `rsp_jit::try_run` fast path over the fixed 4 KiB RSP IMEM (1,024 slots, 4-way per-PC opcode-span cache guarded by `notify_imem_write`, compile-time 2-bit dual-issue cycle table, inline x86_64 scalar SU/DMEM/branches, and inline SSE2/SSSE3/SSE4.1 hot LWC2/SWC2 and VU vector instructions), controlled by the same live `/mode?dynarec=0|1` kill switch.
 4. **Test-only PC oracle seam extension (extends D-22):** `cache.rs`, `rsp_cpu.rs`, and `rsp_interface.rs` mirror their UWP hooks with `#[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]` calls into `crate::ui::dynarec_tests` so desktop `cargo test` locksteps both VR4300 and RSP dynarecs simultaneously against the pure interpreters without affecting non-test desktop/Android builds.
 
-**Consequences.** Verified across 47 unit tests and 300M+ instructions of 6-ROM differential lockstep with zero divergences. On retail Xbox (`Cruis'n USA` main track), `dynarec_rx_to_rw=3` and `arena_flushes=0` are confirmed, `rsp_ms` dropped from `9.37 ms/frame` to `4.64 ms/frame`, and speed rose from `35.2–40.5 VI/s` to `48.5–55.1 VI/s` (`19.57 ms` avg frame).
+**Consequences.** Verified across 47 unit tests and 300M+ instructions of 6-ROM differential lockstep with zero divergences. On retail Xbox (`Cruis'n USA` main track), `dynarec_rx_to_rw=3` and `arena_flushes=0` are confirmed, `rsp_ms` dropped from `9.37 ms/frame` to `4.64 ms/frame`, and speed rose from `35.2-40.5 VI/s` to `48.5-55.1 VI/s` (`19.57 ms` avg frame).
+
+<a id="d-30"></a>
+## D-30 - Mirror cached TLB pages for native blocks (2026-12-19, YODA)
+
+Keep separate read and write mirrors outside serialized state. Synchronize map and unmap changes and rebuild on demand. Uncached and unmapped pages retain the slow path. Desktop headless unit tests omit RDRAM renderer waits because no renderer exists there.
+
+**R3 exception for the D-30/D-31 oracle.** Compile the TLB mirror (`device.rs`, `cop0.rs`, `tlb.rs`) and the event and DMEM hooks (`events.rs`, `rsp_interface.rs`) in non-Android desktop unit tests as well as UWP. Otherwise the six-ROM oracle would exercise different memory and scheduling paths from the console. In `ui/video.rs` only the desktop unit-test build bypasses the two renderer waits. This limits lockstep evidence to headless execution; verify renderer synchronization separately with the offscreen and Xbox runs. No desktop production or Android behavior changes. Revisit these hooks if the unit tests acquire a live renderer.
+
+<a id="d-31"></a>
+## D-31 — Event selection and contiguous SP DMA (2026-12-19, YODA)
+
+**Context.** The earlier Xbox race trace averaged 5,915 SPDMA callbacks per frame. Their inclusive time includes resumed RSP work. In the PC headless measurement, 72,419 of 107,272 Cruis'n USA transfers were single-row 8-byte DMEM writes to RDRAM.
+
+**Decision.** Reuse the cached minimum on relative event insertion when it still points to an enabled event at the cached deadline. Compare `(count, index)` to preserve tie order and exclude the `u64::MAX` sentinel. Dispatch disables its winner before calling the handler. A valid winner on return means a nested operation has already selected it. Keep the full scan on invalidation, removal, absolute scheduling and clock translation. Copy contiguous single-row DMEM transfers in either direction with per-word endian conversion after the existing RDP conflict check. Preserve upstream handling of IMEM, wrapping, out-of-range and multi-row transfers. Both paths share FIFO, register updates and emulated cycle timing.
+
+**Evidence.** Release `sp_dma_bench` medians in ms for 500,000 queued pairs, 20 samples per mode. Modes 0–3 enable neither optimization, event selection only, DMA only, or both. The desktop oracle keeps the reference device on the original paths.
+
+| Bytes and direction | Original | Events | DMA | Both |
+|---|---:|---:|---:|---:|
+| 8 to RDRAM | 26.90 | 24.06 | 25.46 | 22.12 |
+| 96 to RDRAM | 40.74 | 37.19 | 26.39 | 23.41 |
+| 72 to DMEM | 34.28 | 31.47 | 26.54 | 23.58 |
+| 320 to DMEM | 61.21 | 57.95 | 28.21 | 25.55 |
+
+In six alternating headless runs per mode (`GOPHER64_STOCK_DMA=1` and `GOPHER64_STOCK_EVENTS=1` versus both unset), Cruis'n USA took 875.9 vs 880.9 ms and GoldenEye 3,458.4 vs 3,414.2 ms. Both distributions overlapped. Retained for the isolated improvements; overall gameplay impact remains unproven. Desktop Release with `CXXFLAGS=-fno-lto`: 54 passed, four ignored by default. Separate lockstep checked next event and deadline across 500M instructions each on Cruis'n USA, Cruis'n World, GoldenEye, Mario Kart 64, Perfect Dark and Super Mario 64. UWP Release `0.2543.1389.53394` passed module checks. No Xbox run of this build.
+
+<a id="d-32"></a>
+## D-32 — Reuse VI AA and Divot targets after frame retirement (2026-12-19, YODA)
+
+**Decision.** The UWP build redirects two image allocations in a generated copy of `video_interface.cpp` to `uwp/compat/vi_cache.h`. Each of three Granite frame contexts owns one image per pass. `WSI::begin_frame` calls `Device::next_frame_context`, whose `PerFrame::begin` waits for prior submissions. Only a successful begin permits another use. Probes outside normal scanout and repeated calls within one frame bypass reuse. The passes discard previous contents with `UNDEFINED` barriers. The cache releases handles at watchdog shutdown before `rdp_close` destroys the device. The VRAM fetch and final output remain separate, including the previous frame used for blending.
+
+Eligible images have the original RGBA8 UINT array descriptor, at most 1024×768 and two layers. Pixel storage is bounded at 36 MiB across six slots, excluding allocation padding and deferred destruction. Larger targets use the existing allocator. The live probe reports `video_avg.reused_images` per frame alongside `scanout_images` and `create_bind_ms`.
+
+**Validation.** After a Release build, run `pwsh -NoProfile -File scripts/uwp/tests/vi-cache.tests.ps1` on a Windows GPU host with x64 VCLibs. This links the UWP renderer and Volk and loads the same Dozen DLL without a window. On YODA (RTX 4070 SUPER, Dozen `9FFA84CF`, package `0.2543.1413.41925`), four runs per mode gave these medians:
+
+| Synthetic VI workload | Original | Reuse |
+|---|---:|---:|
+| Synchronous GPU readback, 60 measured frames per run | 1.3942 ms | 0.9233 ms |
+| Offscreen with previous-frame blending, 120 measured frames per run including final drain | 1.7664 ms | 1.0922 ms |
+
+The steady workload created two images instead of four per frame. Compared bytes against six reference patterns over 528 synchronous frames, followed by 96 frames with three pending readbacks and 24 double-scanout cases varying dimensions, layer count and Divot. Cold shader compilation produced successful stalls up to 16.3 ms. This test excludes WSI presentation, game execution and Xbox hardware.
+
+**Concurrency.** The probe observed distinct graphics and compute queues. The original command ring rejected `set_texture_load_snapshot_filter` on an isolated processor. Single-threaded command processing accepted it. Keep that contract: the ring only transfers words, while texture snapshots and later staging uploads read mutable host RDRAM. Three frames in flight validated GPU resource reuse. No new CPU command worker was enabled. Xbox gameplay, memory use and scanout timing are pending.
+
+<a id="d-33"></a>
+## D-33 — Static delay-slot links and frame recycling (2026-12-19, YODA)
+
+**Xbox baseline before D-33.** Release `0.2544.979.40709` recorded 1,474 frames in 29.82 s (49.4 VI/s) on the Cruis'n USA track. It reused two images per frame. WSI begin averaged 1.338 ms, including 0.0057 ms acquisition and 0.0013 ms explicit waits. This run used Sharp Bilinear and SSAA on. The next comparison uses 1×, Nearest, SSAA off and VSync on, matching the earlier 42.3 VI/s baseline. The scenes and settings must be checked before attributing a gain.
+
+**VR4300.** Local profiling found about eight million returns to Rust from five JAL + LW/SW pairs over 300 million instructions. Static jumps and known-taken likely branches can now link after a DCache hit. Misses materialize the pending slot and retire only the branch. Keep branch events ahead of the slot and charge the extra cycle for LW. BLTZL and BGEZL now annul the slot directly on fallthrough. The first benchmark exceeded the allowed overshoot: a superloop can execute multiple native chains. The test now checks the remaining budget between chains and retains the original overshoot assertion. Production and lockstep use unrestricted dispatch.
+
+**Evidence.** Same Release test executable, `GOPHER64_OLD_DELAY_LINK=1` vs unset, eight alternating samples each. Cruis'n USA headless median 1,000.55 vs 512.75 ms; ranges 873.0–1,688.1 vs 468.8–853.4 ms. The instruction budget covers boot and synthetic MMIO, not the live track. Six 500M-instruction locksteps passed; a separate 2B Cruis'n USA run passed. Desktop used `CXXFLAGS=-fno-lto`; 55 tests passed, four ignored by default.
+
+**Video.** `/perf` now exposes `video_avg.context_ms` including `recycle_ms`, and `input_ms` for SDL event pumping. Reuse the per-context VRAM fetch image with its original concurrent graphics/compute sharing, GENERAL layout and discard barrier. Retain the semaphore between compute and graphics. Bound cached pixel storage to 45 MiB across three contexts, excluding allocation padding and deferred destruction. The previous output remains uncached. In `vi-cache.tests.ps1`, offscreen runs toggle only fetch reuse over D-32: final median 1.3383 vs 0.8863 ms and recycling 0.3309 vs 0.1834 ms. Synchronous comparisons, three pending readbacks and changing dimensions/layers passed. Release `0.2544.998.33249` passed import checks. Xbox performance and actual SDL input time remain untested.
+
+## D-34 - Retire scale targets after their last reader (2026-12-19, YODA)
+
+Keep the previous scanout live through blending and invalid input. Reuse compatible 1x scale images after the last reader's frame context retires. Preserve the branch condition across cached load/store delay slots. See [doc 26](26-dynarec-checklist.md) for parity tests and the 52.8 VI/s Xbox baseline.
+
+## D-35 - Dispatch directly from the indirect argument buffer (2026-12-19, YODA)
+
+Pair this revision with `marcelofrau/mesa-uwp` commit `00b0f45aeb90ca158894f6c0b32be35eb5e655a3`. Shaders that read `NumWorkGroups` still need the full command signature. Other shaders can use the original dispatch arguments without allocating a temporary buffer. Preserve this distinction on cache reload. The Xbox race reached 59.81 VI/s. Rare audible skips remain unresolved.

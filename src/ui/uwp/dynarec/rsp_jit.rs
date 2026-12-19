@@ -27,6 +27,18 @@ static RSP_JIT_RUNS: AtomicU64 = AtomicU64::new(0);
 static RSP_JIT_COMPILES: AtomicU64 = AtomicU64::new(0);
 static RSP_INTERP_STEPS: AtomicU64 = AtomicU64::new(0);
 static RSP_RCP_CYCLES: AtomicU64 = AtomicU64::new(0);
+// Per-burst cost breakdown (rdtsc ticks): whole try_run_jit, inside native enter_fn, native entries, table resets.
+static RSP_TSC_TOTAL: AtomicU64 = AtomicU64::new(0);
+static RSP_TSC_NATIVE: AtomicU64 = AtomicU64::new(0);
+static RSP_ENTERS: AtomicU64 = AtomicU64::new(0);
+static RSP_TABLE_RESETS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[inline(always)]
+fn tsc() -> u64 {
+    // SAFETY: rdtsc is available on every x86_64 target we run on.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
 
 #[inline]
 pub fn notify_imem_write() {
@@ -39,8 +51,12 @@ pub extern "C" fn g64_uwp_rsp_jit_counters(out: *mut u64) {
     if out.is_null() {
         return;
     }
-    // SAFETY: caller passes 5 writable u64s.
+    // SAFETY: caller passes 9 writable u64s.
     unsafe {
+        *out.add(5) = RSP_TSC_TOTAL.load(Ordering::Relaxed);
+        *out.add(6) = RSP_TSC_NATIVE.load(Ordering::Relaxed);
+        *out.add(7) = RSP_ENTERS.load(Ordering::Relaxed);
+        *out.add(8) = RSP_TABLE_RESETS.load(Ordering::Relaxed);
         *out = RSP_JIT_RUNS.load(Ordering::Relaxed);
         *out.add(1) = RSP_JIT_COMPILES.load(Ordering::Relaxed);
         *out.add(2) = IMEM_WRITE_EPOCH.load(Ordering::Relaxed);
@@ -64,13 +80,92 @@ pub fn try_run(_device: &mut device::Device) -> Option<u64> {
     None
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(test)]
+thread_local! {
+    static RSP_DIFF_SHADOW: std::cell::RefCell<Option<Box<device::Device>>> =
+        const { std::cell::RefCell::new(None) };
+    static RSP_DIFF_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // Read test switches once: Windows environment lookups otherwise dominate short bursts.
+    static NO_RSP_JIT: bool = std::env::var_os("GOPHER64_NO_RSP_JIT").is_some();
+    static DIFF_RSP: bool = std::env::var_os("GOPHER64_RSP_DIFF").is_some();
+}
+
+// Test-only differential: GOPHER64_RSP_DIFF runs every RSP burst on a cloned device through the
+// interpreter and panics on the first burst whose RSP state differs from the JIT result.
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
 pub fn try_run(device: &mut device::Device) -> Option<u64> {
-    if !super::jit::is_active_for(device) {
+    if device.rsp.cpu.sync_point || RSP_DIFF_ACTIVE.get() || NO_RSP_JIT.with(|v| *v) {
+        return None;
+    }
+    if !DIFF_RSP.with(|v| *v) || !super::jit::is_active_for(device) {
+        return try_run_jit(device);
+    }
+    let start_pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG];
+    let start_step = device.rsp.cpu.branch_state.state == device::cpu::State::Step;
+    let (shadow_cycles, shadow_extra, shadow) = RSP_DIFF_SHADOW.with_borrow_mut(|slot| {
+        let shadow = slot.get_or_insert_with(|| device::Device::new(false));
+        shadow.clone_state(device);
+        RSP_DIFF_ACTIVE.set(true);
+        let c = device::rsp_cpu::run(shadow);
+        RSP_DIFF_ACTIVE.set(false);
+        (c, extra_state(shadow), (shadow.rsp.cpu.gpr, shadow.rsp.regs2, shadow.rsp.cpu.vpr.map(|x| unsafe { std::mem::transmute::<_, u128>(x) }), shadow.rsp.mem.clone(), shadow.rsp.cpu.cycle_counter))
+    });
+    let cycles = try_run_jit(device);
+    let jit = (device.rsp.cpu.gpr, device.rsp.regs2, device.rsp.cpu.vpr.map(|x| unsafe { std::mem::transmute::<_, u128>(x) }), device.rsp.mem.clone(), device.rsp.cpu.cycle_counter);
+    let jit_extra = extra_state(device);
+    if jit_extra != shadow_extra {
+        panic!("RSP DIFF extra start_pc=0x{start_pc:03x} start_step={start_step} jit={jit_extra:x?} interp={shadow_extra:x?}");
+    }
+    if cycles != Some(shadow_cycles) || jit.0 != shadow.0 || jit.1 != shadow.1 || jit.2 != shadow.2 || jit.3 != shadow.3 {
+        let gpr_diff: Vec<_> = (0..32).filter(|&i| jit.0[i] != shadow.0[i]).map(|i| (i, jit.0[i], shadow.0[i])).collect();
+        let mem_diff = jit.3.iter().zip(shadow.3.iter()).position(|(a, b)| a != b);
+        let vpr_diff: Vec<_> = (0..32).filter(|&i| jit.2[i] != shadow.2[i]).collect();
+        panic!("{}", format!(
+            "RSP DIFF start_pc=0x{start_pc:03x} start_step={start_step} jit_pc=0x{:03x} interp_pc=0x{:03x} cycles jit={cycles:?} interp={shadow_cycles} rcp jit={} interp={} regs2 jit={:x?} interp={:x?} gpr(i,jit,interp)={gpr_diff:x?} vpr={vpr_diff:?} first_mem_diff={mem_diff:x?}",
+            jit.1[0], shadow.1[0], jit.4, shadow.4, jit.1, shadow.1
+        ) + &format!(" words={:08x?}", (start_pc as usize / 4..(jit.1[0].max(shadow.1[0]) as usize / 4 + 2)).map(|i| device.rsp.cpu.instructions[i & 0x3FF].opcode).collect::<Vec<_>>())
+        );
+    }
+    cycles
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
+fn extra_state(d: &device::Device) -> (Vec<u64>, [u32; 8], [u32; 8], Vec<u32>) {
+    let c = &d.rsp.cpu;
+    let flags = vec![
+        (c.last_instruction_type == device::rsp_cpu::InstructionType::Vu) as u64,
+        (c.instruction_type == device::rsp_cpu::InstructionType::Vu) as u64,
+        c.pipeline_full as u64,
+        (c.branch_state.state == device::cpu::State::Step) as u64,
+        c.branch_state.pc as u64,
+        c.broken as u64,
+        c.sync_point as u64,
+        d.rsp.pending_status as u64,
+        d.rsp.run_after_dma as u64,
+        d.rsp.last_status_value.map_or(u64::MAX, u64::from),
+    ];
+    let ev: Vec<u32> = d.cpu.events.iter().map(|e| if e.enabled { e.count as u32 } else { 0 }).collect();
+    let mut regs = [0u32; 8];
+    regs.copy_from_slice(&d.rsp.regs[..8]);
+    let mut dpc = [0u32; 8];
+    dpc.copy_from_slice(&d.rdp.regs_dpc[..8]);
+    (flags, regs, dpc, ev)
+}
+
+#[cfg(all(not(test), target_os = "windows", target_arch = "x86_64"))]
+pub fn try_run(device: &mut device::Device) -> Option<u64> {
+    try_run_jit(device)
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn try_run_jit(device: &mut device::Device) -> Option<u64> {
+    // SSTEP enters with sync_point set. The interpreter executes one instruction before testing it.
+    if device.rsp.cpu.sync_point || !super::jit::is_active_for(device) {
         return None;
     }
 
     RSP_JIT_RUNS.fetch_add(1, Ordering::Relaxed);
+    let t0 = tsc();
 
     device.rsp.cpu.broken = false;
     device.rsp.cpu.cycle_counter = 0;
@@ -94,6 +189,7 @@ pub fn try_run(device: &mut device::Device) -> Option<u64> {
 
     device.rsp.cpu.running = false;
     RSP_RCP_CYCLES.fetch_add(device.rsp.cpu.cycle_counter, Ordering::Relaxed);
+    RSP_TSC_TOTAL.fetch_add(tsc().wrapping_sub(t0), Ordering::Relaxed);
     Some((device.rsp.cpu.cycle_counter as f64 * 1.5) as u64)
 }
 
@@ -114,7 +210,7 @@ fn step_rsp_one_interp(device: &mut device::Device) {
     device.rsp.cpu.gpr[0] = 0;
     let sp_pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG];
     let instruction = device.rsp.cpu.instructions[((sp_pc & 0xFFF) >> 2) as usize];
-    device.rsp.cpu.instruction_type = device::rsp_cpu::InstructionType::Su;
+    device.rsp.cpu.instruction_type = instruction.instruction_type;
     (instruction.func)(device, instruction.opcode);
     device.rsp.cpu.gpr[0] = 0;
 
@@ -545,6 +641,7 @@ impl RspJitCache {
         if cur_epoch != self.bound_imem_epoch || cur_sig != self.bound_quick_sig {
             // IMEM changed (microcode DMA swap or savestate load): reset active table to lazy resolver.
             self.ctx.table.fill(stub_rx);
+            RSP_TABLE_RESETS.fetch_add(1, Ordering::Relaxed);
             self.bound_imem_epoch = cur_epoch;
             self.bound_quick_sig = cur_sig;
         }
@@ -562,7 +659,10 @@ impl RspJitCache {
                 device.rsp.cpu.last_instruction_type == device::rsp_cpu::InstructionType::Vu,
             ) | (u32::from(device.rsp.cpu.pipeline_full) << 1);
 
+            let te = tsc();
             let out_state2 = unsafe { enter_fn(device, ctx_ptr, init_state2) };
+            RSP_TSC_NATIVE.fetch_add(tsc().wrapping_sub(te), Ordering::Relaxed);
+            RSP_ENTERS.fetch_add(1, Ordering::Relaxed);
 
             device.rsp.cpu.last_instruction_type = if (out_state2 & 1) != 0 {
                 device::rsp_cpu::InstructionType::Vu
@@ -2023,20 +2123,75 @@ fn emit_static_transition(code: &mut Vec<u8>, target_idx: usize) {
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn emit_dynamic_transition_from_stack32(code: &mut Vec<u8>) {
+fn emit_dynamic_transition_from_stack32(code: &mut Vec<u8>, check_sync: bool) {
     code.extend_from_slice(&[0x8B, 0x44, 0x24, 0x20]); // mov eax, [rsp + 32]
     code.extend_from_slice(&[0x8D, 0x0C, 0x85, 0x00, 0x00, 0x00, 0x00]); // lea ecx, [rax*4]
     code.extend_from_slice(&[0x41, 0x89, 0x8C, 0x24]); // mov [r12 + SP_PC_OFF], ecx
     code.extend_from_slice(&SP_PC_OFF.to_le_bytes());
 
+    // Commit the saved destination even on sync: a delay-slot MFC0 cannot be replayed.
+    let sync_exit = check_sync.then(|| {
+        code.extend_from_slice(&[0x41, 0x80, 0xBC, 0x24]);
+        code.extend_from_slice(&RSP_SYNC_OFF.to_le_bytes());
+        code.push(0);
+        push_jcc_placeholder(code, 0x85)
+    });
     code.extend_from_slice(&[0xFF, 0xCB]); // dec ebx
     let jz_pos = push_jcc_placeholder(code, 0x84);
     code.extend_from_slice(&[0x41, 0xFF, 0x24, 0xC7]); // jmp qword ptr [r15 + rax*8]
 
     let budget_exit_pos = code.len();
+    if let Some(patch) = sync_exit {
+        patch_rel32_vec(code, patch, budget_exit_pos);
+    }
     patch_rel32_vec(code, jz_pos, budget_exit_pos);
     code.extend_from_slice(&[0x41, 0xFF, 0xA7]);
     code.extend_from_slice(&CTX_EXIT_RX_OFF.to_le_bytes());
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+unsafe extern "system" fn end_poll(device: *mut device::Device, pc: u32) {
+    let dev = unsafe { &mut *device };
+    dev.rsp.cpu.branch_state.state = device::cpu::State::DelaySlotTaken;
+    dev.rsp.cpu.branch_state.pc = pc.wrapping_sub(4);
+    dev.rsp.cpu.sync_point = true;
+    dev.rsp.regs2[device::rsp_interface::SP_PC_REG] = (pc + 4) & 0xffc;
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn emit_cop0_transfer(code: &mut Vec<u8>, ops: &[bool], opcode: u32, sp_pc: u32) {
+    let func: unsafe extern "system" fn(*mut device::Device, u32) = match (opcode >> 21) & 31 {
+        0 => wrap_mfc0,
+        4 => wrap_mtc0,
+        _ => wrap_su_reserved,
+    };
+    code.extend_from_slice(&[0x41, 0xC7, 0x84, 0x24]);
+    code.extend_from_slice(&SP_PC_OFF.to_le_bytes());
+    code.extend_from_slice(&sp_pc.to_le_bytes());
+    // Upstream DMA/DPC timing reads the mid-burst cycle_counter (elapsed_cpu_cycles):
+    // account the earlier ops and spill r13 before the helper, then reload its result
+    // (mfc0 adds its own 2 cycles).
+    emit_dual_issue_update(code, ops, 0);
+    code.extend_from_slice(&[0x4D, 0x89, 0xAC, 0x24]); // mov [r12 + cycle_counter], r13
+    code.extend_from_slice(&RSP_CYCLE_OFF.to_le_bytes());
+    emit_call_wrap(code, func, opcode);
+    code.extend_from_slice(&[0x4D, 0x8B, 0xAC, 0x24]); // mov r13, [r12 + cycle_counter]
+    code.extend_from_slice(&RSP_CYCLE_OFF.to_le_bytes());
+    emit_dual_issue_update(code, &[false], 0);
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn emit_dynamic_delay(
+    code: &mut Vec<u8>, ops: &[bool], delay: u32, delay_idx: usize, stubs: &mut Vec<SlowMemStub>,
+) {
+    if delay >> 26 != 16 {
+        emit_straight_line_op(code, delay, stubs);
+        emit_dual_issue_update(code, ops, 0);
+    } else {
+        // DMA and DPC writes observe cycles through the branch, before the delay slot.
+        emit_cop0_transfer(code, &ops[..ops.len() - 1], delay, (delay_idx * 4) as u32);
+    }
+    emit_dynamic_transition_from_stack32(code, delay >> 26 == 16);
 }
 
 /// Emits an RSP basic block starting at `start_idx` and returns `span_len` (the exact number of
@@ -2073,25 +2228,18 @@ fn emit_rsp_block(
 
         // 2. COP0 (`mfc0` / `mtc0`)
         if primary == 16 {
-            let sub = (opcode >> 21) & 0x1F;
-            let extra = if sub == 0 { 2 } else { 0 };
-            let fn_ptr: unsafe extern "system" fn(*mut device::Device, u32) = match sub {
-                0 => wrap_mfc0,
-                4 => wrap_mtc0,
-                _ => wrap_su_reserved,
-            };
-            code.extend_from_slice(&[0x41, 0xC7, 0x84, 0x24]);
-            code.extend_from_slice(&SP_PC_OFF.to_le_bytes());
-            code.extend_from_slice(&sp_pc.to_le_bytes());
-            emit_call_wrap(code, fn_ptr, opcode);
+            emit_cop0_transfer(code, &op_is_vu, opcode, sp_pc);
             op_is_vu.push(false);
-            emit_dual_issue_update(code, &op_is_vu, extra);
 
             let next_idx = (idx + 1) & 0x3FF;
-            let next_pc = (next_idx * 4) as u32;
-            code.extend_from_slice(&[0x41, 0xC7, 0x84, 0x24]);
+            // pc += 4 after the helper (not a fixed next_pc): a sync-ending mfc0 rewinds SP_PC
+            // by 4 so it re-executes on resume (rsp_su_instructions::mfc0).
+            code.extend_from_slice(&[0x41, 0x83, 0x84, 0x24]); // add dword [r12 + sp_pc], 4
             code.extend_from_slice(&SP_PC_OFF.to_le_bytes());
-            code.extend_from_slice(&next_pc.to_le_bytes());
+            code.push(4);
+            code.extend_from_slice(&[0x41, 0x81, 0xA4, 0x24]); // and dword [r12 + sp_pc], 0xFFC
+            code.extend_from_slice(&SP_PC_OFF.to_le_bytes());
+            code.extend_from_slice(&0xFFCu32.to_le_bytes());
 
             code.extend_from_slice(&[0x41, 0x80, 0xBC, 0x24]);
             code.extend_from_slice(&RSP_SYNC_OFF.to_le_bytes());
@@ -2117,12 +2265,21 @@ fn emit_rsp_block(
             let delay_idx = (idx + 1) & 0x3FF;
             let delay_op = instrs[delay_idx].opcode;
 
+            let poll = matches!(primary, 1 | 4..=7) && opcode & 0x3ff == 0x3fe;
+            let cop0_delay = !matches!(primary, 2 | 3) && delay_op >> 26 == 16
+                && matches!(delay_op >> 21 & 31, 0 | 4);
             let fusible_branch = match primary {
                 2..=7 => true,
                 1 => matches!((opcode >> 16) & 0x1F, 0 | 1 | 16 | 17),
                 0 => matches!(opcode & 0x3F, 8 | 9),
                 _ => false,
-            } && is_safe_delay_slot(delay_op);
+            } && (is_safe_delay_slot(delay_op) || cop0_delay)
+                // Upstream ends the RSP burst on a taken branch to pc - 4 (2-instruction
+                // polling loop, rsp_su_instructions::branch); the interpreter step sets sync_point.
+                && (!poll || (primary != 1 && opcode as u16 == 0xfffe));
+            #[cfg(test)]
+            let fusible_branch = fusible_branch && (!(poll || cop0_delay)
+                || std::env::var_os("GOPHER64_OLD_RSP_BRANCH").is_none());
 
             if !fusible_branch {
                 if !op_is_vu.is_empty() {
@@ -2185,9 +2342,7 @@ fn emit_rsp_block(
                         code.extend_from_slice(&link_val.to_le_bytes());
                     }
 
-                    emit_straight_line_op(code, delay_op, &mut slow_stubs);
-                    emit_dual_issue_update(code, &op_is_vu, 0);
-                    emit_dynamic_transition_from_stack32(code);
+                    emit_dynamic_delay(code, &op_is_vu, delay_op, delay_idx, &mut slow_stubs);
                 }
                 4..=7 | 1 => {
                     let unmasked_taken = sp_pc.wrapping_add(imm_se32 << 2).wrapping_add(4);
@@ -2229,6 +2384,13 @@ fn emit_rsp_block(
                         _ => unreachable!(),
                     };
 
+                    if opcode as u16 == 0xfffe {
+                        // Only the taken path suspends before the slot. Resume it next burst.
+                        emit_dual_issue_update(code, &op_is_vu[..op_is_vu.len() - 1], 0);
+                        emit_call_wrap(code, end_poll, sp_pc);
+                        code.extend_from_slice(&[0x41, 0xFF, 0xA7]);
+                        code.extend_from_slice(&CTX_EXIT_RX_OFF.to_le_bytes());
+                    }
                     code.extend_from_slice(&[0x41, 0xC7, 0x84, 0x24]);
                     code.extend_from_slice(&RSP_BRANCH_PC_OFF.to_le_bytes());
                     code.extend_from_slice(&unmasked_taken.to_le_bytes());
@@ -2247,9 +2409,7 @@ fn emit_rsp_block(
                         code.extend_from_slice(&link_val.to_le_bytes());
                     }
 
-                    emit_straight_line_op(code, delay_op, &mut slow_stubs);
-                    emit_dual_issue_update(code, &op_is_vu, 0);
-                    emit_dynamic_transition_from_stack32(code);
+                    emit_dynamic_delay(code, &op_is_vu, delay_op, delay_idx, &mut slow_stubs);
                 }
                 _ => unreachable!(),
             }

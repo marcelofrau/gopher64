@@ -96,6 +96,7 @@ pub(super) enum BlockOp {
     Store,
     Cop0,
     Cop1,
+    Cache,
     // Control flow
     Jr,
     Jalr,
@@ -113,6 +114,7 @@ impl BlockOp {
                 | BlockOp::Store
                 | BlockOp::Cop0
                 | BlockOp::Cop1
+                | BlockOp::Cache
                 | BlockOp::Jr
                 | BlockOp::Jalr
                 | BlockOp::PrimaryBranch
@@ -153,16 +155,17 @@ pub(super) fn supported(opcode: u32) -> Option<BlockOp> {
             22 => BlockOp::Dsrlv,
             23 => BlockOp::Dsrav,
             24..=31 => BlockOp::MulDiv,
-            32 | 33 => BlockOp::Addu,
-            34 | 35 => BlockOp::Subu,
+            // ADD/SUB (32/34) trap on overflow upstream; leave them to the interpreter.
+            33 => BlockOp::Addu,
+            35 => BlockOp::Subu,
             36 => BlockOp::And,
             37 => BlockOp::Or,
             38 => BlockOp::Xor,
             39 => BlockOp::Nor,
             42 => BlockOp::Slt,
             43 => BlockOp::Sltu,
-            44 | 45 => BlockOp::Daddu,
-            46 | 47 => BlockOp::Dsubu,
+            45 => BlockOp::Daddu,
+            47 => BlockOp::Dsubu,
             56 => BlockOp::Dsll,
             58 => BlockOp::Dsrl,
             59 => BlockOp::Dsra,
@@ -176,7 +179,7 @@ pub(super) fn supported(opcode: u32) -> Option<BlockOp> {
             _ => return None,
         },
         2..=7 | 20..=23 => BlockOp::PrimaryBranch,
-        8 | 9 => BlockOp::Addiu,
+        9 => BlockOp::Addiu,
         10 => BlockOp::Slti,
         11 => BlockOp::Sltiu,
         12 => BlockOp::Andi,
@@ -189,7 +192,8 @@ pub(super) fn supported(opcode: u32) -> Option<BlockOp> {
             0 | 1 | 2 | 4 | 5 | 6 | 16 | 17 | 20 | 21 => BlockOp::Cop1,
             _ => return None,
         },
-        24 | 25 => BlockOp::Daddiu,
+        25 => BlockOp::Daddiu,
+        47 => BlockOp::Cache,
         26 | 27 | 32..=39 | 48 | 49 | 52 | 53 | 55 => BlockOp::Load,
         40..=46 | 56 | 57 | 60 | 61 | 63 => BlockOp::Store,
         _ => return None,
@@ -233,7 +237,7 @@ enum ColdStub {
         resume_pos: usize,
     },
     SlowMem {
-        jcc_patches: [Option<usize>; 4],
+        jcc_patches: [Option<usize>; 8],
         is_store: bool,
         index: usize,
         opcode: u32,
@@ -253,6 +257,7 @@ enum ColdStub {
     },
     InlineBranchEvent {
         jcc_patch: usize,
+        delay_misses: [Option<usize>; 8],
         branch_pc: u64,
         kind: InlineBranchTarget,
         retired: u32,
@@ -277,6 +282,7 @@ struct Offsets {
     dcache: usize,
     icache: usize,
     running: usize,
+    tlb_flat: usize,
 }
 
 impl Offsets {
@@ -307,6 +313,9 @@ impl Offsets {
             icache: std::mem::offset_of!(device::Device, memory)
                 + std::mem::offset_of!(device::memory::Memory, icache),
             running: cpu + std::mem::offset_of!(device::cpu::Cpu, running),
+            tlb_flat: cop0
+                + std::mem::offset_of!(device::cop0::Cop0, tlb_flat)
+                + std::mem::offset_of!(device::tlb::TlbFlat, base),
         }
     }
 }
@@ -545,17 +554,85 @@ pub(super) fn emit_block(
     let mut in_delay_slot = false;
     let mut broke_path_a = false;
     let mut final_retired = words.len() as u32;
+    let mut epilogue_jumps = Vec::new();
     let mut cursor = 0usize;
 
+    #[cfg(test)]
+    static OLD_DELAY_LINK: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("GOPHER64_OLD_DELAY_LINK").is_some()
+    });
+    #[cfg(test)]
+    let link_delay = !*OLD_DELAY_LINK;
+    #[cfg(not(test))]
+    let link_delay = true;
+    #[cfg(test)]
+    static OLD_CONDITIONAL_SLOT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("GOPHER64_OLD_CONDITIONAL_SLOT").is_some()
+    });
+    #[cfg(test)]
+    let conditional_slot = !*OLD_CONDITIONAL_SLOT;
+    #[cfg(not(test))]
+    let conditional_slot = true;
     while cursor < words.len() {
         let opcode = words[cursor];
         let op = supported(opcode).expect("cached block opcode must be supported");
 
+        let primary = opcode >> 26;
+        let sign_likely = link_delay && primary == 1 && matches!((opcode >> 16) & 31, 2 | 3);
+        let likely = !in_delay_slot && (matches!(primary, 20 | 21) || sign_likely)
+            && (!cfg!(test) || std::env::var_os("GOPHER64_OLD_CPU_BRANCH").is_none());
+        // Untaken BEQL/BNEL annuls the delay slot, including any memory access or exception.
+        if likely {
+            let rs = ((opcode >> 21) & 31) as usize;
+            let rt = ((opcode >> 16) & 31) as usize;
+            emit_load_gpr64_mem(code, rs, off.gpr);
+            if rt == 0 || sign_likely {
+                code.extend_from_slice(&[0x48, 0x85, 0xC0]); // test rax, rax
+            } else {
+                code.extend_from_slice(&[0x49, 0x3B, 0x84, 0x24]); // cmp rax, [r12 + rt]
+                emit_disp32(code, off.gpr + rt * 8);
+            }
+            let taken = if sign_likely {
+                code.extend_from_slice(&[0x0F, if rt == 2 { 0x88 } else { 0x89 }]); // js / jns
+                code.extend_from_slice(&[0; 4]);
+                code.len() - 4
+            } else if primary == 20 {
+                emit_je_placeholder(code)
+            } else {
+                emit_jnz_placeholder(code)
+            };
+            let retired = cursor as u32 + 1;
+            let next = pc.wrapping_add(cursor as u64 * 4 + 8);
+            code.extend_from_slice(&[0x49, 0xFF, 0xC5]); // inc r13
+            if let Some(phys) = resolve_static_link_phys(pc, phys_address, next) {
+                code.extend_from_slice(&[0x4D, 0x39, 0xF5]); // cmp r13, r14
+                let due = emit_ja_placeholder(code);
+                code.extend_from_slice(&[0xE9, 0, 0, 0, 0]);
+                out_link_reqs[1] = Some((next, phys, retired, code.len() - 4));
+                link_return_pos[1] = code.len();
+                patch_rel32(code, due, link_return_pos[1]);
+            }
+            code.extend_from_slice(&[0x48, 0xB8]);
+            code.extend_from_slice(&next.to_le_bytes());
+            code.extend_from_slice(&[0x49, 0x89, 0x84, 0x24]);
+            emit_disp32(code, off.pc);
+            code.push(0xB8);
+            code.extend_from_slice(&(retired | FLAG_PC_DIRECT).to_le_bytes());
+            emit_jmp(code, &mut epilogue_jumps);
+            let taken_pos = code.len();
+            patch_rel32(code, taken, taken_pos);
+        }
+
         // Path A: Fused inline branch + inline ALU delay slot (zero C calls, branchless PC select).
+        // A likely branch reaching this point is taken. Static targets survive DCache scratch use.
+        let taken_likely = link_delay && likely && opcode as u16 != 0xffff;
+        let memory_slot = taken_likely || matches!(primary, 2 | 3)
+            || (conditional_slot && matches!(primary, 4..=7) && opcode as u16 != 0xffff);
         if !in_delay_slot
             && cursor + 1 < words.len()
-            && is_inline_branch(opcode, op)
-            && supported(words[cursor + 1]).is_some_and(BlockOp::is_inline)
+            && (taken_likely || is_inline_branch(opcode, op))
+            && (supported(words[cursor + 1]).is_some_and(BlockOp::is_inline)
+                || (link_delay && memory_slot && matches!(words[cursor + 1] >> 26, 35 | 43)))
         {
             let branch_pc = pc + cursor as u64 * 4;
             let delay_word = words[cursor + 1];
@@ -563,23 +640,43 @@ pub(super) fn emit_block(
             let retired_branch = (cursor + 1) as u32;
             let retired_done = (cursor + 2) as u32;
 
-            let target_kind =
-                emit_inline_branch_eval(code, op, opcode, branch_pc, delay_word, &off);
+            let target_kind = if taken_likely {
+                let delta = (opcode as i16 as i64 as u64) << 2;
+                InlineBranchTarget::Static(branch_pc.wrapping_add(4).wrapping_add(delta))
+            } else {
+                emit_inline_branch_eval(code, op, opcode, branch_pc, delay_word, &off)
+            };
 
             // Cycle + event check after branch (before delay slot).
             code.extend_from_slice(&[0x49, 0xFF, 0xC5]); // inc r13
             code.extend_from_slice(&[0x4D, 0x39, 0xF5]); // cmp r13, r14
             let branch_ev_patch = emit_ja_placeholder(code);
+            let mut delay_misses = [None; 8];
+            if delay_op.is_inline() {
+                // Execute inline ALU delay slot (uses only rax/rcx, preserving r8b/r9).
+                let mut no_cache = RunRegCache::empty();
+                emit_inline_op(code, delay_op, delay_word, &off, &mut no_cache);
+            } else {
+                // On a miss retire only the branch. The CPU loop executes the pending slot once.
+                // The cache probe uses r8. Save the condition before the slot can change its inputs.
+                if matches!(target_kind, InlineBranchTarget::Conditional { .. }) {
+                    code.extend_from_slice(&[0x4D, 0x89, 0xC2]); // mov r10, r8
+                }
+                delay_misses = emit_inline_dcache_mem(code, delay_word, &off);
+                if matches!(target_kind, InlineBranchTarget::Conditional { .. }) {
+                    code.extend_from_slice(&[0x4D, 0x89, 0xD0]); // mov r8, r10
+                }
+                if delay_op == BlockOp::Load {
+                    code.extend_from_slice(&[0x49, 0xFF, 0xC5]); // extra read cycle
+                }
+            }
             cold_stubs.push(ColdStub::InlineBranchEvent {
                 jcc_patch: branch_ev_patch,
+                delay_misses,
                 branch_pc,
                 kind: target_kind,
                 retired: retired_branch,
             });
-
-            // Execute inline ALU delay slot (uses only rax/rcx, preserving r8b/r9).
-            let mut no_cache = RunRegCache::empty();
-            emit_inline_op(code, delay_op, delay_word, &off, &mut no_cache);
 
             // Fast in-register self-loop backedge when branch targets `pc` (tight polling/memcpy/math loops)!
             if matches!(
@@ -776,19 +873,24 @@ pub(super) fn emit_block(
             }
         }
 
-        // Path C: Inline KSEG0 DCache hit fast-path for lb/lh/lw/lbu/lhu/lwu/sb/sh/sw/lwc1/swc1.
+        // Path C: Inline KSEG0 DCache hit fast-path for lb/lh/lw/lbu/lhu/lwu/ld/sb/sh/sw/sd/lwc1/swc1.
         if !in_delay_slot
             && matches!(
                 opcode >> 26,
-                32 | 33 | 35 | 36 | 37 | 39 | 40 | 41 | 43 | 49 | 57
+                32 | 33 | 35 | 36 | 37 | 39 | 40 | 41 | 43 | 49 | 55 | 57 | 63
             )
         {
-            let is_store = matches!(opcode >> 26, 40 | 41 | 43 | 57);
+            let is_store = matches!(opcode >> 26, 40 | 41 | 43 | 57 | 63);
             let retired = (cursor + 1) as u32;
             let jcc_patches = emit_inline_dcache_mem(code, opcode, &off);
 
-            // DCache hit adds 1 cache cycle + 1 retirement cycle = 2 cycles.
-            code.extend_from_slice(&[0x49, 0x83, 0xC5, 2]); // add r13, 2
+            // Load hit: 1 cache cycle per word read + 1 retirement cycle; store hit: retirement only.
+            let hit_cycles: u8 = match opcode >> 26 {
+                55 => 3,
+                40 | 41 | 43 | 57 | 63 => 1,
+                _ => 2,
+            };
+            code.extend_from_slice(&[0x49, 0x83, 0xC5, hit_cycles]); // add r13, hit_cycles
             code.extend_from_slice(&[0x4D, 0x39, 0xF5]); // cmp r13, r14
             let ev_patch = emit_ja_placeholder(code);
             cold_stubs.push(ColdStub::Event {
@@ -882,6 +984,32 @@ pub(super) fn emit_block(
             emit_call_arg(code, block_muldiv as *const () as usize as u64, opcode);
             emit_load_r13_r14(code, &off);
         } else {
+            // Delay-slot loads/stores: inline DCache hit, helper only on miss/fault (Path C is non-delay only).
+            let mut dcache_skip: Option<usize> = None;
+            if in_delay_slot
+                && matches!(
+                    opcode >> 26,
+                    32 | 33 | 35 | 36 | 37 | 39 | 40 | 41 | 43 | 49 | 55 | 57 | 63
+                )
+            {
+                let patches = emit_inline_dcache_mem(code, opcode, &off);
+                // Hit cost minus the shared retirement `inc r13` below (matches Path C).
+                let extra: u8 = match opcode >> 26 {
+                    55 => 2,
+                    40 | 41 | 43 | 57 | 63 => 0,
+                    _ => 1,
+                };
+                if extra != 0 {
+                    code.extend_from_slice(&[0x49, 0x83, 0xC5, extra]); // add r13, extra
+                }
+                code.push(0xE9);
+                dcache_skip = Some(code.len());
+                code.extend_from_slice(&0u32.to_le_bytes());
+                let slow = code.len();
+                for p in patches.into_iter().flatten() {
+                    patch_rel32(code, p, slow);
+                }
+            }
             emit_spill_r13(code, &off);
             emit_store_pc(code, &off, instruction_pc, instruction_phys);
             emit_call_arg(code, helper_for(op), opcode);
@@ -891,7 +1019,7 @@ pub(super) fn emit_block(
             emit_load_r13_r14(code, &off);
             code.extend_from_slice(&[0x84, 0xC0]); // test al, al
             let jnz_patch = emit_jnz_placeholder(code);
-            cold_stubs.push(if op == BlockOp::Store {
+            cold_stubs.push(if matches!(op, BlockOp::Store | BlockOp::Cache) {
                 ColdStub::StoreAbort {
                     jcc_patch: jnz_patch,
                     retired,
@@ -902,6 +1030,10 @@ pub(super) fn emit_block(
                     retired,
                 }
             });
+            if let Some(p) = dcache_skip {
+                let done = code.len();
+                patch_rel32(code, p, done);
+            }
         }
 
         code.extend_from_slice(&[0x49, 0xFF, 0xC5]); // inc r13
@@ -971,7 +1103,7 @@ pub(super) fn emit_block(
     ]);
 
     // Out-of-line cold stubs.
-    let mut epilogue_jumps = Vec::with_capacity(cold_stubs.len() * 2);
+    epilogue_jumps.reserve(cold_stubs.len() * 2);
     for stub in cold_stubs {
         match stub {
             ColdStub::Event { jcc_patch, ret_val } => {
@@ -1181,12 +1313,21 @@ pub(super) fn emit_block(
             }
             ColdStub::InlineBranchEvent {
                 jcc_patch,
+                delay_misses,
                 branch_pc,
                 kind,
                 retired,
             } => {
                 let pos = code.len();
-                patch_rel32(code, jcc_patch, pos);
+                for miss in delay_misses.into_iter().flatten() {
+                    patch_rel32(code, miss, pos);
+                }
+                if matches!(kind, InlineBranchTarget::Conditional { .. }) && delay_misses.iter().any(Option::is_some) {
+                    code.extend_from_slice(&[0x4D, 0x89, 0xD0]); // mov r8, r10
+                }
+                // An event before the slot already has the condition in r8.
+                let event_pos = code.len();
+                patch_rel32(code, jcc_patch, event_pos);
                 emit_spill_r13(code, &off);
                 // Prepare Win64 args: rcx=r12(Device*), rdx=branch_pc, r8=target, r9d=taken.
                 match kind {
@@ -1367,7 +1508,7 @@ fn emit_store_link(code: &mut Vec<u8>, reg: usize, link_pc: u64, gpr_offset: usi
     emit_disp32(code, gpr_offset + reg * 8);
 }
 
-fn emit_inline_dcache_mem(code: &mut Vec<u8>, opcode: u32, off: &Offsets) -> [Option<usize>; 4] {
+fn emit_inline_dcache_mem(code: &mut Vec<u8>, opcode: u32, off: &Offsets) -> [Option<usize>; 8] {
     let pri = opcode >> 26;
     let rs = ((opcode >> 21) & 0x1F) as usize;
     let rt = ((opcode >> 16) & 0x1F) as usize;
@@ -1389,21 +1530,61 @@ fn emit_inline_dcache_mem(code: &mut Vec<u8>, opcode: u32, off: &Offsets) -> [Op
         code.extend_from_slice(&imm_se32.to_le_bytes());
     }
 
-    // 2. Require cached KSEG0 + natural alignment.
-    let align_mask: u32 = match pri {
-        32 | 36 | 40 => 0xE000_0000,
-        33 | 37 | 41 => 0xE000_0001,
-        _ => 0xE000_0003,
+    // 2. Natural alignment, then cached KSEG0 or a cached TLB-mapped page (KUSEG/KSEG2/3).
+    let low_mask: u32 = match pri {
+        32 | 36 | 40 => 0,
+        33 | 37 | 41 => 1,
+        55 | 63 => 7,
+        _ => 3,
     };
-    code.extend_from_slice(&[0x89, 0xC1, 0x81, 0xE1]); // mov ecx, eax; and ecx, align_mask
-    code.extend_from_slice(&align_mask.to_le_bytes());
+    let patch_align = if low_mask != 0 {
+        code.push(0xA9); // test eax, low_mask
+        code.extend_from_slice(&low_mask.to_le_bytes());
+        Some(emit_jnz_placeholder(code))
+    } else {
+        None
+    };
+    code.extend_from_slice(&[0x49, 0x89, 0xC1]); // mov r9, rax (virtual address)
+    code.extend_from_slice(&[0x89, 0xC1, 0x81, 0xE1, 0x00, 0x00, 0x00, 0xE0]); // mov ecx, eax; and ecx, 0xE000_0000
     code.extend_from_slice(&[0x81, 0xF9, 0x00, 0x00, 0x00, 0x80]); // cmp ecx, 0x8000_0000
-    let patch_seg = emit_jnz_placeholder(code);
+    code.extend_from_slice(&[0x0F, 0x84]); // je kseg0
+    let je_kseg0 = code.len();
+    code.extend_from_slice(&[0; 4]);
+    code.extend_from_slice(&[0x81, 0xF9, 0x00, 0x00, 0x00, 0xA0]); // cmp ecx, 0xA000_0000
+    let patch_kseg1 = emit_je_placeholder(code);
+    // Sign-extended 32-bit address only (memory::translate_address's 0x9000... hack stays slow).
+    code.extend_from_slice(&[0x48, 0x63, 0xC8, 0x48, 0x39, 0xC1]); // movsxd rcx, eax; cmp rcx, rax
+    let patch_ext = emit_jnz_placeholder(code);
+    // Flat page table (tlb_flat.rs): entry = phys_page | 1 for cached mapped pages, 0 = slow path.
+    let flat_disp: u32 = if matches!(pri, 40 | 41 | 43 | 57 | 63) {
+        (super::tlb_flat::PAGES * 4) as u32
+    } else {
+        0
+    };
+    code.extend_from_slice(&[0x4D, 0x8B, 0x84, 0x24]); // mov r8, [r12 + tlb_flat.base]
+    emit_disp32(code, off.tlb_flat);
+    code.extend_from_slice(&[0x4D, 0x85, 0xC0]); // test r8, r8
+    let patch_tlb_tag = emit_je_placeholder(code);
+    code.extend_from_slice(&[
+        0x89, 0xC1, 0xC1, 0xE9, 0x0C, // mov ecx, eax; shr ecx, 12 (page)
+        0x41, 0x8B, 0x8C, 0x88, // mov ecx, [r8 + rcx*4 + flat_disp]
+    ]);
+    code.extend_from_slice(&flat_disp.to_le_bytes());
+    code.extend_from_slice(&[0x85, 0xC9]); // test ecx, ecx
+    let patch_tlb_uncached = emit_je_placeholder(code);
+    code.extend_from_slice(&[
+        0x81, 0xE1, 0x00, 0xF0, 0xFF, 0xFF, // and ecx, 0xFFFF_F000
+        0x25, 0xFF, 0x0F, 0x00, 0x00, // and eax, 0xFFF
+        0x09, 0xC8, // or eax, ecx
+        0xEB, 0x05, // jmp have_phys
+    ]);
+    let kseg0 = code.len();
+    code[je_kseg0..je_kseg0 + 4].copy_from_slice(&((kseg0 - je_kseg0 - 4) as i32).to_le_bytes());
 
-    // 3. phys = eax & 0x1FFF_FFFF; rdx = &device.memory.dcache[((phys >> 4) & 0x1FF)].
+    // 3. phys in eax; rdx = &device.memory.dcache[((virt >> 4) & 0x1FF)] (virtually indexed).
     code.extend_from_slice(&[
         0x25, 0xFF, 0xFF, 0xFF, 0x1F, // and eax, 0x1FFF_FFFF
-        0x89, 0xC1, // mov ecx, eax
+        0x44, 0x89, 0xC9, // have_phys: mov ecx, r9d
         0xC1, 0xE9, 0x04, // shr ecx, 4
         0x81, 0xE1, 0xFF, 0x01, 0x00, 0x00, // and ecx, 0x1FF
         0x69, 0xC9, // imul ecx, ecx, DCACHE_STRIDE
@@ -1432,6 +1613,7 @@ fn emit_inline_dcache_mem(code: &mut Vec<u8>, opcode: u32, off: &Offsets) -> [Op
     match pri {
         32 | 36 | 40 => code.extend_from_slice(&[0x83, 0xE0, 0x0F, 0x83, 0xF0, 0x03]), // (eax & 15) ^ 3
         33 | 37 | 41 => code.extend_from_slice(&[0x83, 0xE0, 0x0E, 0x83, 0xF0, 0x02]), // (eax & 14) ^ 2
+        55 | 63 => code.extend_from_slice(&[0x83, 0xE0, 0x08]),                        // eax & 8
         _ => code.extend_from_slice(&[0x83, 0xE0, 0x0C]),                              // eax & 12
     }
 
@@ -1484,6 +1666,29 @@ fn emit_inline_dcache_mem(code: &mut Vec<u8>, opcode: u32, off: &Offsets) -> [Op
             emit_disp32(code, DC_WORDS_OFF);
             emit_mark_dcache_dirty(code);
         }
+        55 if rt != 0 => {
+            // ld: high word at the lower address, low word at +4.
+            code.extend_from_slice(&[0x8B, 0x8C, 0x02]); // mov ecx, [rdx + rax + DC_WORDS_OFF]
+            emit_disp32(code, DC_WORDS_OFF);
+            code.extend_from_slice(&[0x8B, 0x84, 0x02]); // mov eax, [rdx + rax + DC_WORDS_OFF + 4]
+            emit_disp32(code, DC_WORDS_OFF + 4);
+            code.extend_from_slice(&[0x48, 0xC1, 0xE1, 0x20, 0x48, 0x09, 0xC8]); // shl rcx, 32; or rax, rcx
+            emit_store_gpr_mem(code, rt, off.gpr);
+        }
+        63 => {
+            if rt == 0 {
+                code.extend_from_slice(&[0x31, 0xC9]); // xor ecx, ecx
+            } else {
+                code.extend_from_slice(&[0x49, 0x8B, 0x8C, 0x24]); // mov rcx, [r12 + gpr[rt]]
+                emit_disp32(code, off.gpr + rt * 8);
+            }
+            code.extend_from_slice(&[0x89, 0x8C, 0x02]); // mov [rdx + rax + DC_WORDS_OFF + 4], ecx
+            emit_disp32(code, DC_WORDS_OFF + 4);
+            code.extend_from_slice(&[0x48, 0xC1, 0xE9, 0x20]); // shr rcx, 32
+            code.extend_from_slice(&[0x89, 0x8C, 0x02]); // mov [rdx + rax + DC_WORDS_OFF], ecx
+            emit_disp32(code, DC_WORDS_OFF);
+            emit_mark_dcache_dirty(code);
+        }
         49 => {
             code.extend_from_slice(&[0x8B, 0x84, 0x02]); // mov eax, [rdx + rax + DC_WORDS_OFF]
             emit_disp32(code, DC_WORDS_OFF);
@@ -1510,7 +1715,11 @@ fn emit_inline_dcache_mem(code: &mut Vec<u8>, opcode: u32, off: &Offsets) -> [Op
 
     [
         patch_cu1,
-        Some(patch_seg),
+        patch_align,
+        Some(patch_kseg1),
+        Some(patch_ext),
+        Some(patch_tlb_tag),
+        Some(patch_tlb_uncached),
         Some(patch_valid),
         Some(patch_tag),
     ]
@@ -1822,8 +2031,9 @@ fn emit_inline_op(
             } else {
                 emit_load_gpr32_se(code, rs, off.gpr, cache);
                 if imm_se32 != 0 {
-                    code.extend_from_slice(&[0x48, 0x05]);
+                    code.extend_from_slice(&[0x05]); // add eax, imm32
                     code.extend_from_slice(&imm_se32.to_le_bytes());
+                    code.extend_from_slice(&[0x48, 0x63, 0xC0]); // movsxd rax, eax
                 }
             }
             emit_store_gpr(code, rt, off.gpr, cache);
@@ -2376,6 +2586,7 @@ fn helper_for(op: BlockOp) -> u64 {
         BlockOp::Store => block_store,
         BlockOp::Cop0 => block_cop0,
         BlockOp::Cop1 => block_cop1,
+        BlockOp::Cache => block_cache,
         BlockOp::Jr => block_jr,
         BlockOp::Jalr => block_jalr,
         BlockOp::PrimaryBranch => block_primary_branch,
@@ -2437,6 +2648,7 @@ unsafe extern "system" fn block_load(device: *mut device::Device, opcode: u32) -
         55 => device::cpu_instructions::ld(device, opcode),
         _ => unreachable!(),
     }
+    super::tlb_flat::count_slow_mem(device, false);
     u8::from(device.cpu.branch_state.state == device::cpu::State::Exception)
 }
 
@@ -2462,6 +2674,7 @@ unsafe extern "system" fn block_store(device: *mut device::Device, opcode: u32) 
         63 => device::cpu_instructions::sd(device, opcode),
         _ => unreachable!(),
     }
+    super::tlb_flat::count_slow_mem(device, true);
 
     if device.cpu.branch_state.state == device::cpu::State::Exception {
         1
@@ -2481,6 +2694,17 @@ mod retroachievements {
     pub(super) fn is_hardcore_disallow_load() -> bool {
         crate::retroachievements::get_hardcore()
     }
+}
+
+// Exceptions return 1. I-cache ops (op & 3 == 0) also return 1 to end the chain cleanly,
+// so code invalidated by this CACHE is fetched again instead of running from this block.
+unsafe extern "system" fn block_cache(device: *mut device::Device, opcode: u32) -> u8 {
+    let device = unsafe { &mut *device };
+    device::cpu_instructions::cache(device, opcode);
+    u8::from(
+        device.cpu.branch_state.state == device::cpu::State::Exception
+            || (opcode >> 16) & 3 == 0,
+    )
 }
 
 unsafe extern "system" fn block_cop0(device: *mut device::Device, opcode: u32) -> u8 {

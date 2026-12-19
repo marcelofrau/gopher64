@@ -2,6 +2,7 @@
 #include <SDL3/SDL_vulkan.h>
 // UWP-PORT: CoreWindow Vulkan surface for Dozen WSI (D-07)
 #ifdef GOPHER64_UWP
+#include "../uwp/compat/video_timing.h"
 #include <SDL3/SDL_properties.h>
 #include <cstdio>
 extern "C" void gopher64_uwp_log_native(const char *message);
@@ -96,7 +97,12 @@ uint32_t SDL_WSIPlatform::get_surface_height() {
 
 bool SDL_WSIPlatform::alive(Vulkan::WSI &wsi) { return true; }
 
-void SDL_WSIPlatform::poll_input() { SDL_PumpEvents(); }
+void SDL_WSIPlatform::poll_input() {
+#ifdef GOPHER64_UWP // UWP-PORT: isolate SDL input time inside WSI begin_frame (D-33).
+  G64Video::BeginInterval timer(G64Video::current.input);
+#endif
+  SDL_PumpEvents();
+}
 
 void SDL_WSIPlatform::poll_input_async(Granite::InputTrackerHandler *handler) {}
 

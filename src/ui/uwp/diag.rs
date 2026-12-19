@@ -1,4 +1,5 @@
 // UWP-PORT: diagnostics counters & L1D-resident RDRAM dirty-page bitset shared with native (D-07).
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static VI_PULSES: AtomicU64 = AtomicU64::new(0);
@@ -12,6 +13,28 @@ static PACE_CALLS: AtomicU64 = AtomicU64::new(0);
 const RSP_SAMPLE_SHIFT: u32 = 6;
 const RSP_SAMPLE_MASK: u64 = (1 << RSP_SAMPLE_SHIFT) - 1;
 
+thread_local! {
+    // Only subtract RDP intervals from the exact burst that was sampled.
+    static NESTED_RDP_NS: Cell<Option<u64>> = const { Cell::new(None) };
+    static FRAME_RSP_NS: Cell<u64> = const { Cell::new(0) };
+    static FRAME_RSP_CALLS: Cell<u64> = const { Cell::new(0) };
+    static FRAME_PACE_NS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_record_nested_rdp(ns: u64) -> bool {
+    let Some(previous) = NESTED_RDP_NS.get() else { return false };
+    NESTED_RDP_NS.set(Some(previous.saturating_add(ns)));
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn g64_uwp_take_frame_timing(out: *mut u64) {
+    let values = [FRAME_RSP_NS.take(), FRAME_RSP_CALLS.take(), FRAME_PACE_NS.take()];
+    // SAFETY: the emulator-thread heartbeat supplies three writable u64s.
+    unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()) };
+}
+
 pub struct RspTimingScope {
     started: Option<std::time::Instant>,
 }
@@ -19,13 +42,12 @@ pub struct RspTimingScope {
 impl Drop for RspTimingScope {
     #[inline]
     fn drop(&mut self) {
+        let nested = NESTED_RDP_NS.take().unwrap_or_default();
         if let Some(started) = self.started {
-            let scaled_ns = started
-                .elapsed()
-                .as_nanos()
-                .saturating_mul(1u128 << RSP_SAMPLE_SHIFT)
-                .min(u128::from(u64::MAX)) as u64;
-            RSP_WALL_NS.fetch_add(scaled_ns, Ordering::Relaxed);
+            let ns = started.elapsed().as_nanos().min(u128::from(u64::MAX >> RSP_SAMPLE_SHIFT)) as u64;
+            RSP_WALL_NS.fetch_add(ns << RSP_SAMPLE_SHIFT, Ordering::Relaxed);
+            let exclusive = ns.saturating_sub(nested) << RSP_SAMPLE_SHIFT;
+            FRAME_RSP_NS.set(FRAME_RSP_NS.get().saturating_add(exclusive));
         }
     }
 }
@@ -33,6 +55,8 @@ impl Drop for RspTimingScope {
 #[inline]
 pub fn begin_rsp_scope() -> RspTimingScope {
     let call_idx = RSP_CALLS.fetch_add(1, Ordering::Relaxed);
+    FRAME_RSP_CALLS.set(FRAME_RSP_CALLS.get() + 1);
+    NESTED_RDP_NS.set(Some(0));
     RspTimingScope {
         started: ((call_idx & RSP_SAMPLE_MASK) == 0).then(std::time::Instant::now),
     }
@@ -40,6 +64,7 @@ pub fn begin_rsp_scope() -> RspTimingScope {
 
 #[inline]
 pub fn record_pace_wall_ns(duration: std::time::Duration) {
+    FRAME_PACE_NS.set(FRAME_PACE_NS.get() + duration.as_nanos() as u64);
     PACE_WALL_NS.fetch_add(
         duration.as_nanos().min(u128::from(u64::MAX)) as u64,
         Ordering::Relaxed,

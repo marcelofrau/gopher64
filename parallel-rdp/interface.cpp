@@ -18,6 +18,8 @@
 #include "../uwp/compat/g64_d3d12_feature_log.h"
 #include "../uwp/compat/rdp_environment.h"
 #include "../uwp/compat/g64_diag.h"
+#include "../uwp/compat/rdp_batch.h"
+#include "../uwp/compat/video_timing.h"
 #include "../uwp/compat/g64_sharp_bilinear_spirv.h"
 #include "thread_id.hpp"
 extern "C" PFN_vkGetInstanceProcAddr g64_uwp_dozen_loader();
@@ -979,11 +981,13 @@ static void render_frame(Vulkan::Device &device) {
 #ifdef GOPHER64_UWP
   g64_uwp_vi_probe(*processor, options, gfx_info.RDRAM, gfx_info.RDRAM_SIZE);
   const uint64_t t_scanout = g64_uwp_qpc_now();
+  G64Video::stage = G64Video::Scanout;
 #endif
   Vulkan::ImageHandle image = processor->scanout(options);
 // UWP-PORT: blit a copy-written image; the Xbox mis-samples the RTV-written VI output (D-07)
 #ifdef GOPHER64_UWP
   g64_uwp_perf_add_scanout(t_scanout);
+  G64Video::stage = G64Video::Other;
   image = g64_uwp_present_copy(device, image);
 #endif
 
@@ -1170,6 +1174,8 @@ void rdp_update_screen() {
 // UWP-PORT: Dozen WSI integration and native logging (D-07)
 #ifdef GOPHER64_UWP
     const bool touched = wsi->get_device().swapchain_touched();
+    // UWP-PORT: attribute Vulkan waits to WSI end and begin independently (D-07).
+    G64Video::Scope wsi_scope(G64Video::End);
     const uint64_t t_end = g64_uwp_qpc_now();
     if (!wsi->end_frame()) {
       gopher64_uwp_log_native("Dozen: WSI end_frame failed");
@@ -1182,6 +1188,7 @@ void rdp_update_screen() {
       gopher64_uwp_log_native("Dozen: first touched swapchain frame completed end_frame");
     }
     g64_uwp_heartbeat_frame();
+    G64Video::stage = G64Video::Begin;
     const uint64_t t_begin = g64_uwp_qpc_now();
     if (!wsi->begin_frame()) {
       gopher64_uwp_log_native("Dozen: WSI begin_frame failed");
@@ -1215,6 +1222,10 @@ CALL_BACK rdp_check_callback() {
 }
 
 void rdp_check_rdram(uint32_t address, uint32_t length, bool write) {
+#ifdef GOPHER64_UWP // UWP-PORT: skip checks when the renderer is inactive (D-30).
+  if (!processor)
+    return;
+#endif
   uint64_t completed = processor->get_completed_timeline();
   // fast path: everything the RDP has touched is already done
   if (rdram_tracker.max_stamp() <= completed)
@@ -1223,12 +1234,13 @@ void rdp_check_rdram(uint32_t address, uint32_t length, bool write) {
   uint64_t stamp = rdram_tracker.conflict(address, length, write);
   if (stamp <= completed)
     return;
+#ifdef GOPHER64_UWP
+  // UWP-PORT: single-threaded timeline submission is part of the RDRAM stall (D-07).
+  const uint64_t t_sync = g64_uwp_qpc_now();
+#endif
   // Signal the queued commands if they haven't been submitted yet.
   if (stamp > processor->get_timeline_value())
     processor->signal_timeline();
-#ifdef GOPHER64_UWP
-  const uint64_t t_sync = g64_uwp_qpc_now();
-#endif
   processor->wait_for_timeline(stamp);
 #ifdef GOPHER64_UWP
   g64_uwp_perf_add_rdp_sync(t_sync);
@@ -1423,6 +1435,10 @@ uint64_t rdp_process_commands(uint64_t now) {
     uint64_t t0 = g64_uwp_qpc_now();
     ~G64RdpCmdScope() { g64_uwp_perf_add_rdp_cmd(t0); }
   } g64_rdp_cmd_scope;
+  // UWP-PORT: count 64-bit inputs separately from command batches (D-07).
+  G64Video::Scope batch_scope(G64Video::Commands);
+  G64Video::current.words += length;
+  G64Video::current.single += length == 1;
 #endif
 
   uint32_t offset = DP_CURRENT;
@@ -1440,6 +1456,11 @@ uint64_t rdp_process_commands(uint64_t now) {
     if (DP_END > 0x7ffffff || DP_CURRENT > 0x7ffffff) {
       return interrupt_timer;
     } else {
+#ifdef GOPHER64_UWP
+      // UWP-PORT: copy contiguous command pairs without changing wrapped reads (D-07).
+      if (!g64_copy_rdp_batch(rdp_device.cmd_data, rdp_device.cmd_ptr, gfx_info.RDRAM,
+                              gfx_info.RDRAM_SIZE, offset, length))
+#endif
       do {
         offset &= (gfx_info.RDRAM_SIZE - 1) & ~uint32_t(7);
         rdp_device.cmd_data[2 * rdp_device.cmd_ptr + 0] =

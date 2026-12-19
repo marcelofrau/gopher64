@@ -537,6 +537,9 @@ impl Device {
                     tlb_lut_r: rustc_hash::FxHashMap::default(),
                     tlb_cache_r: tlb::TlbCache::default(),
                     tlb_cache_w: tlb::TlbCache::default(),
+                    // UWP-PORT: flat page-table mirror for the x86_64 dynarec (D-30).
+                    #[cfg(any(target_vendor = "uwp", all(test, not(target_os = "android"))))]
+                    tlb_flat: tlb::TlbFlat::default(),
                     tlb_entries: [tlb::TlbEntry {
                         mask: 0,
                         vpn2: 0,

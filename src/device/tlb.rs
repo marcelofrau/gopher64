@@ -1,4 +1,9 @@
 use crate::device;
+// UWP-PORT: flat page-table mirror for the x86_64 dynarec (D-30).
+#[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]
+pub use crate::ui::dynarec_tests::tlb_flat::TlbFlat;
+#[cfg(target_vendor = "uwp")]
+pub use crate::ui::uwp::dynarec::tlb_flat::TlbFlat;
 
 #[derive(Copy, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TlbLut {
@@ -201,6 +206,11 @@ fn tlb_unmap(device: &mut device::Device, index: u64) {
             }
         }
     }
+    // UWP-PORT: keep the dynarec's flat page table in step with the TLB maps (D-30).
+    #[cfg(target_vendor = "uwp")]
+    crate::ui::uwp::dynarec::tlb_flat::sync_entry(device, index);
+    #[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]
+    crate::ui::dynarec_tests::tlb_flat::sync_entry(device, index);
 }
 
 fn tlb_map(device: &mut device::Device, index: u64) {
@@ -268,6 +278,11 @@ fn tlb_map(device: &mut device::Device, index: u64) {
             }
         }
     }
+    // UWP-PORT: keep the dynarec's flat page table in step with the TLB maps (D-30).
+    #[cfg(target_vendor = "uwp")]
+    crate::ui::uwp::dynarec::tlb_flat::sync_entry(device, index);
+    #[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]
+    crate::ui::dynarec_tests::tlb_flat::sync_entry(device, index);
 }
 
 pub fn get_physical_address(

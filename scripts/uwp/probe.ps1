@@ -120,17 +120,51 @@ switch ($Action) {
             [pscustomobject]@{ stage = 'cpu/pacing';  avg_ms = $pf.other_ms.avg; p50_ms = $pf.other_ms.p50; p95_ms = $pf.other_ms.p95; max_ms = $pf.other_ms.max }
         )
         $rows | Format-Table -AutoSize
+        if ($pf.video_avg) {
+            $v = $pf.video_avg
+            $mode = switch ($v.swapchain_mode) { 0 {'IMMEDIATE'} 1 {'MAILBOX'} 2 {'FIFO'} 3 {'FIFO_RELAXED'} default {'unknown'} }
+            Write-Host ("RDP: {0} words64/batch, {1} single-word batches/frame" -f $v.batch_words64, $v.single_word_batches)
+            if ($null -ne $v.cmd_submit_ms) {
+                Write-Host ("Inside RDP commands: {0} Granite submissions/frame, {1}ms/frame" -f `
+                    $v.cmd_submissions, $v.cmd_submit_ms)
+            }
+            Write-Host ("Vulkan waits inside stages (ms/frame): cmd={0} scanout={1} begin={2} end={3}" -f `
+                $v.cmd_wait_ms, $v.scanout_wait_ms, $v.begin_wait_ms, $v.end_wait_ms)
+            Write-Host ("WSI: mode={0} begin={1}ms (acquire={2}ms) end={3}ms (queue_present={4}ms)" -f `
+                $mode, $v.begin_ms, $v.acquire_ms, $v.end_ms, $v.queue_present_ms)
+            if ($null -ne $v.context_ms) {
+                $rest = $v.begin_ms - $v.context_ms - $v.acquire_ms - $v.input_ms
+                Write-Host ("Begin: context={0}ms (includes recycle={1}ms) input={2}ms other={3:F4}ms" -f `
+                    $v.context_ms, $v.recycle_ms, $v.input_ms, $rest)
+            }
+            Write-Host ("Scanout: images={0} create+bind={1}ms" -f $v.scanout_images, $v.create_bind_ms)
+            if ($null -ne $v.reused_images) { Write-Host ("VI images reused/frame: {0}" -f $v.reused_images) }
+            if ($null -ne $v.pools_ms) {
+                if ($null -ne $v.command_pools_ms) {
+                    Write-Host ("Pools (ms): command={0} query={1} bookkeeping={2:F4} indirect dispatches/frame={3}" -f `
+                        $v.command_pools_ms, $v.query_pools_ms, ($v.pools_ms - $v.command_pools_ms - $v.query_pools_ms), $v.dispatch_indirect)
+                }
+                $remaining = $v.recycle_ms - $v.pools_ms - $v.views_ms - $v.destroy_images_ms - $v.free_memory_ms
+                Write-Host ("Recycle (ms): pools={0} views+framebuffers={1} images={2} memory={3} other={4:F4}" -f `
+                    $v.pools_ms, $v.views_ms, $v.destroy_images_ms, $v.free_memory_ms, $remaining)
+            }
+        }
         if ($pf.timing) {
             $t = $pf.timing
-            $nf = [math]::Max(1, [int]$pf.window_samples)
-            $rspPerF = [math]::Round($t.rsp_ms / $nf, 2)
-            $pacePerF = [math]::Round($t.pace_ms / $nf, 2)
-            $vrEstPerF = [math]::Round([math]::Max(0.0, $pf.other_ms.avg - $rspPerF - $pacePerF), 2)
             $insPerBlk = if ($t.dynarec_block_calls -gt 0) { [math]::Round($t.dynarec_native_calls / [double]$t.dynarec_block_calls, 2) } else { 0 }
             $blkPerLoop = if ($t.dynarec_superloop_entries -gt 0) { [math]::Round($t.dynarec_block_calls / [double]$t.dynarec_superloop_entries, 2) } else { 0 }
             Write-Host ("=== CPU / RSP / DYNAREC (dynarec={0}) ===" -f $st.core.dynarec_enabled)
-            Write-Host ("split_est/frame: vr4300~={0}ms rsp={1}ms ({2} calls/f) pace={3}ms" -f `
-                $vrEstPerF, $rspPerF, [math]::Round($t.rsp_calls / $nf, 0), $pacePerF)
+            $w = $pf.window_avg
+            if ($w -and $pf.window_samples -gt 0) {
+                # other_ms already excludes all timed RDP commands and waits.
+                $residual = $pf.other_ms.avg - $w.rsp_exclusive_ms - $w.pace_ms
+                Write-Host ("window/frame: cpu+unmeasured~={0:F2}ms rsp_exclusive~={1:F2}ms ({2:F0} calls/f) pace={3:F2}ms" -f `
+                    $residual, $w.rsp_exclusive_ms, $w.rsp_calls, $w.pace_ms)
+                Write-Host ("RDP inside RSP (included in RDP totals): cmd={0:F3}ms sync={1:F3}ms" -f `
+                    $w.rsp_rdp_cmd_ms, $w.rsp_rdp_sync_ms)
+            } else {
+                Write-Host ("Timing totals since reset: rsp_inclusive~={0}ms pace={1}ms" -f $t.rsp_ms, $t.pace_ms)
+            }
             Write-Host ("dynarec: native_insns={0} blocks={1} ({2} ins/blk, {3} blk/chain) compiles={4} cached={5} arena={6}KB flushes={7} rx2rw={8} miss_exits={9}" -f `
                 $t.dynarec_native_calls, $t.dynarec_block_calls, $insPerBlk, $blkPerLoop, `
                 $t.dynarec_compiled_blocks, $t.dynarec_cached_blocks, $t.dynarec_arena_kb, `

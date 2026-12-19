@@ -3,9 +3,11 @@
 // 09-risks.md R-02, 23-xbox-visual-distortion-plan.md). (D-07)
 #define NOMINMAX
 #include "g64_diag.h"
+#include "video_timing.h"
 #include "g64_probe_shaders.h"
 
 #include "device.hpp"
+#include "vi_cache.h"
 #include "rdp_device.hpp"
 
 #include <windows.h>
@@ -29,6 +31,8 @@ extern "C" void gopher64_uwp_log_native(const char *message);
 extern "C" uint64_t g64_uwp_vi_pulses();
 extern "C" uint64_t g64_uwp_rsp_timing();
 extern "C" uint64_t g64_uwp_rsp_calls();
+extern "C" bool g64_uwp_record_nested_rdp(uint64_t ns);
+extern "C" void g64_uwp_take_frame_timing(uint64_t *out);
 extern "C" uint64_t g64_uwp_pace_timing();
 extern "C" uint64_t g64_uwp_pace_calls();
 extern "C" void g64_uwp_reset_timing();
@@ -42,6 +46,7 @@ extern "C" uint64_t g64_uwp_dynarec_superloop_entries();
 extern "C" uint64_t g64_uwp_dynarec_miss_exits();
 extern "C" size_t g64_uwp_event_timing(uint64_t *ns, uint64_t *calls, size_t cap);
 extern "C" void g64_uwp_rsp_jit_counters(uint64_t *out);
+extern "C" void g64_uwp_cpu_jit_counters(uint64_t *out);
 extern "C" uint64_t g64_uwp_dynarec_cached_blocks();
 extern "C" uint64_t g64_uwp_dynarec_arena_kb();
 extern "C" uint64_t g64_uwp_dynarec_arena_flushes();
@@ -71,12 +76,19 @@ int last_r02_result = -1; // -1=untested, 0=fail, 1=ok
 
 // Rolling per-frame QPC telemetry for /perf and /status (zero heap allocs on hot path).
 struct PerfFrameSample {
+  G64Video::Sample video{};
+  int present_mode = -1;
   double frame_ms = 0.0;
   double scanout_ms = 0.0;
   double blit_ms = 0.0;
   double present_ms = 0.0;
   double rdp_cmd_ms = 0.0;
   double rdp_sync_ms = 0.0;
+  double rsp_exclusive_ms = 0.0;
+  double rsp_rdp_cmd_ms = 0.0;
+  double rsp_rdp_sync_ms = 0.0;
+  double pace_ms = 0.0;
+  uint64_t rsp_calls = 0;
   uint32_t rdp_cmds = 0;
   uint32_t rdp_syncs = 0;
 };
@@ -94,6 +106,7 @@ uint64_t cur_blit_qpc = 0;
 uint64_t cur_present_qpc = 0;
 uint64_t cur_rdp_cmd_qpc = 0;
 uint64_t cur_rdp_sync_qpc = 0;
+uint64_t cur_rsp_cmd_qpc = 0, cur_rsp_sync_qpc = 0;
 uint32_t cur_rdp_cmds = 0;
 uint32_t cur_rdp_syncs = 0;
 
@@ -200,14 +213,23 @@ void g64_uwp_heartbeat_frame() {
   // Called only from the emulator thread (rdp_update_screen).
   const uint64_t now = GetTickCount64();
   const uint64_t now_qpc = g64_uwp_qpc_now();
+  uint64_t timing[3] = {};
+  g64_uwp_take_frame_timing(timing);
   if (cur_frame_start_qpc != 0 && now_qpc >= cur_frame_start_qpc) {
     PerfFrameSample sample{};
+    sample.video = G64Video::current;
+    sample.present_mode = G64Video::present_mode;
     sample.frame_ms = qpc_ticks_to_ms(now_qpc - cur_frame_start_qpc);
     sample.scanout_ms = qpc_ticks_to_ms(cur_scanout_qpc);
     sample.blit_ms = qpc_ticks_to_ms(cur_blit_qpc);
     sample.present_ms = qpc_ticks_to_ms(cur_present_qpc);
     sample.rdp_cmd_ms = qpc_ticks_to_ms(cur_rdp_cmd_qpc);
     sample.rdp_sync_ms = qpc_ticks_to_ms(cur_rdp_sync_qpc);
+    sample.rsp_exclusive_ms = double(timing[0]) / 1e6;
+    sample.rsp_calls = timing[1];
+    sample.pace_ms = double(timing[2]) / 1e6;
+    sample.rsp_rdp_cmd_ms = qpc_ticks_to_ms(cur_rsp_cmd_qpc);
+    sample.rsp_rdp_sync_ms = qpc_ticks_to_ms(cur_rsp_sync_qpc);
     sample.rdp_cmds = cur_rdp_cmds;
     sample.rdp_syncs = cur_rdp_syncs;
     std::lock_guard<std::mutex> lock(probe_state_mutex);
@@ -219,6 +241,8 @@ void g64_uwp_heartbeat_frame() {
     if (sample.frame_ms > 33.33) ++perf_total_slow_gt33;
   }
   cur_frame_start_qpc = now_qpc;
+  G64Video::current = {};
+  cur_rsp_cmd_qpc = cur_rsp_sync_qpc = 0;
   cur_scanout_qpc = cur_blit_qpc = cur_present_qpc = cur_rdp_cmd_qpc = cur_rdp_sync_qpc = 0;
   cur_rdp_cmds = cur_rdp_syncs = 0;
 
@@ -290,6 +314,7 @@ void g64_uwp_watchdog_start() {
 }
 
 void g64_uwp_watchdog_stop() {
+  G64Video::vi_cache = {};
   cached_pattern.reset();
   cached_pattern_w = cached_pattern_h = 0;
   if (!watchdog_running.exchange(false)) return;
@@ -1163,18 +1188,31 @@ void g64_uwp_perf_add_blit(uint64_t start_qpc) {
 
 void g64_uwp_perf_add_present(uint64_t start_qpc) {
   const uint64_t end = g64_uwp_qpc_now();
-  if (end >= start_qpc) cur_present_qpc += (end - start_qpc);
+  if (end < start_qpc) return;
+  cur_present_qpc += end - start_qpc;
+  if (G64Video::stage == G64Video::Begin) {
+    G64Video::current.begin += end - start_qpc;
+    // WSI begin_frame has waited for this frame context's previous submissions.
+    G64Video::vi_cache.used = 0;
+  }
+  if (G64Video::stage == G64Video::End) G64Video::current.end += end - start_qpc;
+}
+
+static void add_rdp_interval(uint64_t start_qpc, uint64_t &total, uint64_t &nested) {
+  const uint64_t end = g64_uwp_qpc_now();
+  if (end < start_qpc) return;
+  const uint64_t ticks = end - start_qpc;
+  total += ticks;
+  if (g64_uwp_record_nested_rdp(uint64_t(qpc_ticks_to_ms(ticks) * 1e6 + 0.5))) nested += ticks;
 }
 
 void g64_uwp_perf_add_rdp_cmd(uint64_t start_qpc) {
-  const uint64_t end = g64_uwp_qpc_now();
-  if (end >= start_qpc) cur_rdp_cmd_qpc += (end - start_qpc);
+  add_rdp_interval(start_qpc, cur_rdp_cmd_qpc, cur_rsp_cmd_qpc);
   ++cur_rdp_cmds;
 }
 
 void g64_uwp_perf_add_rdp_sync(uint64_t start_qpc) {
-  const uint64_t end = g64_uwp_qpc_now();
-  if (end >= start_qpc) cur_rdp_sync_qpc += (end - start_qpc);
+  add_rdp_interval(start_qpc, cur_rdp_sync_qpc, cur_rsp_sync_qpc);
   ++cur_rdp_syncs;
 }
 
@@ -1418,6 +1456,9 @@ int g64_uwp_probe_get_status(char *out, int cap) {
 
 int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
   if (!out || cap <= 0) return -1;
+  G64Video::Sample video{};
+  int present_mode = -1;
+  double rsp_only = 0, rsp_cmd = 0, rsp_sync = 0, pace = 0, calls = 0;
   double f_vals[kPerfWindow], s_vals[kPerfWindow], b_vals[kPerfWindow], p_vals[kPerfWindow],
          c_vals[kPerfWindow], y_vals[kPerfWindow], o_vals[kPerfWindow];
   size_t n_samples = 0;
@@ -1430,6 +1471,7 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
     total_frames = perf_total_frames;
     total_gt20 = perf_total_slow_gt20;
     total_gt33 = perf_total_slow_gt33;
+    if (n_samples) present_mode = perf_ring[(perf_head + kPerfWindow - 1) % kPerfWindow].present_mode;
     for (size_t i = 0; i < n_samples; ++i) {
       const PerfFrameSample &s = perf_ring[i];
       f_vals[i] = s.frame_ms;
@@ -1442,6 +1484,33 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       o_vals[i] = std::max(0.0, s.frame_ms - accounted);
       cmds_sum += double(s.rdp_cmds);
       syncs_sum += double(s.rdp_syncs);
+      rsp_only += s.rsp_exclusive_ms;
+      rsp_cmd += s.rsp_rdp_cmd_ms;
+      rsp_sync += s.rsp_rdp_sync_ms;
+      pace += s.pace_ms;
+      calls += double(s.rsp_calls);
+      for (size_t j = 0; j < std::size(video.waits); ++j) video.waits[j] += s.video.waits[j];
+      video.begin += s.video.begin;
+      video.context += s.video.context;
+      video.recycle += s.video.recycle;
+      video.pools += s.video.pools;
+      video.command_pools += s.video.command_pools;
+      video.query_pools += s.video.query_pools;
+      video.indirect += s.video.indirect;
+      video.views += s.video.views;
+      video.images_freed += s.video.images_freed;
+      video.memory += s.video.memory;
+      video.cmd_submit += s.video.cmd_submit;
+      video.cmd_submissions += s.video.cmd_submissions;
+      video.input += s.video.input;
+      video.end += s.video.end;
+      video.acquire += s.video.acquire;
+      video.present += s.video.present;
+      video.images += s.video.images;
+      video.reused += s.video.reused;
+      video.image_ticks += s.video.image_ticks;
+      video.words += s.video.words;
+      video.single += s.video.single;
       if (s.frame_ms > 20.0) ++slow20;
       if (s.frame_ms > 33.33) ++slow33;
     }
@@ -1474,6 +1543,8 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
   const uint64_t dynarec_arena_flushes = g64_uwp_dynarec_arena_flushes();
   const uint64_t dynarec_rx_to_rw = g64_uwp_dynarec_rx_to_rw();
   const double rsp_ms = double(rsp_ns) / 1000000.0;
+  const double frames = n_samples ? double(n_samples) : 1.0;
+  const auto avg_ms = [frames](uint64_t ticks) { return qpc_ticks_to_ms(ticks) / frames; };
   const double pace_ms = double(pace_ns) / 1000000.0;
 
   static const char *const kEventNames[] = {"none", "ai", "si", "vi_field", "pi", "dp", "sp", "int",
@@ -1481,7 +1552,7 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
                                             "update_screen"};
   uint64_t ev_ns[16] = {}, ev_calls[16] = {};
   const size_t ev_n = g64_uwp_event_timing(ev_ns, ev_calls, 16);
-  char events[1024];
+  char events[1536];
   int ev_len = std::snprintf(events, sizeof(events), "{");
   for (size_t i = 0; i < ev_n && ev_len > 0 && ev_len < int(sizeof(events)); ++i) {
     if (ev_calls[i] == 0) {
@@ -1491,12 +1562,21 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
                             ev_len > 1 ? "," : "", kEventNames[i], double(ev_ns[i]) / 1000000.0,
                             (unsigned long long)ev_calls[i]);
   }
-  if (ev_len > 0 && ev_len < int(sizeof(events)) - 64) {
-    uint64_t rj[5] = {};
+  if (ev_len > 0 && ev_len < int(sizeof(events)) - 384) {
+    // rsp_jit: [runs, compiles, imem_epoch, interp_steps, rcp_cycles, tsc_total, tsc_native, enters, table_resets]
+    uint64_t rj[9] = {};
     g64_uwp_rsp_jit_counters(rj);
-    std::snprintf(events + ev_len, sizeof(events) - size_t(ev_len), ",\"rsp_jit\":[%llu,%llu,%llu,%llu,%llu]}",
+    // cpu_jit: [tlb_writes, flat_rebuilds, slow_loads, slow_stores, slow_exceptions, tlb_exceptions]
+    uint64_t cj[6] = {};
+    g64_uwp_cpu_jit_counters(cj);
+    std::snprintf(events + ev_len, sizeof(events) - size_t(ev_len),
+                  "%s\"rsp_jit\":[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu],\"cpu_jit\":[%llu,%llu,%llu,%llu,%llu,%llu]}",
+                  ev_len > 1 ? "," : "",
                   (unsigned long long)rj[0], (unsigned long long)rj[1], (unsigned long long)rj[2],
-                  (unsigned long long)rj[3], (unsigned long long)rj[4]);
+                  (unsigned long long)rj[3], (unsigned long long)rj[4], (unsigned long long)rj[5],
+                  (unsigned long long)rj[6], (unsigned long long)rj[7], (unsigned long long)rj[8], (unsigned long long)cj[0],
+                  (unsigned long long)cj[1], (unsigned long long)cj[2], (unsigned long long)cj[3],
+                  (unsigned long long)cj[4], (unsigned long long)cj[5]);
   } else {
     std::snprintf(events, sizeof(events), "{}");
   }
@@ -1519,6 +1599,17 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       "\"slow_gt20_total\":%llu,\"slow_gt33_total\":%llu,"
       "\"rdp_cmds_per_frame_avg\":%.1f,\"rdp_syncs_per_frame_avg\":%.1f,"
       "\"dominant_stage\":\"%s\","
+      "\"video_avg\":{\"batch_words64\":%.2f,\"single_word_batches\":%.2f,\"swapchain_mode\":%d,"
+      "\"cmd_wait_ms\":%.4f,\"scanout_wait_ms\":%.4f,\"begin_wait_ms\":%.4f,\"end_wait_ms\":%.4f,"
+      "\"begin_ms\":%.4f,\"end_ms\":%.4f,"
+      "\"context_ms\":%.4f,\"recycle_ms\":%.4f,\"input_ms\":%.4f,"
+      "\"pools_ms\":%.4f,\"views_ms\":%.4f,\"destroy_images_ms\":%.4f,\"free_memory_ms\":%.4f,"
+      "\"cmd_submit_ms\":%.4f,\"cmd_submissions\":%.2f,"
+      "\"command_pools_ms\":%.4f,\"query_pools_ms\":%.4f,\"dispatch_indirect\":%.2f,"
+      "\"acquire_ms\":%.4f,\"queue_present_ms\":%.4f,\"scanout_images\":%.2f,\"create_bind_ms\":%.4f,"
+      "\"reused_images\":%.2f},"
+      "\"window_avg\":{\"rsp_exclusive_ms\":%.4f,\"rsp_rdp_cmd_ms\":%.4f,\"rsp_rdp_sync_ms\":%.4f,"
+      "\"pace_ms\":%.4f,\"rsp_calls\":%.1f},"
       "\"timing\":{\"rsp_ms\":%.3f,\"rsp_calls\":%llu,\"pace_ms\":%.3f,\"pace_calls\":%llu,"
       "\"dynarec_native_calls\":%llu,\"dynarec_fallback_calls\":%llu,\"dynarec_block_calls\":%llu,\"dynarec_compiled_blocks\":%llu,"
       "\"dynarec_superloop_entries\":%llu,\"dynarec_miss_exits\":%llu,\"dynarec_cached_blocks\":%llu,"
@@ -1534,6 +1625,17 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       n_samples, kPerfWindow, (unsigned long long)total_frames, slow20, slow33,
       (unsigned long long)total_gt20, (unsigned long long)total_gt33,
       avg_cmds, avg_syncs, dominant,
+      cmds_sum ? double(video.words) / cmds_sum : 0.0, double(video.single) / frames, present_mode,
+      avg_ms(video.waits[G64Video::Commands]), avg_ms(video.waits[G64Video::Scanout]),
+      avg_ms(video.waits[G64Video::Begin]), avg_ms(video.waits[G64Video::End]),
+      avg_ms(video.begin), avg_ms(video.end),
+      avg_ms(video.context), avg_ms(video.recycle), avg_ms(video.input),
+      avg_ms(video.pools), avg_ms(video.views), avg_ms(video.images_freed), avg_ms(video.memory),
+      avg_ms(video.cmd_submit), double(video.cmd_submissions) / frames,
+      avg_ms(video.command_pools), avg_ms(video.query_pools), double(video.indirect) / frames,
+      avg_ms(video.acquire), avg_ms(video.present), double(video.images) / frames, avg_ms(video.image_ticks),
+      double(video.reused) / frames,
+      rsp_only / frames, rsp_cmd / frames, rsp_sync / frames, pace / frames, calls / frames,
       rsp_ms, (unsigned long long)rsp_calls, pace_ms, (unsigned long long)pace_calls,
       (unsigned long long)dynarec_native_calls, (unsigned long long)dynarec_fallback_calls,
       (unsigned long long)dynarec_block_calls, (unsigned long long)dynarec_compiled_blocks,

@@ -89,7 +89,7 @@ fn one_ori_retirement_triggers_event_past_deadline() {
     assert_eq!(state.cpu.gpr[2], 7);
     assert_eq!(
         state.cpu.events[device::events::EVENT_TYPE_COMPARE].count,
-        32 + u32::MAX as u64
+        32 + (1u64 << 33)
     );
     assert_eq!(
         state.cpu.cop0.regs[device::cop0::COP0_CAUSE_REG] & device::cop0::COP0_CAUSE_IP7,

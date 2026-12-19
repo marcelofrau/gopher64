@@ -41,7 +41,14 @@ fn main() {
         } else {
             "parallel-rdp/parallel-rdp-standalone/parallel-rdp/rdp_renderer.cpp"
         })
-        .file("parallel-rdp/parallel-rdp-standalone/parallel-rdp/video_interface.cpp")
+        // UWP-PORT: wrap intermediate VI allocations in the generated translation unit (D-32, D-33).
+        .file(if uwp {
+            include!("uwp/compat/vi_source.rs")
+        } else {
+            std::path::PathBuf::from(
+                "parallel-rdp/parallel-rdp-standalone/parallel-rdp/video_interface.cpp",
+            )
+        })
         .file("parallel-rdp/parallel-rdp-standalone/vulkan/breadcrumbs.cpp")
         .file("parallel-rdp/parallel-rdp-standalone/vulkan/buffer.cpp")
         .file("parallel-rdp/parallel-rdp-standalone/vulkan/buffer_pool.cpp")
@@ -50,7 +57,12 @@ fn main() {
         .file("parallel-rdp/parallel-rdp-standalone/vulkan/context.cpp")
         .file("parallel-rdp/parallel-rdp-standalone/vulkan/cookie.cpp")
         .file("parallel-rdp/parallel-rdp-standalone/vulkan/descriptor_set.cpp")
-        .file("parallel-rdp/parallel-rdp-standalone/vulkan/device.cpp")
+        // UWP-PORT: time Granite frame retirement without changing the submodule (D-33).
+        .file(if uwp {
+            include!("uwp/compat/frame_source.rs")
+        } else {
+            std::path::PathBuf::from("parallel-rdp/parallel-rdp-standalone/vulkan/device.cpp")
+        })
         .file("parallel-rdp/parallel-rdp-standalone/vulkan/event_manager.cpp")
         .file("parallel-rdp/parallel-rdp-standalone/vulkan/fence.cpp")
         .file("parallel-rdp/parallel-rdp-standalone/vulkan/fence_manager.cpp")
@@ -150,6 +162,8 @@ fn main() {
     // links the staticlib, not rust-lld). See docs/xbox-port/05 §7. (D-14)
     if uwp {
         let uwp_release = std::env::var("PROFILE").as_deref() == Ok("release");
+        // UWP-PORT: resolve vi_cache.h from the generated VI source (D-32).
+        rdp_build.include("uwp/compat");
         rdp_build.file("uwp/compat/dozen_loader.cpp");
         rdp_build.file("uwp/compat/g64_granite_log.cpp");
         rdp_build.file("uwp/compat/g64_diag.cpp");

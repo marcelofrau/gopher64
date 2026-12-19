@@ -162,10 +162,21 @@ fn do_dma(device: &mut device::Device, dma: RspDma) {
     let offset = dma.memaddr & 0x1000;
 
     let dram_length = count * (length + skip) - skip;
+    // UWP-PORT: copy contiguous DMEM rows after the RDP conflict check (D-31).
+    #[cfg(target_vendor = "uwp")]
+    use crate::ui::uwp::dynarec::scheduling;
+    #[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]
+    use crate::ui::dynarec_tests::scheduling;
     if dma.dir == DmaDir::Read {
         // SP read DMA: DMEM/IMEM -> RDRAM
         ui::video::check_rdram_write(dram_addr, dram_length);
         let mut j = 0;
+        #[cfg(any(target_vendor = "uwp", all(test, not(target_os = "android"))))]
+        if count == 1 && offset == 0 && scheduling::copy_dmem::<true>(device, mem_addr, dram_addr, length) {
+            mem_addr += length;
+            dram_addr += length + skip;
+            j = 1;
+        }
         while j < count {
             let mut i = 0;
             while i < length {
@@ -191,6 +202,13 @@ fn do_dma(device: &mut device::Device, dma: RspDma) {
     } else {
         ui::video::check_rdram_read(dram_addr, dram_length);
         let mut j = 0;
+        // UWP-PORT: keep IMEM decoding and wrapped transfers on the original path (D-31).
+        #[cfg(any(target_vendor = "uwp", all(test, not(target_os = "android"))))]
+        if count == 1 && offset == 0 && scheduling::copy_dmem::<false>(device, mem_addr, dram_addr, length) {
+            mem_addr += length;
+            dram_addr += length + skip;
+            j = 1;
+        }
         while j < count {
             let mut i = 0;
             while i < length {

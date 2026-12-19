@@ -351,11 +351,19 @@ pub fn translate_rdp_busy_until(old_count: u64, new_count: u64) {
 
 // emulated read: wait if the RDP has queued writes to this range
 pub fn check_rdram_read(address: u32, length: u32) {
+    // UWP-PORT: desktop headless dynarec tests have no RDP processor (D-30).
+    if cfg!(all(test, not(target_vendor = "uwp"), not(target_os = "android"))) {
+        return;
+    }
     unsafe { rdp_check_rdram(address, length, false) }
 }
 
 // emulated write: wait if the RDP has queued reads or writes to this range
 pub fn check_rdram_write(address: u32, length: u32) {
+    // UWP-PORT: desktop headless dynarec tests have no RDP processor (D-30).
+    if cfg!(all(test, not(target_vendor = "uwp"), not(target_os = "android"))) {
+        return;
+    }
     unsafe { rdp_check_rdram(address, length, true) }
 }
 

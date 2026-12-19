@@ -45,7 +45,11 @@ entries older than the two most recent working days into `handoff-archive/`. Mov
 replace absolute paths with relative descriptions. Then update **Current state** and **History**
 below. Never delete history.
 
-## Current state (2026-12-14)
+## Current state (2026-12-19, YODA)
+
+Resume at **D-35 retail validation** below. Use [doc 26](26-dynarec-checklist.md) for measurements and [doc 24](24-opencode-agents-and-models.md) for MAI routing.
+
+## Earlier state (2026-12-14)
 
 - **VR4300 + RSP x86_64 Dynarec (`src/ui/uwp/dynarec/{arena,emit_x64,jit,rsp_jit}.rs`, D-28, D-29):** **live-verified on retail Xbox (`0.2539.1304.8741`).**
   - Fixed D-28 black-screen boot (`nor` REX.WB register typo, 64-bit `addi`/`addiu` sign-extension, mid-block savestate PC guard) and fixed mid-race capacity-reset crash (`epoch` invalidation when attaching `single_handler`/`multi_handler` + `128 MiB` Dual-View RW/RX section).
@@ -444,3 +448,32 @@ below. Never delete history.
 - **Remaining / untested:**
   - GoldenEye 007 and Perfect Dark Xbox runtime A/B on D-29 are **untested**.
   - Cruis'n USA main track needs `~2.9 ms/frame` more to lock `60.0 VI/s` (`16.67 ms`): next session should attack VR4300's `24,201` `superloop_entries`/frame (`669` `miss_exits`/frame) and remaining non-inline RSP clipping/pack VU ops.
+
+## D-35 handoff — 2026-12-19 (YODA)
+
+### Goal
+Reach 60 VI/s in Cruis'n USA without changing emulation timing or rendering.
+
+### Where we are
+Xbox D-34: 52.8 VI/s, 18.98 ms/frame, audio underruns. See doc 26. D-35 is uncommitted on `uwp/main` (`0b528e0`); preserve unrelated shell changes and untracked files. No D-35 Xbox test.
+
+### Next step
+Resolve `LNK1201` in `$env:TEMP/opencode/d35host.log` (check PDB locks, rename the generated Release PDB when unlocked), rebuild `scripts/uwp/build-host.ps1 -Configuration Release -SkipDependencies`, then alternate `scripts/uwp/tests/vi-cache.tests.ps1` with and without `-Driver` pointing to the candidate beside matching `dxil.dll`. Validate the new 16-pass RDP test against stock first. Isolated MSBuild succeeded (59 warnings, 0 errors): `../mesa-d35/out/mesa-build/src/microsoft/vulkan/vulkan_dzn.dll`, SHA-256 `45D4070293CE541ADCFD9743C04C17B4BC04308B787A1BA05E0F520E576A991D`.
+
+### Key files
+- `uwp/compat/{frame_source.rs,dozen_timing.h}` split pool timings and count indirect dispatches. Mock probe passed pt-BR/en-US.
+- `../mesa-d35` is a detached worktree at `533a26e1dd8`. Preserve its five modified files. Stock `../mesa-uwp` has an unrelated stray `s`. Packaged DLL unchanged.
+- `src/ui/uwp/dynarec/{emit_x64,jit}.rs`: experimental `FLAG_NO_EDGE`; 55 tests passed, four ignored. Benchmark `GOPHER64_OLD_EDGE_LOOKUP=1` versus unset; rerun six-game lockstep. RSP remains open.
+
+### Open questions
+Does avoiding 64 KiB allocations per indirect dispatch reduce the 1.086 ms pool interval? Verify `NumWorkGroups` fallback and cache hits. Require local gains and parity before requesting user F5.
+
+### Context that would be lost
+User requests MAI Code 2 Flash for builds, lookups, offline logs and bookkeeping; MAI Code 2 for research and milestone review. Parallelize independent tasks; request terse evidence. Main agent owns code, decisions and live probing.
+
+### Suggested skills
+`performance-optimization` for A/B; `g64-live-probe` after user confirmation only.
+
+## D-35 retail validation - 2026-12-19 (YODA)
+
+Tag `uwp-d35-cruisn-usa` pairs the Gopher64 and Mesa forks. Rebuild Dozen from the matching Mesa source. User F5 Release `0.2544.1054.37003` loaded driver `8CE75729`. Cruis'n USA V1.2 at 1x Nearest, SSAA off, VSync on reached 59.81 VI/s over 1,685 race frames. Pools averaged 0.0271 ms vs 1.086 ms on D-34. The user heard rare audio skips despite zero sampled underruns. Audio remains open. The PDB issue was resolved and `FLAG_NO_EDGE` was dropped. Other games remain unverified on D-35 Xbox. The tag excludes unrelated local shell work present at F5.

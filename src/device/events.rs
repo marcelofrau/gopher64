@@ -1,5 +1,10 @@
 use crate::device;
 use crate::ui;
+// UWP-PORT: reuse the selected event across insertions and callback returns (D-31).
+#[cfg(target_vendor = "uwp")]
+use crate::ui::uwp::dynarec::scheduling;
+#[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]
+use crate::ui::dynarec_tests::scheduling;
 
 pub const EVENT_TYPE_NONE: usize = 0;
 pub const EVENT_TYPE_AI: usize = 1;
@@ -30,6 +35,11 @@ pub fn create_event(device: &mut device::Device, name: usize, when: u64) {
         enabled: true,
         count: device.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] + when,
     };
+    // UWP-PORT: compare the new deadline with the existing minimum (D-31).
+    #[cfg(any(target_vendor = "uwp", all(test, not(target_os = "android"))))]
+    if scheduling::select_inserted(device, name) {
+        return;
+    }
     set_next_event(device);
 }
 
@@ -85,6 +95,11 @@ pub fn trigger_event(device: &mut device::Device) {
     let _event_scope = crate::ui::uwp::diag::begin_event_scope(next_event_name);
     handler(device);
     device.cpu.cop0.is_event = false;
+    // UWP-PORT: a nested schedule may already have selected the next event (D-31).
+    #[cfg(any(target_vendor = "uwp", all(test, not(target_os = "android"))))]
+    if scheduling::already_selected(device) {
+        return;
+    }
     set_next_event(device);
 }
 
