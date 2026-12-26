@@ -18,6 +18,7 @@ $perf.video_avg.free_memory_ms = 0.03
 $perf.video_avg.cmd_submit_ms = 0.4
 $perf.video_avg.cmd_submissions = 7
 $perf.video_avg.input_ms = 0.2
+$perf.cadence = @{ long_short = 58; origin_changes = 59; max_origin_ms = 34.5 }
 
 function Invoke-RestMethod($Uri, $Method, $TimeoutSec) {
     switch (([uri]$Uri).AbsolutePath) {
@@ -33,6 +34,7 @@ function Read-Diag {
 }
 
 $text = Read-Diag
+if ($text -notmatch 'Cadence: >20ms then <14ms=58 origin changes=59 max interval=34\.5ms') { throw $text }
 if ($text -notmatch 'cpu\+unmeasured~=9\.50ms rsp_exclusive~=4\.00ms' -or
     $text -notmatch 'cmd=0\.750ms sync=0\.250ms' -or
     $text -notmatch 'mode=MAILBOX begin=1ms \(acquire=0\.25ms\) end=2ms \(queue_present=1\.5ms\)' -or
@@ -42,6 +44,7 @@ if ($text -notmatch 'cpu\+unmeasured~=9\.50ms rsp_exclusive~=4\.00ms' -or
     $text -notmatch '7 Granite submissions/frame, 0\.4ms/frame' -or
     $text -notmatch 'VI images reused/frame: 2') { throw $text }
 $perf.Remove('video_avg')
+$perf.Remove('cadence')
 $perf.Remove('window_avg')
 $text = Read-Diag
 if ($text -notmatch 'rsp_inclusive~=3000ms' -or $text -match 'cpu\+unmeasured') { throw $text }

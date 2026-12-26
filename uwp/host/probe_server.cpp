@@ -2,6 +2,9 @@
 #define NOMINMAX
 #include "probe_server.h"
 #include "host_log.h"
+#include "remote_control.h"
+
+#include <SDL3/SDL_events.h>
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -10,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -27,6 +31,7 @@ int g64_uwp_probe_set_dynarec(int enabled);
 int g64_uwp_probe_exec(const char* kind, const char* arg, uint32_t offset, uint32_t len,
                        uint8_t** out_data, uint32_t* out_size, int* out_is_binary);
 void g64_uwp_probe_free(uint8_t* data);
+void g64_uwp_probe_message(const char* text);
 }
 
 namespace {
@@ -224,8 +229,69 @@ void handle_logs(SOCKET sock, const std::string& query) {
     send_response(sock, 200, "OK", "text/plain; charset=utf-8", out.data(), out.size(), extra);
 }
 
-void handle_client(SOCKET sock) {
-    DWORD timeout_ms = 2000;
+// Leaves the running game the same way the View button does.
+void push_exit_game() {
+    SDL_Event event;
+    SDL_zero(event);
+    event.type = SDL_EVENT_USER;
+    event.user.code = 3; // USER_EVENT_EXIT_GAME
+    SDL_PushEvent(&event);
+}
+
+void handle_games(SOCKET sock) {
+    std::string out = "[";
+    const auto games = remote_games();
+    for (size_t i = 0; i < games.size(); ++i) {
+        out += (i ? ",{\"index\":" : "{\"index\":") + std::to_string(i) + ",\"title\":\"" + json_escape(games[i].title) +
+               "\",\"cart_id\":\"" + json_escape(games[i].cart_id) + "\",\"region\":\"" +
+               json_escape(games[i].region) + "\"}";
+    }
+    send_json(sock, 200, "OK", out + "]");
+}
+
+// State-changing routes. The custom header forces a CORS preflight, which this server never approves, so
+// a web page open on the same network cannot drive the console.
+void handle_control(SOCKET sock, const std::string& path, const std::string& query, const std::string& method,
+                    std::string headers) {
+    std::transform(headers.begin(), headers.end(), headers.begin(),
+                   [](unsigned char c) { return char(std::tolower(c)); });
+    if (method != "POST" || headers.find("\r\nx-g64-control: 1\r\n") == std::string::npos) {
+        send_json(sock, 403, "Forbidden", "{\"error\":\"control routes need POST and X-G64-Control: 1\"}");
+        return;
+    }
+    const auto fail = [&](const std::string& error) {
+        send_json(sock, 409, "Conflict", "{\"error\":\"" + json_escape(error) + "\"}");
+    };
+    const auto param = [&](const char* name) { return remote_url_decode(query_param(query, name)); };
+    std::string error;
+    if (path == "/launch") {
+        RemoteGame game;
+        if (!remote_find_game(param("game"), game, error)) return fail(error);
+        remote_post_command({RemoteCommand::Kind::Launch, game.path});
+        if (remote_in_game()) push_exit_game();
+        host_log("probe", "remote launch: " + game.title);
+    } else if (path == "/resume") {
+        if (remote_in_game()) return fail("a game is running");
+        remote_post_command({RemoteCommand::Kind::Resume, {}});
+    } else if (path == "/exit") {
+        if (!remote_in_game()) return fail("no game is running");
+        push_exit_game();
+        host_log("probe", "remote exit");
+    } else if (path == "/input") {
+        std::vector<RemoteInputStep> steps;
+        if (!remote_in_game()) return fail("no game is running");
+        if (!remote_parse_input(param("seq"), steps, error)) return fail(error);
+        remote_queue_input(std::move(steps));
+    } else {
+        const std::string text = param("text").substr(0, 200);
+        if (text.empty()) return fail("missing text");
+        if (remote_in_game()) g64_uwp_probe_message(text.c_str());
+        else remote_set_message(text);
+    }
+    send_json(sock, 200, "OK", remote_state_json());
+}
+
+void handle_client(SOCKET sock) {    DWORD timeout_ms = 2000;
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
     setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
 
@@ -251,9 +317,14 @@ void handle_client(SOCKET sock) {
 
     if (path == "/" || path == "/status") {
         send_json(sock, 200, "OK", build_status_json());
+    } else if (path == "/state") {
+        send_json(sock, 200, "OK", remote_state_json());
+    } else if (path == "/games") {
+        handle_games(sock);
+    } else if (path == "/launch" || path == "/resume" || path == "/exit" || path == "/input" || path == "/message") {
+        handle_control(sock, path, query, method, req);
     } else if (path == "/config") {
-        handle_config(sock);
-    } else if (path == "/perf") {
+        handle_config(sock);    } else if (path == "/perf") {
         handle_perf(sock, query);
     } else if (path == "/logs") {
         handle_logs(sock, query);
@@ -270,7 +341,7 @@ void handle_client(SOCKET sock) {
         const int dynarec = parse_int("dynarec");
         g64_uwp_probe_set_mode(blit, blend, vi_dis, osd);
         if (sf >= -1) g64_uwp_probe_set_scaling_filter(sf);
-        if (dynarec == 0 || dynarec == 1) g64_uwp_probe_set_dynarec(dynarec);
+        if (dynarec >= 0 && dynarec <= 2) g64_uwp_probe_set_dynarec(dynarec);
         send_json(sock, 200, "OK", build_status_json());
     } else if (path == "/analyze" || path == "/dump" || path == "/mem" || path == "/probe") {
         const char* kind = path.c_str() + 1;
@@ -308,7 +379,8 @@ void handle_client(SOCKET sock) {
     } else {
         send_json(sock, 404, "Not Found",
                   "{\"error\":\"unknown route\",\"routes\":[\"/status\",\"/config\",\"/perf\","
-                   "\"/logs\",\"/mem\",\"/analyze\",\"/dump\",\"/mode\",\"/probe\"]}");
+                   "\"/logs\",\"/mem\",\"/analyze\",\"/dump\",\"/mode\",\"/probe\",\"/state\",\"/games\","
+                   "\"/launch\",\"/resume\",\"/exit\",\"/input\",\"/message\"]}");
     }
 }
 

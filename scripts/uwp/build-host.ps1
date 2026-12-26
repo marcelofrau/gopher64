@@ -33,5 +33,7 @@ $package = Get-ChildItem (Join-Path $output 'AppPackages/*_Test/*.msix') |
     Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
 if (-not $package) { throw 'Build did not produce the expected UWP package.' }
 & (Join-Path $PSScriptRoot 'audit-imports.ps1') -Package $package.FullName
+Remove-OldUwpPackages (Join-Path $output 'AppPackages') $Configuration
+Remove-OldUwpAudits (Join-Path $output 'audit')
 Write-Host "Visual Studio solution: $(Join-Path $root 'Gopher64UWP.slnx')"
 Write-Host "Package: $($package.FullName)"

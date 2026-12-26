@@ -10,7 +10,7 @@ use super::arena::{arena_flushes, arena_kb, rx_to_rw_state};
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use super::emit_x64::{
     EmitLineGuard, FLAG_DELAY_INLINE_DONE, FLAG_LINK_BAIL, FLAG_PC_DIRECT, FLAG_SAVESTATE_LOADED,
-    FLAG_STOP_CHAIN, RETIRED_MASK, emit_block, supported,
+    FLAG_STOP_CHAIN, RETIRED_MASK, emit_block, supported, take_branches,
 };
 
 static ENABLED: AtomicBool = AtomicBool::new(cfg!(target_vendor = "uwp"));
@@ -21,6 +21,20 @@ static SUPERLOOP_ENTRIES: AtomicU64 = AtomicU64::new(0);
 static MISS_EXITS: AtomicU64 = AtomicU64::new(0);
 static COMPILED_BLOCKS: AtomicU64 = AtomicU64::new(0);
 static CACHED_BLOCKS: AtomicU64 = AtomicU64::new(0);
+// Keeps cold code inside each block, for live A/B runs (probe mode dynarec=2, D-44).
+static MIXED_LAYOUT: AtomicBool = AtomicBool::new(false);
+// Where VR4300 time goes, in rdtsc ticks scaled from one superloop entry in 16 (D-44):
+// whole superloop, generated code, chained entries into generated code, I-cache line fills.
+static LOOP_TSC: AtomicU64 = AtomicU64::new(0);
+static NATIVE_TSC: AtomicU64 = AtomicU64::new(0);
+static CHAIN_ENTRIES: AtomicU64 = AtomicU64::new(0);
+static LINE_FILLS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_vendor = "uwp")]
+pub(super) fn time_counters() -> [u64; 4] {
+    [&LOOP_TSC, &NATIVE_TSC, &CHAIN_ENTRIES, &LINE_FILLS].map(|c| c.load(Ordering::Relaxed))
+}
+
 static ICACHE_ANY_DIRTY: AtomicBool = AtomicBool::new(true);
 static ICACHE_DIRTY_MASK: [AtomicU64; 8] = [const { AtomicU64::new(u64::MAX) }; 8];
 
@@ -83,6 +97,7 @@ pub fn reset_counters() {
 #[unsafe(no_mangle)]
 pub extern "C" fn g64_uwp_dynarec_set_enabled(enabled: u8) {
     set_enabled(enabled != 0);
+    MIXED_LAYOUT.store(enabled == 2, Ordering::Relaxed);
 }
 
 #[cfg(target_vendor = "uwp")]
@@ -191,6 +206,7 @@ pub(super) struct JitRunCtx {
     pub _pad: u32,                      // offset 20
     pub line_sig: [u32; 512],           // offset 24 .. 2072
     pub jr_cache: [JrCacheEntry; 1024], // offset 2072 .. 18456
+    pub event_tick: usize,              // offset 18456
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -224,7 +240,8 @@ const FAST_MAP_BITS: usize = 12;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 const FAST_MAP_LEN: usize = 1 << FAST_MAP_BITS; // 4,096 L1 slots * 80B = 320 KiB (fits inside Zen 2 512 KiB L2!)
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-const MAX_CACHED_BLOCKS: usize = 65_536;
+// Let small blocks use the remaining space in the fixed code arena.
+const MAX_CACHED_BLOCKS: usize = 98_304;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 const MAX_CHAINED_BLOCKS: usize = 256;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -343,6 +360,48 @@ impl CachedEntry {
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[inline]
+fn is_kseg0(pc: u64) -> bool {
+    (pc & 0xFFFF_FFFF_E000_0000) == 0xFFFF_FFFF_8000_0000
+}
+
+// Line refilled at the end of a chain whose next instruction was then left to `cpu::run`. The
+// interpreter pays for the same refill at the start of that instruction.
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
+thread_local! {
+    pub(super) static CHAIN_FILL: std::cell::Cell<Option<(usize, u64)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Test switch for A/B runs: GOPHER64_D39_OFF lists the D-39 parts to disable.
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
+pub(super) fn d39_off(part: &str) -> bool {
+    static OFF: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| std::env::var("GOPHER64_D39_OFF").unwrap_or_default());
+    OFF.contains(part)
+}
+#[cfg(all(not(test), target_os = "windows", target_arch = "x86_64"))]
+#[inline(always)]
+pub(super) fn d39_off(_part: &str) -> bool {
+    false
+}
+
+/// Same address classes the superloop resolves through `tlb_flat`.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[inline]
+pub(super) fn is_mapped(pc: u64) -> bool {
+    #[cfg(test)]
+    {
+        static OLD: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var_os("GOPHER64_OLD_MAPPED_JR").is_some());
+        if *OLD {
+            return false;
+        }
+    }
+    (pc & 0xC000_0000) != 0x8000_0000 && (pc >> 32) != 0x9000_0000
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 struct JitCache {
     fast_map: Box<[CachedEntry; FAST_MAP_LEN]>,
     blocks: rustc_hash::FxHashMap<(u64, u64), CachedEntry>,
@@ -350,7 +409,10 @@ struct JitCache {
     run_ctx: Box<JitRunCtx>,
     arena: CodeArena,
     scratch_code: Vec<u8>,
+    scratch_branches: Vec<(usize, usize)>,
+    mixed_layout: bool,
     epoch: u64,
+    tlb_generation: u64,
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -377,10 +439,14 @@ impl JitCache {
                 _pad: 0,
                 line_sig: [0; 512],
                 jr_cache: [JrCacheEntry::EMPTY; 1024],
+                event_tick: super::rsp_jit::event_tick as *const () as usize,
             }),
             arena: CodeArena::new(),
             scratch_code: Vec::with_capacity(1024),
+            scratch_branches: Vec::new(),
+            mixed_layout: false,
             epoch: 0,
+            tlb_generation: 0,
         }
     }
 
@@ -405,6 +471,20 @@ impl JitCache {
         mark_all_icache_dirty();
         CACHED_BLOCKS.store(0, Ordering::Relaxed);
         self.arena.record_capacity_flush();
+    }
+
+    /// Line guards check physical tags only, so a remapped page must drop its virtual `jr_cache` keys.
+    #[inline]
+    fn sync_tlb_generation(&mut self) {
+        let generation = super::tlb_flat::generation();
+        if self.tlb_generation != generation {
+            self.tlb_generation = generation;
+            for entry in &mut self.run_ctx.jr_cache {
+                if !is_kseg0(entry.vpc) {
+                    *entry = JrCacheEntry::EMPTY;
+                }
+            }
+        }
     }
 
     #[inline]
@@ -435,7 +515,15 @@ impl JitCache {
         phys_address: u64,
         gathered: &GatheredBlock,
     ) -> Option<NativeBlock> {
-        if self.blocks.len() >= MAX_CACHED_BLOCKS || self.arena.is_full() {
+        #[cfg(test)]
+        static LIMIT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+            if std::env::var_os("GOPHER64_OLD_BLOCK_LIMIT").is_some() { 65_536 } else { MAX_CACHED_BLOCKS }
+        });
+        #[cfg(test)]
+        let limit = *LIMIT;
+        #[cfg(not(test))]
+        let limit = MAX_CACHED_BLOCKS;
+        if self.blocks.len() >= limit || self.arena.is_full() {
             self.reset_on_capacity();
         }
         let mut guards = [EmitLineGuard {
@@ -455,7 +543,8 @@ impl JitCache {
         }
 
         self.scratch_code.clear();
-        let info = emit_block(
+        self.scratch_branches = take_branches(std::mem::take(&mut self.scratch_branches));
+        let mut info = emit_block(
             &mut self.scratch_code,
             pc,
             phys_address,
@@ -465,11 +554,21 @@ impl JitCache {
         if self.scratch_code.len() > 65536 {
             return None;
         }
-        let ptr = match self.arena.publish(&self.scratch_code) {
-            Ok(ptr) => ptr,
+        self.scratch_branches = take_branches(std::mem::take(&mut self.scratch_branches));
+        if self.mixed_layout {
+            info.cold = self.scratch_code.len()..self.scratch_code.len();
+        }
+        let (ptr, tail_shift) = match self.arena.publish_split(
+            &mut self.scratch_code,
+            &info.cold,
+            &self.scratch_branches,
+        ) {
+            Ok(published) => published,
             Err(_) if self.arena.is_full() => {
                 self.reset_on_capacity();
-                self.arena.publish(&self.scratch_code).ok()?
+                self.arena
+                    .publish_split(&mut self.scratch_code, &info.cold, &self.scratch_branches)
+                    .ok()?
             }
             Err(_) => return None,
         };
@@ -482,8 +581,8 @@ impl JitCache {
                     target_pc: raw.target_pc,
                     target_phys: raw.target_phys,
                     hot_disp_rx: unsafe { ptr.add(raw.hot_disp_off) },
-                    tramp_rx: unsafe { ptr.add(raw.tramp_off) },
-                    tramp_disp_rx: unsafe { ptr.add(raw.tramp_disp_off) },
+                    tramp_rx: unsafe { ptr.add(raw.tramp_off - tail_shift) },
+                    tramp_disp_rx: unsafe { ptr.add(raw.tramp_disp_off - tail_shift) },
                 });
             }
         }
@@ -748,6 +847,7 @@ fn gather_block_words(
 
         if need_delay_only {
             if let Some(delay_op) = supported(words[0])
+                && words[0] != 0x4200_0018
                 && !delay_op.is_branch()
                 && delay_op != super::emit_x64::BlockOp::Cache
             {
@@ -777,9 +877,14 @@ fn gather_block_words(
             out.op_len += 1;
             used_this_line = true;
 
+            if word == 0x4200_0018 {
+                hit_terminator = true;
+                break;
+            }
             if op.is_branch() {
                 if w_idx + 1 < 8 {
                     if let Some(delay_op) = supported(words[w_idx + 1])
+                        && words[w_idx + 1] != 0x4200_0018
                         && !delay_op.is_branch()
                 && delay_op != super::emit_x64::BlockOp::Cache
                     {
@@ -911,16 +1016,42 @@ fn run_cached_superloop(device: &mut device::Device, initial_phys: u64, budget: 
     let mut total_blocks: u64 = 0;
     let mut pending_prev_end: Option<(u64, u64)> = None;
 
+    const STRIDE: u64 = 16;
+    // SAFETY: rdtsc is available on every x86_64 target.
+    let tsc = || unsafe { core::arch::x86_64::_rdtsc() };
+    let sample = SUPERLOOP_ENTRIES.load(Ordering::Relaxed).is_multiple_of(STRIDE);
+    let started = if sample { tsc() } else { 0 };
+    let mut native_tsc = 0;
+    let mut entries = 0;
+    let mut fills = 0;
+
     // Borrow JIT_CACHE once outside the 256-block superloop (zero TLS / RefCell churn per block).
     JIT_CACHE.with_borrow_mut(|cache| {
         cache.sync_dirty_icache_sigs(&device.memory.icache);
+        cache.sync_tlb_generation();
+        let mixed = MIXED_LAYOUT.load(Ordering::Relaxed);
+        if cache.mixed_layout != mixed {
+            cache.mixed_layout = mixed;
+            cache.reset_on_capacity();
+            cache.sync_dirty_icache_sigs(&device.memory.icache);
+        }
 
         for chain_idx in 0..MAX_CHAINED_BLOCKS {
+            #[cfg(test)]
+            CHAIN_FILL.set(None);
             let line_index = device::cache::icache_line(cur_pc);
             if !icache_hit(device, line_index, cur_phys) {
-                if chain_idx > 0 {
+                // Same refill `cpu::run` would request on re-entry, at the same guest cycle.
+                if chain_idx > 0 && d39_off("fill") {
                     break;
                 }
+                #[cfg(test)]
+                if chain_idx > 0 {
+                    CHAIN_FILL.set(Some((line_index, cur_phys)));
+                }
+                // Blocks that evict each other's lines would only relink and bail again.
+                pending_prev_end = None;
+                fills += 1;
                 fill_jit_line(device, line_index, cur_phys);
                 cache.run_ctx.line_sig[line_index] =
                     hash_icache_words(&device.memory.icache[line_index].words) as u32;
@@ -936,8 +1067,8 @@ fn run_cached_superloop(device: &mut device::Device, initial_phys: u64, budget: 
                 if let Some((prev_end_pc, prev_end_phys)) = pending_prev_end.take() {
                     cache.try_link_edge(prev_end_pc, prev_end_phys, cur_pc, cur_phys, handler);
                 }
-                // Populate KSEG0 `jr_cache` entry so `jr $ra` stays 100% inside native x86_64!
-                if (cur_pc & 0xFFFF_FFFF_E000_0000) == 0xFFFF_FFFF_8000_0000
+                // Populate `jr_cache` so `jr $ra` and cross-page jumps stay inside native x86_64!
+                if (is_kseg0(cur_pc) || is_mapped(cur_pc))
                     && let Some(meta) = cache.link_meta.get(&(handler as usize))
                 {
                     let jr_idx = ((cur_pc >> 2) & 0x3FF) as usize;
@@ -948,13 +1079,20 @@ fn run_cached_superloop(device: &mut device::Device, initial_phys: u64, budget: 
                 }
             }
 
+            #[cfg(test)]
+            CHAIN_FILL.set(None);
             cache.run_ctx.end_block_pc = cur_pc;
             cache.run_ctx.end_block_phys = cur_phys;
             cache.run_ctx.blocks_run = 1;
             let ctx_ptr: *mut JitRunCtx = &mut *cache.run_ctx;
 
             // SAFETY: handler is an ABI-compatible W^X function operating on `device`; no helper accesses JIT_CACHE.
+            entries += 1;
+            let entered = if sample { tsc() } else { 0 };
             let raw_ret64 = unsafe { handler(std::ptr::from_mut(device), ctx_ptr) };
+            if sample {
+                native_tsc += tsc().wrapping_sub(entered);
+            }
             let raw_ret = raw_ret64 as u32;
             let extra_loop_retired = raw_ret64 >> 32;
             let retired = (raw_ret & RETIRED_MASK) as u64;
@@ -971,9 +1109,14 @@ fn run_cached_superloop(device: &mut device::Device, initial_phys: u64, budget: 
                 if device.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] > device.cpu.next_event_count
                 {
                     device::events::trigger_event(device);
-                    break;
+                    let Some(slot) = resume_chain(device, end_block_pc, end_block_phys) else {
+                        break;
+                    };
+                    total_retired += slot;
+                    cache.sync_dirty_icache_sigs(&device.memory.icache);
+                } else {
+                    pending_prev_end = Some((end_block_pc, end_block_phys));
                 }
-                pending_prev_end = Some((end_block_pc, end_block_phys));
             } else {
                 if retired == 0 {
                     break;
@@ -989,14 +1132,20 @@ fn run_cached_superloop(device: &mut device::Device, initial_phys: u64, budget: 
 
                 if !allow_multiline
                     || !device.cpu.running
-                    || event_fired
-                    || (raw_ret & FLAG_STOP_CHAIN) != 0
-                    || device.cpu.branch_state.state != device::cpu::State::Step
+                    || (raw_ret & (FLAG_STOP_CHAIN | FLAG_SAVESTATE_LOADED)) != 0
                     || !enabled()
                 {
                     break;
                 }
-                pending_prev_end = Some((end_block_pc, end_block_phys));
+                if event_fired || device.cpu.branch_state.state != device::cpu::State::Step {
+                    let Some(slot) = resume_chain(device, end_block_pc, end_block_phys) else {
+                        break;
+                    };
+                    total_retired += slot;
+                    cache.sync_dirty_icache_sigs(&device.memory.icache);
+                } else {
+                    pending_prev_end = Some((end_block_pc, end_block_phys));
+                }
             }
 
             if cfg!(test) && total_retired >= budget {
@@ -1026,6 +1175,12 @@ fn run_cached_superloop(device: &mut device::Device, initial_phys: u64, budget: 
         }
     });
 
+    CHAIN_ENTRIES.fetch_add(entries, Ordering::Relaxed);
+    LINE_FILLS.fetch_add(fills, Ordering::Relaxed);
+    if sample && total_blocks != 0 {
+        LOOP_TSC.fetch_add(tsc().wrapping_sub(started) * STRIDE, Ordering::Relaxed);
+        NATIVE_TSC.fetch_add(native_tsc * STRIDE, Ordering::Relaxed);
+    }
     if total_blocks == 0 {
         MISS_EXITS.fetch_add(1, Ordering::Relaxed);
         return false;
@@ -1035,6 +1190,61 @@ fn run_cached_superloop(device: &mut device::Device, initial_phys: u64, budget: 
     NATIVE_CALLS.fetch_add(total_retired, Ordering::Relaxed);
     BLOCK_CALLS.fetch_add(total_blocks, Ordering::Relaxed);
     true
+}
+
+/// Lets the superloop continue after an event, or after a block that ended between a branch and its
+/// delay slot. Runs that slot with the interpreter's own handler.
+/// Returns the instructions retired here, or None when `cpu::run` must take over.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[inline]
+fn resume_chain(device: &mut device::Device, block_pc: u64, block_phys: u64) -> Option<u64> {
+    use device::cpu::State;
+    #[cfg(test)]
+    {
+        static OLD: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var_os("GOPHER64_OLD_EVENT_EXIT").is_some());
+        // Headless harnesses have no renderer and drop this event between calls.
+        if *OLD || device.cpu.events[device::events::EVENT_TYPE_UPDATE_SCREEN].enabled {
+            return None;
+        }
+    }
+    // A savestate loaded by the event leaves the flat page table unbuilt.
+    if !device.cpu.running || !enabled() || device.cpu.cop0.tlb_flat.base == 0 {
+        return None;
+    }
+    let pc = device.cpu.pc;
+    match device.cpu.branch_state.state {
+        State::Step => return Some(0),
+        State::DelaySlotTaken | State::DelaySlotNotTaken
+            if (pc ^ (block_pc & !0xFFF)) < 0x1000 => {}
+        _ => return None,
+    }
+    let phys = (block_phys & !0xFFF) | (pc & 0xFFF);
+    let line = device::cache::icache_line(pc);
+    if !device::cache::icache_hit(device, line, phys) {
+        return None; // Declining must leave no side effects, so `cpu::run` pays for the refill.
+    }
+    let item = ((phys >> 2) & 7) as usize;
+    let opcode = device.memory.icache[line].words[item];
+    // ALU ops and loads cannot change the TLB, load a savestate or stop the CPU.
+    let allowed = supported(opcode)
+        .is_some_and(|op| op.is_inline() || op == super::emit_x64::BlockOp::Load);
+    if !allowed {
+        return None;
+    }
+    // The slot retires alone, exactly as in `cpu::run`. If another event is due, leave after it.
+    device.cpu.pc_phys = phys;
+    // Installed ALU handlers count themselves, but the superloop already counts this slot.
+    let counted = NATIVE_CALLS.load(Ordering::Relaxed);
+    device.memory.icache[line].instruction[item](device, opcode);
+    NATIVE_CALLS.store(counted, Ordering::Relaxed);
+    device.cpu.gpr[0] = 0;
+    device::cop0::add_cycles(device, 1);
+    if finish_block(device, pc, phys, 1) {
+        NATIVE_CALLS.fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    Some(1)
 }
 
 #[cfg(test)]

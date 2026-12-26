@@ -443,9 +443,9 @@ pub fn get(ui: &mut ui::Ui, channel: usize) -> InputData {
     keys |= (x.round() as i8 as u8 as u32) << X_AXIS_SHIFT;
     keys |= (y.round() as i8 as u8 as u32) << Y_AXIS_SHIFT;
 
-    // UWP-PORT: log the gamepad Start edge for bring-up (D-04).
+    // UWP-PORT: trace the gamepad Start edge and merge remote input (D-04, D-42).
     #[cfg(target_vendor = "uwp")]
-    ui::uwp::gamepad::trace_start(channel, controller, keys);
+    let keys = ui::uwp::gamepad::filter_keys(channel, controller, keys);
 
     let last_key_state = ui.input.controllers[channel].last_key_state;
     ui.input.controllers[channel].last_key_state = keys;

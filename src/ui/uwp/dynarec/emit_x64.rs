@@ -44,6 +44,19 @@ pub(super) struct EmittedBlockInfo {
     pub cross_line_entry_off: usize,
     pub same_line_entry_off: usize,
     pub links: [Option<RawLinkOut>; 2],
+    /// Rarely executed code, published away from the rest of the block (D-44).
+    pub cold: std::ops::Range<usize>,
+}
+
+thread_local! {
+    /// (disp32 offset, target offset) of every branch patched since the last `take_branches`.
+    static BRANCHES: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Hands over the recorded branches and leaves `reuse` to record the next block.
+pub(super) fn take_branches(mut reuse: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    reuse.clear();
+    BRANCHES.replace(reuse)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,6 +104,7 @@ pub(super) enum BlockOp {
     Mtlo,
     Sync,
     // Authoritative / hybrid helpers
+    Addi,
     MulDiv,
     Load,
     Store,
@@ -109,7 +123,8 @@ impl BlockOp {
     pub(super) fn is_inline(self) -> bool {
         !matches!(
             self,
-            BlockOp::MulDiv
+            BlockOp::Addi
+                | BlockOp::MulDiv
                 | BlockOp::Load
                 | BlockOp::Store
                 | BlockOp::Cop0
@@ -136,6 +151,16 @@ impl BlockOp {
 }
 
 pub(super) fn supported(opcode: u32) -> Option<BlockOp> {
+    #[cfg(test)]
+    {
+        static OLD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var_os("GOPHER64_OLD_OS_BLOCKS").is_some()
+        });
+        if (opcode >> 26 == 8 || matches!(opcode, 0x4200_0001 | 0x4200_0008 | 0x4200_0018)) && *OLD
+        {
+            return None;
+        }
+    }
     let op = match opcode >> 26 {
         0 => match opcode & 0x3F {
             0 => BlockOp::Sll,
@@ -179,6 +204,7 @@ pub(super) fn supported(opcode: u32) -> Option<BlockOp> {
             _ => return None,
         },
         2..=7 | 20..=23 => BlockOp::PrimaryBranch,
+        8 => BlockOp::Addi,
         9 => BlockOp::Addiu,
         10 => BlockOp::Slti,
         11 => BlockOp::Sltiu,
@@ -187,6 +213,8 @@ pub(super) fn supported(opcode: u32) -> Option<BlockOp> {
         14 => BlockOp::Xori,
         15 => BlockOp::Lui,
         16 if matches!((opcode >> 21) & 0x1F, 0 | 1 | 4 | 5) => BlockOp::Cop0,
+        // TLBR/TLBP leave mappings intact. ERET always exits through State::Exception.
+        16 if matches!(opcode, 0x4200_0001 | 0x4200_0008 | 0x4200_0018) => BlockOp::Cop0,
         17 => match (opcode >> 21) & 0x1F {
             8 => BlockOp::Bc1,
             0 | 1 | 2 | 4 | 5 | 6 | 16 | 17 | 20 | 21 => BlockOp::Cop1,
@@ -218,7 +246,11 @@ enum InlineBranchTarget {
 }
 
 enum ColdStub {
-    Event {
+    /// Due event at a check whose exit is in the hot path.
+    EventTo {
+        jcc_patch: usize,
+        exit_pos: usize,
+    },    Event {
         jcc_patch: usize,
         ret_val: u32,
     },
@@ -257,6 +289,7 @@ enum ColdStub {
     },
     InlineBranchEvent {
         jcc_patch: usize,
+        misaligned: Option<usize>,
         delay_misses: [Option<usize>; 8],
         branch_pc: u64,
         kind: InlineBranchTarget,
@@ -468,6 +501,36 @@ fn resolve_static_link_phys(block_pc: u64, block_phys: u64, target_pc: u64) -> O
     }
 }
 
+/// Restores the condition (r8) or register target (r9) saved in r10 around a memory delay slot.
+fn emit_restore_branch(code: &mut Vec<u8>, kind: InlineBranchTarget) {
+    match kind {
+        InlineBranchTarget::Conditional { .. } => code.extend_from_slice(&[0x4D, 0x89, 0xD0]), // mov r8, r10
+        InlineBranchTarget::RegInR9 => code.extend_from_slice(&[0x4D, 0x89, 0xD1]), // mov r9, r10
+        InlineBranchTarget::Static(_) => {}
+    }
+}
+
+/// Jumps to the `jr_cache` block for the guest PC in r9. Returns the patches taken on a miss.
+fn emit_jr_cache_jump(code: &mut Vec<u8>, retired: u32) -> [usize; 2] {
+    code.extend_from_slice(&[0x81, 0xFB, 0x00, 0x00, 0x01, 0x00]); // cmp ebx, 65536
+    let jae_miss = emit_jae_placeholder(code);
+    code.extend_from_slice(&[
+        0x4C, 0x89, 0xC8, // mov rax, r9
+        0x48, 0xC1, 0xE8, 0x02, // shr rax, 2
+        0x25, 0xFF, 0x03, 0x00, 0x00, // and eax, 0x3FF
+        0xC1, 0xE0, 0x04, // shl eax, 4
+        0x4D, 0x39, 0x8C, 0x07, // cmp [r15 + rax + RUN_CTX_JR_CACHE_OFF], r9
+    ]);
+    code.extend_from_slice(&RUN_CTX_JR_CACHE_OFF.to_le_bytes());
+    let jne_miss = emit_jnz_placeholder(code);
+    code.extend_from_slice(&[0x49, 0x8B, 0x8C, 0x07]); // mov rcx, [r15 + rax + RUN_CTX_JR_CACHE_OFF + 8]
+    code.extend_from_slice(&(RUN_CTX_JR_CACHE_OFF + 8).to_le_bytes());
+    code.extend_from_slice(&[0x81, 0xC3]); // add ebx, retired
+    code.extend_from_slice(&retired.to_le_bytes());
+    code.extend_from_slice(&[0xFF, 0xE1]); // jmp rcx -> target's `cross_line_entry`!
+    [jae_miss, jne_miss]
+}
+
 pub(super) fn emit_block(
     code: &mut Vec<u8>,
     pc: u64,
@@ -579,14 +642,15 @@ pub(super) fn emit_block(
 
         let primary = opcode >> 26;
         let sign_likely = link_delay && primary == 1 && matches!((opcode >> 16) & 31, 2 | 3);
-        let likely = !in_delay_slot && (matches!(primary, 20 | 21) || sign_likely)
+        let zero_likely = matches!(primary, 22 | 23) && !super::jit::d39_off("likely");
+        let likely = !in_delay_slot && (matches!(primary, 20 | 21) || sign_likely || zero_likely)
             && (!cfg!(test) || std::env::var_os("GOPHER64_OLD_CPU_BRANCH").is_none());
         // Untaken BEQL/BNEL annuls the delay slot, including any memory access or exception.
         if likely {
             let rs = ((opcode >> 21) & 31) as usize;
             let rt = ((opcode >> 16) & 31) as usize;
             emit_load_gpr64_mem(code, rs, off.gpr);
-            if rt == 0 || sign_likely {
+            if rt == 0 || sign_likely || zero_likely {
                 code.extend_from_slice(&[0x48, 0x85, 0xC0]); // test rax, rax
             } else {
                 code.extend_from_slice(&[0x49, 0x3B, 0x84, 0x24]); // cmp rax, [r12 + rt]
@@ -594,6 +658,10 @@ pub(super) fn emit_block(
             }
             let taken = if sign_likely {
                 code.extend_from_slice(&[0x0F, if rt == 2 { 0x88 } else { 0x89 }]); // js / jns
+                code.extend_from_slice(&[0; 4]);
+                code.len() - 4
+            } else if zero_likely {
+                code.extend_from_slice(&[0x0F, if primary == 22 { 0x8E } else { 0x8F }]); // jle / jg
                 code.extend_from_slice(&[0; 4]);
                 code.len() - 4
             } else if primary == 20 {
@@ -610,7 +678,7 @@ pub(super) fn emit_block(
                 code.extend_from_slice(&[0xE9, 0, 0, 0, 0]);
                 out_link_reqs[1] = Some((next, phys, retired, code.len() - 4));
                 link_return_pos[1] = code.len();
-                patch_rel32(code, due, link_return_pos[1]);
+                cold_stubs.push(ColdStub::EventTo { jcc_patch: due, exit_pos: link_return_pos[1] });
             }
             code.extend_from_slice(&[0x48, 0xB8]);
             code.extend_from_slice(&next.to_le_bytes());
@@ -625,14 +693,20 @@ pub(super) fn emit_block(
 
         // Path A: Fused inline branch + inline ALU delay slot (zero C calls, branchless PC select).
         // A likely branch reaching this point is taken. Static targets survive DCache scratch use.
-        let taken_likely = link_delay && likely && opcode as u16 != 0xffff;
+        let wide_slots = !super::jit::d39_off("slots");
+        // Only a branch to itself with a nop slot takes the idle-loop skip.
+        let maybe_idle = opcode as u16 == 0xffff
+            && (!wide_slots || words.get(cursor + 1).is_none_or(|&slot| slot == 0));
+        let taken_likely = link_delay && likely && !maybe_idle;
         let memory_slot = taken_likely || matches!(primary, 2 | 3)
-            || (conditional_slot && matches!(primary, 4..=7) && opcode as u16 != 0xffff);
+            || (conditional_slot && matches!(primary, 4..=7) && !maybe_idle)
+            || (wide_slots && is_inline_branch(opcode, op));
         if !in_delay_slot
             && cursor + 1 < words.len()
             && (taken_likely || is_inline_branch(opcode, op))
             && (supported(words[cursor + 1]).is_some_and(BlockOp::is_inline)
-                || (link_delay && memory_slot && matches!(words[cursor + 1] >> 26, 35 | 43)))
+                || (link_delay && memory_slot && (matches!(words[cursor + 1] >> 26, 35 | 43)
+                        || (wide_slots && matches!(words[cursor + 1] >> 26, 32 | 33 | 36 | 37 | 39 | 40 | 41 | 55 | 63)))))
         {
             let branch_pc = pc + cursor as u64 * 4;
             let delay_word = words[cursor + 1];
@@ -651,6 +725,11 @@ pub(super) fn emit_block(
             code.extend_from_slice(&[0x49, 0xFF, 0xC5]); // inc r13
             code.extend_from_slice(&[0x4D, 0x39, 0xF5]); // cmp r13, r14
             let branch_ev_patch = emit_ja_placeholder(code);
+            // `jr`/`jalr` to a misaligned target must fault after the slot, in the interpreter.
+            let misaligned = matches!(target_kind, InlineBranchTarget::RegInR9).then(|| {
+                code.extend_from_slice(&[0x41, 0xF6, 0xC1, 0x03]); // test r9b, 3
+                emit_jnz_placeholder(code)
+            });
             let mut delay_misses = [None; 8];
             if delay_op.is_inline() {
                 // Execute inline ALU delay slot (uses only rax/rcx, preserving r8b/r9).
@@ -658,20 +737,27 @@ pub(super) fn emit_block(
                 emit_inline_op(code, delay_op, delay_word, &off, &mut no_cache);
             } else {
                 // On a miss retire only the branch. The CPU loop executes the pending slot once.
-                // The cache probe uses r8. Save the condition before the slot can change its inputs.
-                if matches!(target_kind, InlineBranchTarget::Conditional { .. }) {
-                    code.extend_from_slice(&[0x4D, 0x89, 0xC2]); // mov r10, r8
+                // The cache probe uses r8 and r9. Save the condition or target before the slot runs.
+                match target_kind {
+                    InlineBranchTarget::Conditional { .. } => {
+                        code.extend_from_slice(&[0x4D, 0x89, 0xC2]); // mov r10, r8
+                    }
+                    InlineBranchTarget::RegInR9 => {
+                        code.extend_from_slice(&[0x4D, 0x89, 0xCA]); // mov r10, r9
+                    }
+                    InlineBranchTarget::Static(_) => {}
                 }
                 delay_misses = emit_inline_dcache_mem(code, delay_word, &off);
-                if matches!(target_kind, InlineBranchTarget::Conditional { .. }) {
-                    code.extend_from_slice(&[0x4D, 0x89, 0xD0]); // mov r8, r10
-                }
+                emit_restore_branch(code, target_kind);
                 if delay_op == BlockOp::Load {
-                    code.extend_from_slice(&[0x49, 0xFF, 0xC5]); // extra read cycle
+                    // One extra read cycle per word.
+                    let words_read = if delay_word >> 26 == 55 { 2 } else { 1 };
+                    code.extend_from_slice(&[0x49, 0x83, 0xC5, words_read]); // add r13, words_read
                 }
             }
             cold_stubs.push(ColdStub::InlineBranchEvent {
                 jcc_patch: branch_ev_patch,
+                misaligned,
                 delay_misses,
                 branch_pc,
                 kind: target_kind,
@@ -706,11 +792,27 @@ pub(super) fn emit_block(
                     // Cap reached while taken: commit pc and exit cleanly (subtract last add since normal_ret includes retired_done).
                     code.extend_from_slice(&[0x81, 0xEB]); // sub ebx, retired_done
                     code.extend_from_slice(&retired_done.to_le_bytes());
-                    let settle_pos = code.len();
-                    patch_rel32(code, ev_due_patch, settle_pos);
-                    patch_rel32(code, not_taken_patch, settle_pos);
-
                     let fallthrough = branch_pc.wrapping_add(8);
+                    let exit_phys = resolve_static_link_phys(pc, phys_address, fallthrough)
+                        .filter(|_| !super::jit::d39_off("links"));
+                    if let Some(phys) = exit_phys {
+                        // Loop finished: link straight to the code after it.
+                        code.extend_from_slice(&[0xE9, 0, 0, 0, 0]); // jmp settle
+                        let settle_patch = code.len() - 4;
+                        let not_taken_pos = code.len();
+                        patch_rel32(code, not_taken_patch, not_taken_pos);
+                        code.extend_from_slice(&[0xE9, 0, 0, 0, 0]);
+                        out_link_reqs[0] = Some((fallthrough, phys, retired_done, code.len() - 4));
+                        link_return_pos[0] = code.len();
+                        let settle_pos = code.len();
+                        patch_rel32(code, settle_patch, settle_pos);
+                    }
+                    let settle_pos = code.len();
+                    cold_stubs.push(ColdStub::EventTo { jcc_patch: ev_due_patch, exit_pos: settle_pos });
+                    if exit_phys.is_none() {
+                        patch_rel32(code, not_taken_patch, settle_pos);
+                    }
+
                     code.extend_from_slice(&[0x48, 0xB8]); // mov rax, fallthrough
                     code.extend_from_slice(&fallthrough.to_le_bytes());
                     code.extend_from_slice(&[0x48, 0xB9]); // mov rcx, pc
@@ -734,7 +836,7 @@ pub(super) fn emit_block(
                     code.extend_from_slice(&[0x81, 0xEB]); // sub ebx, retired_done
                     code.extend_from_slice(&retired_done.to_le_bytes());
                     let settle_pos = code.len();
-                    patch_rel32(code, ev_due_patch, settle_pos);
+                    cold_stubs.push(ColdStub::EventTo { jcc_patch: ev_due_patch, exit_pos: settle_pos });
                     code.extend_from_slice(&[0x48, 0xB8]); // mov rax, pc
                     code.extend_from_slice(&pc.to_le_bytes());
                     code.extend_from_slice(&[0x49, 0x89, 0x84, 0x24]); // mov [r12 + pc], rax
@@ -758,8 +860,19 @@ pub(super) fn emit_block(
                         let disp_off = code.len() - 4;
                         out_link_reqs[0] = Some((target, t_phys, retired_done, disp_off));
                     }
+                    // A TLB-mapped target on another page has no fixed physical address to link.
+                    let lookup_misses = (out_link_reqs[0].is_none()
+                        && super::jit::is_mapped(target))
+                    .then(|| {
+                        code.extend_from_slice(&[0x49, 0xB9]); // mov r9, target
+                        code.extend_from_slice(&target.to_le_bytes());
+                        emit_jr_cache_jump(code, retired_done)
+                    });
                     let commit_pos = code.len();
-                    patch_rel32(code, ja_commit_ev, commit_pos);
+                    for miss in lookup_misses.into_iter().flatten() {
+                        patch_rel32(code, miss, commit_pos);
+                    }
+                    cold_stubs.push(ColdStub::EventTo { jcc_patch: ja_commit_ev, exit_pos: commit_pos });
                     link_return_pos[0] = commit_pos;
                     code.extend_from_slice(&[0x48, 0xB8]);
                     code.extend_from_slice(&target.to_le_bytes());
@@ -768,25 +881,10 @@ pub(super) fn emit_block(
                 }
                 InlineBranchTarget::RegInR9 => {
                     // Fast in-JIT `jr $ra` / `jr` / `jalr` lookup via 1,024-entry `jr_cache` in `r15`!
-                    code.extend_from_slice(&[0x81, 0xFB, 0x00, 0x00, 0x01, 0x00]); // cmp ebx, 65536
-                    let jae_commit = emit_jae_placeholder(code);
-                    code.extend_from_slice(&[
-                        0x4C, 0x89, 0xC8, // mov rax, r9
-                        0x48, 0xC1, 0xE8, 0x02, // shr rax, 2
-                        0x25, 0xFF, 0x03, 0x00, 0x00, // and eax, 0x3FF
-                        0xC1, 0xE0, 0x04, // shl eax, 4
-                        0x4D, 0x39, 0x8C, 0x07, // cmp [r15 + rax + RUN_CTX_JR_CACHE_OFF], r9
-                    ]);
-                    code.extend_from_slice(&RUN_CTX_JR_CACHE_OFF.to_le_bytes());
-                    let jne_commit = emit_jnz_placeholder(code);
-                    code.extend_from_slice(&[0x49, 0x8B, 0x8C, 0x07]); // mov rcx, [r15 + rax + RUN_CTX_JR_CACHE_OFF + 8]
-                    code.extend_from_slice(&(RUN_CTX_JR_CACHE_OFF + 8).to_le_bytes());
-                    code.extend_from_slice(&[0x81, 0xC3]); // add ebx, retired_done
-                    code.extend_from_slice(&retired_done.to_le_bytes());
-                    code.extend_from_slice(&[0xFF, 0xE1]); // jmp rcx -> target's `cross_line_entry`!
+                    let [jae_commit, jne_commit] = emit_jr_cache_jump(code, retired_done);
 
                     let commit_pos = code.len();
-                    patch_rel32(code, ja_commit_ev, commit_pos);
+                    cold_stubs.push(ColdStub::EventTo { jcc_patch: ja_commit_ev, exit_pos: commit_pos });
                     patch_rel32(code, jae_commit, commit_pos);
                     patch_rel32(code, jne_commit, commit_pos);
                     code.extend_from_slice(&[0x4D, 0x89, 0x8C, 0x24]); // mov [r12 + pc], r9
@@ -796,7 +894,9 @@ pub(super) fn emit_block(
                     let fallthrough = branch_pc.wrapping_add(8);
                     let ft_phys = resolve_static_link_phys(pc, phys_address, fallthrough);
                     let tk_phys = resolve_static_link_phys(pc, phys_address, target);
-                    if ft_phys.is_some() || tk_phys.is_some() {
+                    let lookup_taken =
+                        tk_phys.is_none() && super::jit::is_mapped(target) && !super::jit::d39_off("links");
+                    if ft_phys.is_some() || tk_phys.is_some() || lookup_taken {
                         code.extend_from_slice(&[0x45, 0x84, 0xC0]); // test r8b, r8b
                         let jnz_taken = emit_jnz_placeholder(code);
                         if let Some(p0) = ft_phys {
@@ -813,14 +913,22 @@ pub(super) fn emit_block(
                             code.extend_from_slice(&[0xE9, 0, 0, 0, 0]);
                             out_link_reqs[1] = Some((target, p1, retired_done, code.len() - 4));
                         }
+                        let lookup_misses = lookup_taken.then(|| {
+                            code.extend_from_slice(&[0x49, 0xB9]); // mov r9, target
+                            code.extend_from_slice(&target.to_le_bytes());
+                            emit_jr_cache_jump(code, retired_done)
+                        });
                         let commit_pos = code.len();
+                        for miss in lookup_misses.into_iter().flatten() {
+                            patch_rel32(code, miss, commit_pos);
+                        }
                         patch_rel32(code, jmp_commit, commit_pos);
-                        patch_rel32(code, ja_commit_ev, commit_pos);
+                        cold_stubs.push(ColdStub::EventTo { jcc_patch: ja_commit_ev, exit_pos: commit_pos });
                         link_return_pos[0] = commit_pos;
                         link_return_pos[1] = commit_pos;
                     } else {
                         let commit_pos = code.len();
-                        patch_rel32(code, ja_commit_ev, commit_pos);
+                        cold_stubs.push(ColdStub::EventTo { jcc_patch: ja_commit_ev, exit_pos: commit_pos });
                     }
                     code.extend_from_slice(&[0x48, 0xB8]); // mov rax, fallthrough
                     code.extend_from_slice(&fallthrough.to_le_bytes());
@@ -1062,7 +1170,7 @@ pub(super) fn emit_block(
         let last_w = words[words.len() - 1];
         let last_op = supported(last_w).unwrap();
         let is_cop1_branch = (last_w >> 26) == 17 && ((last_w >> 21) & 0x1F) == 8;
-        if !last_op.is_branch() && !is_cop1_branch {
+        if !last_op.is_branch() && !is_cop1_branch && last_w != 0x4200_0018 {
             let fallthrough = pc + (words.len() as u64) * 4;
             if let Some(ft_phys) = resolve_static_link_phys(pc, phys_address, fallthrough) {
                 code.extend_from_slice(&[0xE9, 0, 0, 0, 0]);
@@ -1103,12 +1211,18 @@ pub(super) fn emit_block(
     ]);
 
     // Out-of-line cold stubs.
+    let cold_start = code.len();
     epilogue_jumps.reserve(cold_stubs.len() * 2);
     for stub in cold_stubs {
         match stub {
+            ColdStub::EventTo { jcc_patch, exit_pos } => {
+                emit_event_tick(code, jcc_patch);
+                code.extend_from_slice(&[0xE9, 0, 0, 0, 0]);
+                let exit = code.len() - 4;
+                patch_rel32(code, exit, exit_pos);
+            }
             ColdStub::Event { jcc_patch, ret_val } => {
-                let pos = code.len();
-                patch_rel32(code, jcc_patch, pos);
+                emit_event_tick(code, jcc_patch);
                 code.push(0xB8);
                 code.extend_from_slice(&ret_val.to_le_bytes());
                 emit_jmp(code, &mut epilogue_jumps);
@@ -1153,8 +1267,7 @@ pub(super) fn emit_block(
                 patch_rel32(code, resume_jmp, resume_pos);
 
                 for (p, ret_val) in run_ev_patches {
-                    let ev_pos = code.len();
-                    patch_rel32(code, p, ev_pos);
+                    emit_event_tick(code, p);
                     code.push(0xB8);
                     code.extend_from_slice(&ret_val.to_le_bytes());
                     emit_jmp(code, &mut epilogue_jumps);
@@ -1201,8 +1314,7 @@ pub(super) fn emit_block(
                 patch_rel32(code, resume_jmp, resume_pos);
 
                 // Event exit for slow mem
-                let ev_pos = code.len();
-                patch_rel32(code, ev_patch, ev_pos);
+                emit_event_tick(code, ev_patch);
                 code.push(0xB8);
                 code.extend_from_slice(&retired.to_le_bytes());
                 emit_jmp(code, &mut epilogue_jumps);
@@ -1252,8 +1364,7 @@ pub(super) fn emit_block(
                 code.extend_from_slice(&0u32.to_le_bytes());
                 patch_rel32(code, resume_jmp, resume_pos);
 
-                let ev_pos = code.len();
-                patch_rel32(code, ev_patch, ev_pos);
+                emit_event_tick(code, ev_patch);
                 code.push(0xB8);
                 code.extend_from_slice(&retired.to_le_bytes());
                 emit_jmp(code, &mut epilogue_jumps);
@@ -1297,8 +1408,7 @@ pub(super) fn emit_block(
                 code.extend_from_slice(&0u32.to_le_bytes());
                 patch_rel32(code, resume_jmp, resume_pos);
 
-                let ev_pos = code.len();
-                patch_rel32(code, ev_patch, ev_pos);
+                emit_event_tick(code, ev_patch);
                 code.push(0xB8);
                 code.extend_from_slice(&retired.to_le_bytes());
                 emit_jmp(code, &mut epilogue_jumps);
@@ -1313,21 +1423,28 @@ pub(super) fn emit_block(
             }
             ColdStub::InlineBranchEvent {
                 jcc_patch,
+                misaligned,
                 delay_misses,
                 branch_pc,
                 kind,
                 retired,
             } => {
+                emit_event_tick(code, jcc_patch);
+                code.extend_from_slice(&[0xE9, 0, 0, 0, 0]);
+                let to_event = code.len() - 4;
                 let pos = code.len();
                 for miss in delay_misses.into_iter().flatten() {
                     patch_rel32(code, miss, pos);
                 }
-                if matches!(kind, InlineBranchTarget::Conditional { .. }) && delay_misses.iter().any(Option::is_some) {
-                    code.extend_from_slice(&[0x4D, 0x89, 0xD0]); // mov r8, r10
+                if delay_misses.iter().any(Option::is_some) {
+                    emit_restore_branch(code, kind);
                 }
-                // An event before the slot already has the condition in r8.
+                // An exit before the slot already has the condition in r8 or the target in r9.
                 let event_pos = code.len();
-                patch_rel32(code, jcc_patch, event_pos);
+                patch_rel32(code, to_event, event_pos);
+                if let Some(p) = misaligned {
+                    patch_rel32(code, p, event_pos);
+                }
                 emit_spill_r13(code, &off);
                 // Prepare Win64 args: rcx=r12(Device*), rdx=branch_pc, r8=target, r9d=taken.
                 match kind {
@@ -1387,6 +1504,8 @@ pub(super) fn emit_block(
         patch_rel32(code, j_pos, epilogue_common);
     }
 
+    let cold = cold_start..code.len();
+
     let mut links: [Option<RawLinkOut>; 2] = [None, None];
     for (slot_idx, req) in out_link_reqs.into_iter().enumerate() {
         if let Some((target_pc, target_phys, ret_cnt, hot_disp_off)) = req {
@@ -1418,6 +1537,7 @@ pub(super) fn emit_block(
         cross_line_entry_off,
         same_line_entry_off,
         links,
+        cold,
     }
 }
 
@@ -2496,6 +2616,7 @@ fn helper_writes_gpr0(op: BlockOp, opcode: u32) -> bool {
     let rs = (opcode >> 21) & 0x1F;
     match op {
         BlockOp::Jalr => rd == 0,
+        BlockOp::Addi => rt == 0,
         BlockOp::Load => rt == 0 && !matches!(opcode >> 26, 49 | 53),
         BlockOp::Store => rt == 0 && matches!(opcode >> 26, 56 | 60),
         BlockOp::Cop0 => rt == 0 && matches!(rs, 0 | 1),
@@ -2535,6 +2656,18 @@ fn emit_call_no_arg(code: &mut Vec<u8>, address: u64) {
     code.extend_from_slice(&[0xFF, 0xD0]);
 }
 
+/// Starts the cold path of the event check at `jcc_patch`: resumes right after the check when
+/// `event_tick` handled the event, otherwise falls through to the block exit.
+fn emit_event_tick(code: &mut Vec<u8>, jcc_patch: usize) {
+    let pos = code.len();
+    patch_rel32(code, jcc_patch, pos);
+    code.extend_from_slice(&[0x41, 0xFF, 0x97]); // call [r15 + event_tick]
+    let disp = std::mem::offset_of!(super::jit::JitRunCtx, event_tick) as i32;
+    code.extend_from_slice(&disp.to_le_bytes());
+    let resume = emit_je_placeholder(code);
+    patch_rel32(code, resume, jcc_patch + 4);
+}
+
 fn emit_ja_placeholder(code: &mut Vec<u8>) -> usize {
     code.extend_from_slice(&[0x0F, 0x87]);
     let p = code.len();
@@ -2570,6 +2703,7 @@ fn emit_jmp(code: &mut Vec<u8>, patches: &mut Vec<usize>) {
 }
 
 fn patch_rel32(code: &mut [u8], patch_offset: usize, target: usize) {
+    BRANCHES.with_borrow_mut(|branches| branches.push((patch_offset, target)));
     let displacement = i32::try_from(target as i64 - (patch_offset as i64 + 4))
         .expect("block branch displacement must fit rel32");
     code[patch_offset..patch_offset + 4].copy_from_slice(&displacement.to_le_bytes());
@@ -2582,6 +2716,7 @@ fn emit_disp32(code: &mut Vec<u8>, offset: usize) {
 
 fn helper_for(op: BlockOp) -> u64 {
     let address: unsafe extern "system" fn(*mut device::Device, u32) -> u8 = match op {
+        BlockOp::Addi => block_addi,
         BlockOp::Load => block_load,
         BlockOp::Store => block_store,
         BlockOp::Cop0 => block_cop0,
@@ -2606,7 +2741,11 @@ unsafe extern "system" fn cold_materialize_branch(
     let device = unsafe { &mut *device };
     device.cpu.pc = branch_pc;
     if taken != 0 {
-        device.cpu.branch_state.state = device::cpu::State::Take;
+        device.cpu.branch_state.state = if target_pc & 3 == 0 {
+            device::cpu::State::Take
+        } else {
+            device::cpu::State::TakeAddressError
+        };
         device.cpu.branch_state.pc = target_pc;
     } else {
         device.cpu.branch_state.state = device::cpu::State::NotTaken;
@@ -2705,6 +2844,12 @@ unsafe extern "system" fn block_cache(device: *mut device::Device, opcode: u32) 
         device.cpu.branch_state.state == device::cpu::State::Exception
             || (opcode >> 16) & 3 == 0,
     )
+}
+
+unsafe extern "system" fn block_addi(device: *mut device::Device, opcode: u32) -> u8 {
+    let device = unsafe { &mut *device };
+    device::cpu_instructions::addi(device, opcode);
+    u8::from(device.cpu.branch_state.state == device::cpu::State::Exception)
 }
 
 unsafe extern "system" fn block_cop0(device: *mut device::Device, opcode: u32) -> u8 {

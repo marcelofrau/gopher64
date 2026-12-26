@@ -127,7 +127,7 @@ instead of `--stat`. Use the same path exclusions for incremental comparisons.
 
 **Historical baseline (2026-12-11, local `main...uwp/main`):** 18 upstream-owned files; 1,166 insertions and 104 deletions (1,270 changed lines). The old 400-line ceiling was exceeded and the 20-file ceiling was nearly exhausted; neither is a pass/fail gate. [D-19](03-decisions.md#d-19) records why.
 
-**Current baseline (2026-12-19, `uwp/main`):** 25 upstream-owned files; 1,287 insertions and 106 deletions. See the R10 inventory below.
+**Current baseline (2026-12-19, `uwp/main`):** 25 upstream-owned files; 1,292 insertions and 106 deletions. See the R10 inventory below.
 
 **Previous baseline (2026-12-14, `uwp/main`):** 22 upstream-owned files; 1,216 insertions and 104 deletions (1,320 changed lines). Relative to the 2026-12-13 baseline (20 files, +1,188 / -104), D-29 adds I-Cache refill notification in `src/device/cache.rs` (+5 / -0), RSP block-dynarec delegation in `src/device/rsp_cpu.rs` (+10 / -0), IMEM write notifications + `begin_rsp_scope` cleanup in `src/device/rsp_interface.rs` (+12 / -0 net), `/.env` exclusion in `.gitignore` (+1 / -0), and `pub(crate)` visibility on the D-22 test-only oracle seam in `src/ui.rs` (+1 / -1).
 
@@ -144,6 +144,8 @@ The repo must build and work the same on any machine with the workspace layout `
 - Check: `git grep -nE '[A-Za-z]:[\\/]'` over port-owned files must return nothing except console-side examples (e.g. `E:\gopher64` drive probes) and documentation of standard install locations via environment variables.
 
 ## Upstream-file inventory (R10 current baseline, 2026-12-19)
+
+**D-36 (YODA).** One upstream file, +5 / -0 relative to D-35. The offline UWP limiter delegates to `src/ui/uwp/time.rs`. On sync, verify that the first field enters the limiter, host toggles reset its deadline, and rollback bypasses it.
 
 **D-30 through D-35 (YODA).** Relative to `0b528e0`: 9 upstream files, +110 / -6. Against `main`: 25 files, +1,287 / -106. Only desktop unit tests omit RDRAM renderer waits. Review the TLB mirror against map/unmap and state restoration on sync.
 
@@ -167,14 +169,14 @@ Every file below differs from `main`. Counts are insertions/deletions from `git 
 | `src/device/rsp_cpu.rs` | RSP x86_64 block dynarec fast-path delegation + PC oracle test seam (D-22, D-29) | 10 / 0 |
 | `src/device/rsp_interface.rs` | UWP timing, IMEM notifications and checked single-row DMEM transfers (D-21, D-22, D-29, D-31) | 35 / 0 |
 | `src/device/tlb.rs` | Mirror TLB map and unmap operations (D-30) | 15 / 0 |
-| `src/device/vi.rs` | UWP pacing, VI counter and 0c timing scope (D-07, D-21) | 13 / 0 |
+| `src/device/vi.rs` | UWP pacing, VI counter, 0c timing scope and offline field deadlines (D-07, D-21, D-36) | 18 / 0 |
 | `src/lib.rs` | UWP entry/netplay gating (D-02, D-09) | 20 / 1 |
 | `src/retroachievements.rs` | Discord gating (D-09) | 19 / 0 |
 | `src/savestates.rs` | In-RAM menu Resume (D-14) | 19 / 0 |
 | `src/ui.rs` | UWP platform, dirs, audio handle and desktop-only oracle test hook (D-04, D-08, D-10, D-11, D-22, D-29) | 27 / 2 |
 | `src/ui/audio.rs` | XAudio2 shim selection (D-08) | 32 / 24 |
 | `src/ui/config.rs` | UWP scaling filter and write errors (D-02, D-10) | 43 / 5 |
-| `src/ui/input.rs` | Gamepad delegates (D-04) | 15 / 0 |
+| `src/ui/input.rs` | Gamepad delegates and remote input (D-04, D-42) | 15 / 0 |
 | `src/ui/video.rs` | UWP window, diagnostics, scanout filter and desktop headless test seam (D-02, D-07, D-09, D-14, D-30) | 68 / 7 |
 
 **D-31 working tree measurement (YODA, 2026-12-19).** Against local `main`, the complete workspace including pre-existing changes has 25 upstream-owned files, +1,238 / -103. This increment adds 15 lines in `events.rs` and 18 in `rsp_interface.rs`, with no deletions. The UWP and desktop test hooks delegate to `src/ui/uwp/dynarec/scheduling.rs`. On sync, check every writer of the event array and verify that RDP checks precede copies and that the DMA register and timing tail remains shared.

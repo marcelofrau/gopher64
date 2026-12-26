@@ -45,9 +45,9 @@ entries older than the two most recent working days into `handoff-archive/`. Mov
 replace absolute paths with relative descriptions. Then update **Current state** and **History**
 below. Never delete history.
 
-## Current state (2026-12-19, YODA)
+## Current state (2026-12-26, YODA)
 
-Resume at **D-35 retail validation** below. Use [doc 26](26-dynarec-checklist.md) for measurements and [doc 24](24-opencode-agents-and-models.md) for MAI routing.
+Performance work is paused at **D-44 milestone** below. Use [doc 26](26-dynarec-checklist.md) for measurements and [doc 24](24-opencode-agents-and-models.md) for MAI routing.
 
 ## Earlier state (2026-12-14)
 
@@ -477,3 +477,39 @@ User requests MAI Code 2 Flash for builds, lookups, offline logs and bookkeeping
 ## D-35 retail validation - 2026-12-19 (YODA)
 
 Tag `uwp-d35-cruisn-usa` pairs the Gopher64 and Mesa forks. Rebuild Dozen from the matching Mesa source. User F5 Release `0.2544.1054.37003` loaded driver `8CE75729`. Cruis'n USA V1.2 at 1x Nearest, SSAA off, VSync on reached 59.81 VI/s over 1,685 race frames. Pools averaged 0.0271 ms vs 1.086 ms on D-34. The user heard rare audio skips despite zero sampled underruns. Audio remains open. The PDB issue was resolved and `FLAG_NO_EDGE` was dropped. Other games remain unverified on D-35 Xbox. The tag excludes unrelated local shell work present at F5.
+
+## D-37 handoff — 2026-12-19 (YODA)
+
+### Goal
+Sustain nominal VI speed, smooth presentation and continuous audio on Xbox without changing guest timing.
+
+### Where we are
+Paused for quota. D-35 is published; D-36 and D-37 are local, uncommitted on `uwp/main` (`60fdc79`). D-36 covered six Xbox games. D-37 passed 56 default tests and seven 500M locksteps. User tested Mario Kart, Cruis'n World, GoldenEye and Perfect Dark. See doc 26 for individual captures. Perfect Dark remains slow even without arena resets. Audio concealment covered only 5.35% of its deficit.
+
+### Next step
+Confirm D-38 scope before implementation. First compare 128 vs 256 MiB locally at fixed entry cap, measuring resets, compilation cost and memory. Then profile pending delay slots and RSP synchronization separately. Research pitch-preserving time stretching. D-38 is untested.
+
+### Key files
+- `src/ui/uwp/dynarec/{arena,jit,emit_x64,rsp_jit,oracle,tests}.rs`: capacity, execution and A/B tests.
+- `uwp/audio/g64_xaudio2.cpp`: short-gap recovery.
+- `uwp/compat/g64_diag.cpp`, `scripts/uwp/probe.ps1`: cadence and counters.
+
+### Open questions
+Which stalls persist after warmup? Audible quality remains unconfirmed. Live scenes differed; boot benchmarks cannot predict gameplay.
+
+### Context that would be lost
+Keep Dozen `8CE75729`. Preserve unrelated shell, SFX, assets, host, project, preview and Mesa edits. Use MAI routing per doc 24. Only the user deploys or launches. Require local gains before another F5.
+
+### Suggested skills
+`performance-optimization` for A/B; `g64-live-probe` only after user confirmation.
+
+## D-44 milestone - 2026-12-26 (YODA)
+
+Tag `uwp-d44-perfect-dark` closes D-36 to D-44: pacing, audio stretching, mapped jumps, RSP wait handling, remote probe control and code layout. It also includes the shell, sound effect and icon work. The Dozen source is unchanged by this step.
+
+- Desktop: 62 default tests, seven 500M locksteps, Clippy without default features and the UWP Release build passed.
+- Xbox: before D-43, the Perfect Dark hall ran at about 47.8 VI/s with audio gaps. With D-43 the user reported a clear improvement. No matched-scene measurement was taken.
+- The user ran D-44 (`0.2551.1317.33509`) and accepted the milestone. The live A/B of its code layout (`dynarec=1` vs `dynarec=2`) was not done, so its gain is unproven.
+- First GoldenEye reading on D-44: about 22% of sampled superloop time was in generated code. The rest includes events, RSP, video and pacing. Separate those before choosing the next target.
+- Package versions are now the `Cargo.toml` version plus a local build counter. `build-host.ps1` keeps three packages and three import audits.
+- Open: `input`, `say`, `exit` and `resume` over the probe on Xbox, and the RDP/Dozen review.

@@ -279,6 +279,11 @@ fn reset_pace_deadline(device: &mut device::Device) {
 
 fn speed_limiter(device: &mut device::Device) {
     let seconds = frame_time(device);
+    // UWP-PORT: distribute offline pacing across individual fields (D-36).
+    #[cfg(target_vendor = "uwp")]
+    if device.netplay.is_none() {
+        return crate::ui::uwp::time::pace_field(&mut device.ui.speed_limiter, seconds);
+    }
     let mut speed_limiter_toggled = false;
     let mut interval =
         std::time::Duration::from_secs_f64(seconds * device.ui.speed_limiter.limit_freq as f64);

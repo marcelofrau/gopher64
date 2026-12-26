@@ -19,6 +19,7 @@
 
 #include "host_log.h"
 #include "probe_server.h"
+#include "remote_control.h"
 #include "../shell/shell.h"
 #include <vector>
 
@@ -401,7 +402,8 @@ int main(int, char**) {
         bool open_picker = false;
         bool open_cover_picker = false;
         std::string pending_launch;
-        int launch_delay = 0; // frames to present the "Loading" status before the blocking copy
+        bool pending_resume = false;
+        int launch_delay = 0; // frames to present "Loading" & let the launch chime play before handoff
         g64shell::ShellOptions shell_options;
         shell_options.local_root = root_path;
         if (const char* base = SDL_GetBasePath()) shell_options.assets_root = std::filesystem::u8path(base) / L"shell";
@@ -410,6 +412,9 @@ int main(int, char**) {
         shell_options.can_resume = !resumable_rom.empty() && gopher64_uwp_has_resume();
         auto shell = std::make_unique<g64shell::Shell>(renderer, shell_options);
         log("Entering frontend loop");
+        remote_set_phase("menu");
+        std::vector<g64shell::Game> remote_games_seen;
+        uint64_t remote_games_generation = ~0ull;
         while (running) {
             SDL_Event event;
             int traced_events = 0;
@@ -456,8 +461,27 @@ int main(int, char**) {
                     log(status.empty() ? "Cover image applied" : status);
                 }
             }
-            const bool busy = picker_pending || autoboot || !pending_launch.empty();
-            switch (shell->frame(status, busy)) {
+            const bool busy = picker_pending || autoboot || !pending_launch.empty() || pending_resume;
+            const uint64_t games_generation = shell->library().snapshot(remote_games_generation, remote_games_seen);
+            if (games_generation != remote_games_generation) {
+                remote_games_generation = games_generation;
+                std::vector<RemoteGame> list;
+                for (const auto& game : remote_games_seen) list.push_back({game.title, game.path, game.cart_id, game.region});
+                remote_set_games(std::move(list));
+            }
+            remote_take_message(status);
+            g64shell::Action action = shell->frame(status, busy);
+            std::string launch_path = shell->launch_path();
+            if (action == g64shell::Action::None && !busy && !first_frame) {
+                RemoteCommand remote = remote_take_command();
+                if (remote.kind == RemoteCommand::Kind::Launch) {
+                    action = g64shell::Action::Launch;
+                    launch_path = std::move(remote.path);
+                } else if (remote.kind == RemoteCommand::Kind::Resume) {
+                    action = g64shell::Action::Resume;
+                }
+            }
+            switch (action) {
             case g64shell::Action::OpenRom: open_picker = true; break;
             case g64shell::Action::PickCover: open_cover_picker = true; break;
 
@@ -465,8 +489,8 @@ int main(int, char**) {
                 gopher64_uwp_clear_resume();
                 resumable_rom.clear();
                 resumable_title.clear();
-                pending_launch = shell->launch_path();
-                launch_delay = 2;
+                pending_launch = launch_path;
+                launch_delay = 10;
                 status = "Loading " + pending_launch + "...";
                 log(status);
                 break;
@@ -474,7 +498,8 @@ int main(int, char**) {
                 if (!resumable_rom.empty() && gopher64_uwp_request_resume()) {
                     if (!resumable_title.empty()) SetEnvironmentVariableW(L"G64_GAME_TITLE", resumable_title.c_str());
                     rom = resumable_rom;
-                    autoboot = true;
+                    pending_resume = true;
+                    launch_delay = 10;
                     status = "Resuming game...";
                     log(status);
                 } else {
@@ -488,7 +513,7 @@ int main(int, char**) {
             }
             ImGui::Render();
             if (first_frame) log("First frame: rendering draw data");
-            SDL_SetRenderDrawColor(renderer, 20, 22, 28, 255);
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
             SDL_RenderClear(renderer);
             ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
             if (first_frame) log("First frame: presenting");
@@ -512,6 +537,10 @@ int main(int, char**) {
                 status = "Waiting for cover image selection...";
                 log("Opening cover image file picker");
                 choose_file(picker, true);
+            }
+            if (pending_resume && running && --launch_delay <= 0) {
+                pending_resume = false;
+                autoboot = true;
             }
             if (!pending_launch.empty() && running && --launch_delay <= 0) {
                 // Runs after the "Loading" frame was presented; the core cannot open paths
@@ -546,7 +575,9 @@ int main(int, char**) {
         log("Frontend shut down");
         if (frontend_failed) { result = 1; break; }
         if (!launch) break;
+        remote_set_phase("game", utf8(resumable_title));
         result = run_rust(rom);
+        remote_set_phase("returning");
         if (result == 0 && gopher64_uwp_has_resume()) {
             resumable_rom = rom;
             status = "Game paused. Select Resume to continue.";

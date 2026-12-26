@@ -7,6 +7,26 @@
 // WaitForSingleObject, CloseHandle) are all in the UWP partition. (D-14)
 
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
+
+// Keep phase across short overruns. After a missed field, avoid a burst of catch-up frames.
+fn next_field(deadline: Instant, now: Instant, interval: Duration) -> Instant {
+    let next = deadline + interval;
+    if next <= now { now + interval } else { next }
+}
+
+#[cfg(target_vendor = "uwp")]
+pub fn pace_field(limiter: &mut crate::ui::SpeedLimiter, seconds: f64) {
+    limiter.limit_freq = 1;
+    let interval = Duration::from_secs_f64(seconds);
+    let now = Instant::now();
+    let deadline = limiter.next_pace_deadline.unwrap_or(now);
+    if now < deadline {
+        precise_sleep(deadline - now);
+        super::diag::record_pace_wall_ns(now.elapsed());
+    }
+    limiter.next_pace_deadline = Some(next_field(deadline, Instant::now(), interval));
+}
 
 type Handle = *mut c_void;
 
@@ -94,5 +114,36 @@ fn wait_on_timer(dur: std::time::Duration) {
     });
     if !waited {
         std::thread::sleep(dur);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn field_deadlines() {
+        let start = Instant::now();
+        let interval = Duration::from_micros(16720);
+        assert_eq!(next_field(start, start + Duration::from_millis(2), interval), start + interval);
+        let late = start + Duration::from_secs(1);
+        assert_eq!(next_field(start, late, interval), late + interval);
+        for stride in [3, 1] {
+            let mut deadline = start + interval * stride;
+            let mut now = start;
+            let mut slow = 0;
+            for i in 1..=120 {
+                let before = now;
+                now += Duration::from_micros(14720);
+                if i % stride == 0 {
+                    now = now.max(deadline);
+                    deadline = next_field(deadline, now, interval * stride);
+                }
+                slow += u32::from(now - before > Duration::from_millis(20));
+            }
+            assert_eq!(now - start, interval * 120);
+            assert_eq!(slow, if stride == 3 { 40 } else { 0 });
+            println!("stride={stride} over20={slow}/120 elapsed={:?}", now - start);
+        }
     }
 }

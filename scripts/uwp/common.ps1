@@ -64,6 +64,55 @@ function Get-UwpHostOutputDir([string]$Root, [string]$Version) {
     return $output
 }
 
+# Upstream version from Cargo.toml plus a build number that grows on every build of this checkout.
+function New-UwpPackageVersion([string]$Root, [string]$Output) {
+    $cargo = Get-Content -LiteralPath (Join-Path $Root 'Cargo.toml') -Raw
+    if ($cargo -notmatch '(?ms)^\[package\][^\[]*?^version\s*=\s*"(\d+\.\d+\.\d+)') { throw 'Cargo.toml has no package version.' }
+    $upstream = $Matches[1]
+    New-Item -ItemType Directory -Path $Output -Force | Out-Null
+    # Exclusive access: two builds must not take the same number.
+    $stream = [IO.File]::Open((Join-Path $Output 'build-number.txt'), 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        $text = [IO.StreamReader]::new($stream).ReadToEnd().Trim()
+        $last = 0
+        if ($text -and -not [int]::TryParse($text, [ref]$last)) { throw "Invalid build number: $text" }
+        # Recover from a lost counter using the packages still on disk.
+        foreach ($package in Get-ChildItem -LiteralPath (Join-Path $Output 'AppPackages') -Directory -ErrorAction SilentlyContinue) {
+            if ($package.Name -match '^gopher64-uwp_[1-9]\d*\.\d+\.\d+\.(\d+)_x64') { $last = [math]::Max($last, [int]$Matches[1]) }
+        }
+        $next = $last + 1
+        if ($next -gt 65535) { throw 'The UWP build number exceeded 65535.' }
+        $bytes = [Text.Encoding]::ASCII.GetBytes("$next")
+        $stream.SetLength(0)
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally { $stream.Dispose() }
+    return "$upstream.$next"
+}
+
+# Keeps the newest packages of one configuration and deletes the older ones.
+function Remove-OldUwpPackages([string]$PackageDir, [string]$Configuration, [int]$Keep = 3) {
+    $suffix = if ($Configuration -eq 'Debug') { '_Debug' } else { '' }
+    $old = @(Get-ChildItem -LiteralPath $PackageDir -Directory |
+        Where-Object { $_.Name -match "^gopher64-uwp_\d+\.\d+\.\d+\.\d+_x64${suffix}_Test$" -and -not $_.LinkType } |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -Skip $Keep)
+    foreach ($package in $old) {
+        try { Remove-Item -LiteralPath $package.FullName -Recurse -Force -ErrorAction Stop }
+        catch { Write-Warning "Could not delete old package $($package.Name): $($_.Exception.Message)" }
+    }
+    if ($old.Count) { Write-Host "Old $Configuration packages cleaned up: $($old.Count) (keeping $Keep)." }
+}
+
+# Each import audit extracts the packaged modules into its own GUID directory.
+function Remove-OldUwpAudits([string]$AuditDir, [int]$Keep = 3) {
+    $old = @(Get-ChildItem -LiteralPath $AuditDir -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^[0-9a-f]{32}$' -and -not $_.LinkType } |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -Skip $Keep)
+    foreach ($audit in $old) {
+        try { Remove-Item -LiteralPath $audit.FullName -Recurse -Force -ErrorAction Stop }
+        catch { Write-Warning "Could not delete old audit $($audit.Name): $($_.Exception.Message)" }
+    }
+}
+
 function Assert-UwpRuntimeFiles($Zip) {
     foreach ($name in @('gopher64-uwp.exe', 'SDL3.dll', 'SDL3_ttf.dll', 'vulkan_dzn.dll', 'dxil.dll')) {
         if (-not $Zip.GetEntry($name)) { throw "Package is missing $name" }

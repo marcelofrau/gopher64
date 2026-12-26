@@ -59,6 +59,12 @@ static PFN_vkVoidFunction VKAPI_CALL instance_mock(VkInstance, const char *name)
 }
 
 int main() {
+    G64Video::Cadence cadence;
+    for (unsigned i = 0; i < 8; ++i) cadence.add(i % 2 ? 9 : 24, (i / 2) % 2);
+    assert(cadence.long_short == 4 && cadence.changes == 3 && cadence.max_change_ms == 33);
+    cadence.add(33, 1);
+    cadence.add(17, 0);
+    assert(cadence.max_change_ms == 59 && cadence.long_short == 4);
     using namespace G64Video;
     instance_proc = instance_mock;
     volkInitializeCustom(get_instance);

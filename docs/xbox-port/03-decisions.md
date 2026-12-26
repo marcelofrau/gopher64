@@ -515,3 +515,39 @@ Keep the previous scanout live through blending and invalid input. Reuse compati
 ## D-35 - Dispatch directly from the indirect argument buffer (2026-12-19, YODA)
 
 Pair this revision with `marcelofrau/mesa-uwp` commit `00b0f45aeb90ca158894f6c0b32be35eb5e655a3`. Shaders that read `NumWorkGroups` still need the full command signature. Other shaders can use the original dispatch arguments without allocating a temporary buffer. Preserve this distinction on cache reload. The Xbox race reached 59.81 VI/s. Rare audible skips remain unresolved.
+
+## D-36 - Pace offline fields individually and avoid false audio recovery (2026-12-19, YODA)
+
+**Evidence.** The D-35 race recorded 498 timed waits across 1,685 fields. The last 362 fields had 121 waits totaling 731.15 ms. The adaptive limiter can group three fields, concentrating several milliseconds of waiting in one frame. Use one deadline per offline UWP field at the guest's computed rate. Preserve phase on short overruns and restart the schedule after missing a full interval. Keep netplay, rollback, limiter toggles, guest cycles and graphics settings unchanged.
+
+**Audio.** At 22,047 Hz input, 33,600 Hz output and ratio 1.0003, 336 stereo input frames can fill all 512 output frames while draining the input ring. D-35 reported zero available, so the next 336-frame DMA at 16.72 ms per VI would receive 401 frames of silence despite a full refill. Count that output block as playable until the next refill. Keep the input queue measurement for drift control, and allow recovery after a short refill, clear or failed submit. No buffer growth. Record the minimum input depth, exact drains, cleared frames, playback position, voice queue, engine glitch count and voice errors in the existing five-second report. The repro demonstrates a possible gap; its occurrence on Xbox remains unconfirmed.
+
+**Local checks.** The XAudio2 test now uses the production ring capacity and checks the existing fade, overflow, exact drains, real starvation and clearing. The deterministic test in `time.rs` gave 40 vs zero frames above 20 ms in 120 fields at equal elapsed time. A separate Windows timer harness alternated three-field and single-field deadlines in ABBA order with synthetic work of 14.12, 15.32 and 14.72 ms. The first run during a build had single-field p95 up to 49.42 ms. Three subsequent runs measured p95 20.119 vs 16.720–16.724 ms at a mean of 16.72 ms. This isolates cadence, excluding emulator and GPU work. Compare D-35's 18.5% over 20 ms, 59.81 VI/s and audible skips on the same Xbox track before accepting the change.
+
+## D-38 - Keep TLB-mapped code native across jumps and events (2026-12-25, YODA)
+
+Cache jump targets in TLB-mapped pages by virtual address and drop them after any TLB write, because block line guards check physical tags only. Continue the superloop after events, running a pending ALU or load delay slot with the interpreter handler. Any slot that could change mappings, load a savestate or need a refill returns to `cpu::run` before side effects. Raise the VR4300 code arena to 256 MiB, with a 128 MiB fallback, after GoldenEye and Perfect Dark filled 128 MiB on Xbox. Guest timing is unchanged in seven 500M locksteps. Measurements and rejected experiments are in doc 26. Xbox behavior is untested.
+
+## D-39 - Keep evicted lines and memory delay slots in the superloop (2026-12-25, YODA)
+
+Refill an evicted I-cache line inside the superloop instead of returning to `cpu::run`, but do not relink that edge: blocks that evict each other would relink and bail on every pass. Inline `blezl`, `bgtzl` and integer memory delay slots, including under `jr` and `jalr`. Misses and faults still finish in the interpreter. Guest timing is unchanged in seven 500M locksteps. Measurements are in doc 26. Xbox behavior is untested.
+
+## D-40 - Service the RSP semaphore wait from native VR4300 code (2026-12-25, YODA)
+
+Match only the exact Perfect Dark wait loop and compute each pass without entering RSP code. Let VR4300 blocks service that SP event and continue, instead of skipping passes, so COUNT, the timeout counter and event order stay identical to the interpreter. Measurements are in doc 26. Xbox behavior is untested.
+
+## D-41 - Stretch audio before the queue runs dry (2026-12-25, YODA)
+
+When emulation runs below real time, repeat correlated waveform periods from the queued audio instead of playing silence. This keeps pitch and avoids a larger permanent buffer. It hides a slowdown, it does not fix one: audio plays slower along with the game. Measurements are in doc 26. Xbox sound is untested.
+
+## D-42 - Remote control through the live probe (2026-12-26, YODA)
+
+The probe can list, launch, resume and exit games, inject player 1 input, show a message and report state (`uwp/host/remote_control.cpp`, `scripts/uwp/probe.ps1`). State-changing routes need POST and `X-G64-Control: 1`, which blocks web pages through CORS preflight. There is no password: any device on the LAN that knows the routes can control a running app. Local stick input overrides the remote stick.
+
+## D-43 - Compute repeated RSP register waits (2026-12-26, YODA)
+
+A burst that ends in the state where it started, inside a loop limited to scalar operations and SP/DPC polling reads, repeats until a polled register changes. `spin_poll` returns the learned cycles without entering native code, and `event_tick` services such events from VR4300 blocks. Loops with counters, stores or other side effects run normally. Passes are computed, never skipped. The host log reports dominant bursts as `rsp-bursts:`.
+
+## D-44 - Separate hot and cold VR4300 code (2026-12-26, YODA, Xbox result pending)
+
+Generated cold stubs go to the second half of the dual-view arena so that code that normally runs is dense. The hypothesis is that instruction cache and TLB misses dominate on Xbox. Desktop boot traces showed no measurable gain. Probe mode `dynarec=2` restores the mixed layout for a live A/B run and flushes the block cache on each switch. Keep the split only if Xbox evidence supports it.

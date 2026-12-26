@@ -189,7 +189,7 @@ fn drop_screen_event(device: &mut device::Device) {
     }
 }
 
-fn step_interpreter_once(device: &mut device::Device) {
+pub(super) fn step_interpreter_once(device: &mut device::Device) {
     drop_screen_event(device);
     device.cpu.gpr[0] = 0;
     let (cached, err);
@@ -404,6 +404,11 @@ fn headless_rom_boot_lockstep_matches_interpreter() {
                     for _ in 0..delta {
                         step_interpreter_once(&mut expected);
                     }
+                    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+                    if let Some((line, fill_phys)) = super::jit::CHAIN_FILL.take() {
+                        assert!(!device::cache::icache_hit(&expected, line, fill_phys));
+                        device::cache::icache_fill(&mut expected, line, fill_phys);
+                    }
                     retired_total += delta;
                 } else {
                     device::cache::icache_fetch(&mut actual, virt, phys);
@@ -604,6 +609,7 @@ fn headless_rom_speed_bench() {
     let warmup_steps = 150_000_000;
     let bench_steps = 300_000_000;
     let profile_fallbacks = std::env::var_os("GOPHER64_PROFILE_FALLBACKS").is_some();
+    let jit_only = std::env::var_os("GOPHER64_BENCH_JIT_ONLY").is_some();
 
     for path in paths.split(';').filter(|p| !p.trim().is_empty()) {
         let rom = device::get_rom_contents(&std::path::PathBuf::from(path.trim()))
@@ -621,6 +627,7 @@ fn headless_rom_speed_bench() {
         let mut jit_blocks = 0u64;
 
         for use_jit in [true, false] {
+            if !use_jit && jit_only { break; }
             super::jit::set_enabled(use_jit);
             let mut dev = init_headless_rom_device(&rom, use_jit);
             dev.rsp.cpu.cop0_instrs[4] = |d, op| {
@@ -652,7 +659,7 @@ fn headless_rom_speed_bench() {
             };
             dev.cpu.running = true;
 
-            let fallback = std::cell::RefCell::new(std::collections::HashMap::<(u64, u32), u64>::new());
+            let fallback = std::cell::RefCell::new(std::collections::HashMap::<_, u64>::new());
             let run_steps = |d: &mut device::Device, budget: u64, jit_on: bool| {
                 let mut retired = 0u64;
                 while retired < budget {
@@ -676,24 +683,35 @@ fn headless_rom_speed_bench() {
                             }
                         }
                         if jit_on && profile_fallbacks {
-                            let op = d.memory.memory_map_read[(phys >> 16) as usize](
-                                d,
-                                phys,
-                                device::memory::AccessSize::Word,
-                            );
+                            // Inspect the guest-visible line. An extra bus read changes guest timing.
+                            let line = device::cache::icache_line(virt);
+                            if !device::cache::icache_hit(d, line, phys) {
+                                device::cache::icache_fill(d, line, phys);
+                            }
+                            let op = d.memory.icache[line].words[((phys >> 2) & 7) as usize];
                             let key = match op >> 26 {
                                 0 => op & 0xFC00_003F,
                                 1 => op & 0xFC1F_0000,
                                 16..=18 => op & 0xFFE0_003F,
                                 _ => op & 0xFC00_0000,
                             };
-                            *fallback.borrow_mut().entry((d.cpu.pc >> 29, key)).or_default() += 1;
+                            #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+                            let reason = match d.cpu.branch_state.state {
+                                device::cpu::State::DelaySlotTaken | device::cpu::State::DelaySlotNotTaken
+                                | device::cpu::State::DelaySlotAddressError => "pending-slot",
+                                device::cpu::State::Step if super::emit_x64::supported(op).is_none() => "unsupported",
+                                device::cpu::State::Step => "no-block",
+                                _ => "other-state",
+                            };
+                            #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+                            let reason = "interpreter";
+                            *fallback.borrow_mut().entry((d.cpu.pc, key, reason)).or_default() += 1;
                         }
                         device::cache::icache_fetch(d, virt, phys);
                         step_advance_pc_and_event(d);
                     } else {
                         if jit_on && profile_fallbacks {
-                            *fallback.borrow_mut().entry((d.cpu.pc >> 29, u32::MAX)).or_default() += 1;
+                            *fallback.borrow_mut().entry((d.cpu.pc, u32::MAX, "uncached")).or_default() += 1;
                         }
                         let opcode = d.memory.memory_map_read[(phys >> 16) as usize](
                             d,
@@ -723,11 +741,12 @@ fn headless_rom_speed_bench() {
                 let fb = fallback.borrow();
                 let mut top: Vec<_> = fb.iter().collect();
                 top.sort_by(|a, b| b.1.cmp(a.1));
-                for ((region, key), n) in top.iter().take(12) {
-                    println!("  FALLBACK region={region} op={key:08X} n={n}");
+                for ((pc, key, reason), n) in top.iter().take(12) {
+                    println!("  FALLBACK pc={pc:016X} op={key:08X} reason={reason} n={n}");
                 }
             }
             if use_jit {
+                println!("arena kb={} flushes={}", super::arena::arena_kb(), super::arena::arena_flushes());
                 jit_ms = elapsed;
                 jit_compiles = super::jit::compiled_blocks();
                 jit_native = super::jit::native_calls();
@@ -735,6 +754,10 @@ fn headless_rom_speed_bench() {
             } else {
                 interp_ms = elapsed;
             }
+        }
+        if jit_only {
+            println!("BENCH ({path}): jit={jit_ms:.1}ms steady_compiles={jit_compiles} native={jit_native} blocks={jit_blocks}");
+            continue;
         }
         println!(
             "BENCH ({path}): interp={interp_ms:.1}ms vs jit={jit_ms:.1}ms -> speedup={:.2}x | steady_compiles={jit_compiles} native={jit_native} blocks={jit_blocks} ({:.2} ins/blk)",

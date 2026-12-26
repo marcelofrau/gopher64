@@ -32,6 +32,8 @@ static RSP_TSC_TOTAL: AtomicU64 = AtomicU64::new(0);
 static RSP_TSC_NATIVE: AtomicU64 = AtomicU64::new(0);
 static RSP_ENTERS: AtomicU64 = AtomicU64::new(0);
 static RSP_TABLE_RESETS: AtomicU64 = AtomicU64::new(0);
+// 1 while the last RSP burst was a computed wait pass, so other SP events skip `wait_event`.
+static RSP_WAIT: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[inline(always)]
@@ -68,6 +70,11 @@ pub extern "C" fn g64_uwp_rsp_jit_counters(out: *mut u64) {
 #[cfg(test)]
 pub(super) fn compiled_rsp_blocks() -> u64 {
     RSP_JIT_COMPILES.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub(super) fn rsp_native_enters() -> u64 {
+    RSP_ENTERS.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -157,6 +164,332 @@ pub fn try_run(device: &mut device::Device) -> Option<u64> {
     try_run_jit(device)
 }
 
+/// One pass of the Perfect Dark semaphore wait, computed without entering native code:
+/// `L: bltz n, exit; mfc0 v, SP_SEMAPHORE; bnez v, L; addi n, n, -1`.
+/// A failed read ends the burst, so each pass starts at the `bnez` and costs one SP event.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[inline]
+fn semaphore_poll(device: &mut device::Device) -> Option<u64> {
+    const SEMAPHORE: usize = device::rsp_interface::SP_SEMAPHORE_REG;
+    if device.rsp.regs[SEMAPHORE] != 1 {
+        return None;
+    }
+    let cpu = &mut device.rsp.cpu;
+    let pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG];
+    let at = ((pc & 0xFFC) >> 2) as usize;
+    if !(2..IMEM_WORDS - 1).contains(&at) {
+        return None;
+    }
+    let bnez = cpu.instructions[at].opcode;
+    if bnez & 0xFC1F_FFFF != 0x1400_FFFD {
+        return None;
+    }
+    let value = (bnez >> 21) & 31;
+    let count = (cpu.instructions[at + 1].opcode >> 21) & 31;
+    let matches = value != 0
+        && count != 0
+        && value != count
+        && cpu.instructions[at + 1].opcode == 0x2000_FFFF | (count << 21) | (count << 16)
+        && cpu.instructions[at - 1].opcode == 0x4000_3800 | (value << 16)
+        && cpu.instructions[at - 2].opcode & 0xFFFF_0000 == 0x0400_0000 | (count << 21);
+    // The last pass, the first one and a pending dual issue take the normal path.
+    if !matches
+        || cpu.gpr[value as usize] != 1
+        || (cpu.gpr[count as usize] as i32) < 1
+        || cpu.branch_state.state != device::cpu::State::Step
+        || cpu.last_instruction_type != device::rsp_cpu::InstructionType::Su
+        || cpu.pipeline_full
+    {
+        return None;
+    }
+    cpu.gpr[0] = 0;
+    cpu.gpr[count as usize] -= 1;
+    cpu.branch_state.pc = pc - 8;
+    cpu.instruction_type = device::rsp_cpu::InstructionType::Su;
+    cpu.broken = false;
+    cpu.running = false;
+    cpu.sync_point = true;
+    cpu.cycle_counter = 6; // four scalar instructions, plus two for mfc0
+    RSP_JIT_RUNS.fetch_add(1, Ordering::Relaxed);
+    RSP_RCP_CYCLES.fetch_add(6, Ordering::Relaxed);
+    Some(9)
+}
+
+/// RSP state at the start of a burst that may be one pass of a register wait.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[derive(Clone, Copy, PartialEq)]
+struct SpinState {
+    gpr: [u32; 32],
+    pc: u32,
+    branch_pc: u32,
+    in_slot: bool,
+    epoch: u64,
+    // SP_STATUS, DMA_FULL, DMA_BUSY, then DPC START, END, CURRENT, STATUS and the freeze flag.
+    polled: [u32; 8],
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[derive(Clone, Copy)]
+struct Spin {
+    state: SpinState,
+    cycles: u64,
+    sp_last: Option<u32>,
+    rdp_last: u32,
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+thread_local! {
+    static SPIN: std::cell::Cell<Option<Spin>> = const { std::cell::Cell::new(None) };
+}
+
+/// `mfc0` from a register whose read changes nothing but the poll detector.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn is_poll_read(opcode: u32) -> bool {
+    opcode & 0xFFE0_0000 == 0x4000_0000 && matches!((opcode >> 11) & 31, 4..=6 | 8..=11)
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[inline]
+fn spin_state(device: &device::Device) -> Option<SpinState> {
+    let cpu = &device.rsp.cpu;
+    let pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG] & 0xFFC;
+    let in_slot = match cpu.branch_state.state {
+        device::cpu::State::Step => {
+            if !is_poll_read(cpu.instructions[(pc >> 2) as usize].opcode) {
+                return None;
+            }
+            false
+        }
+        device::cpu::State::DelaySlotTaken => true,
+        _ => return None,
+    };
+    if cpu.last_instruction_type != device::rsp_cpu::InstructionType::Su || cpu.pipeline_full {
+        return None;
+    }
+    let (sp, dpc) = (&device.rsp.regs, &device.rdp.regs_dpc);
+    Some(SpinState {
+        gpr: cpu.gpr,
+        pc,
+        branch_pc: cpu.branch_state.pc,
+        in_slot,
+        epoch: IMEM_WRITE_EPOCH.load(Ordering::Relaxed),
+        polled: [sp[4], sp[5], sp[6], dpc[0], dpc[1], dpc[2], dpc[3], u32::from(device.rdp.wait_frozen)],
+    })
+}
+
+/// Cycles of one burst that only goes around the wait loop containing `state.pc`, or None when the
+/// loop touches anything besides scalar registers. Leaving the loop and coming back costs more.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn spin_loop_cycles(device: &device::Device, state: &SpinState) -> Option<u64> {
+    let op = |i: usize| device.rsp.cpu.instructions[i].opcode;
+    let is_branch = |o: u32| matches!(o >> 26, 4..=7) || (o >> 26 == 1 && (o >> 16) & 31 <= 1);
+    let at = (state.pc >> 2) as usize;
+    let branch = if state.in_slot { at.checked_sub(1)? } else { (at..at + 8).find(|&i| i < IMEM_WORDS && is_branch(op(i)))? };
+    if branch + 1 >= IMEM_WORDS || !is_branch(op(branch)) {
+        return None;
+    }
+    let first = usize::try_from(branch as i32 + 1 + i32::from(op(branch) as i16)).ok()?;
+    if first >= branch || first > at || branch - first > 8 || (state.in_slot && first + 1 != branch) {
+        return None;
+    }
+    let mut cycles = if state.in_slot { 0 } else { 3 }; // the read that ends the burst rewinds
+    for i in first..=branch + 1 {
+        let o = op(i);
+        let pure = i == branch
+            || is_poll_read(o)
+            || matches!(o >> 26, 8..=15)
+            || (o >> 26 == 0 && matches!(o & 63, 0 | 2 | 3 | 4 | 6 | 7 | 32..=39 | 42 | 43));
+        if !pure {
+            return None;
+        }
+        cycles += if is_poll_read(o) { 3 } else { 1 };
+    }
+    Some(cycles)
+}
+
+/// Remembers a burst that ended exactly where it started: until a polled register changes, every
+/// following burst repeats it.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn learn_spin(device: &device::Device, start: &SpinState) {
+    let cpu = &device.rsp.cpu;
+    let cycles = cpu.cycle_counter;
+    if !cpu.sync_point || cpu.broken || cycles > 40 || device.rsp.pending_status != 0 {
+        return;
+    }
+    if spin_state(device).as_ref() != Some(start) {
+        return;
+    }
+    // Three cycles: a single read that ended the burst at once (DPC_CURRENT while frozen).
+    let single_read = !start.in_slot && cycles == 3;
+    if single_read || spin_loop_cycles(device, start) == Some(cycles) {
+        SPIN.set(Some(Spin {
+            state: *start,
+            cycles,
+            sp_last: device.rsp.last_status_value,
+            rdp_last: device.rdp.last_status_value,
+        }));
+    }
+}
+
+/// One more pass of the remembered register wait.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[inline]
+fn spin_poll(device: &mut device::Device) -> Option<u64> {
+    SPIN.with(|slot| {
+        // SAFETY: the cell is only written by `learn_spin` and `SPIN.set` on this thread.
+        let spin = unsafe { (*slot.as_ptr()).as_ref()? };
+        if device.rsp.regs2[device::rsp_interface::SP_PC_REG] != spin.state.pc
+            || spin_state(device).as_ref() != Some(&spin.state)
+        {
+            return None;
+        }
+        device.rsp.last_status_value = spin.sp_last;
+        device.rdp.last_status_value = spin.rdp_last;
+        let cpu = &mut device.rsp.cpu;
+        cpu.broken = false;
+        cpu.running = false;
+        cpu.sync_point = true;
+        cpu.cycle_counter = spin.cycles;
+        RSP_JIT_RUNS.fetch_add(1, Ordering::Relaxed);
+        RSP_RCP_CYCLES.fetch_add(spin.cycles, Ordering::Relaxed);
+        Some(spin.cycles * 3 / 2)
+    })
+}
+
+/// The next RSP burst, when it is only another pass of a known wait.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[inline]
+fn wait_pass(device: &mut device::Device) -> Option<u64> {
+    #[cfg(test)]
+    {
+        static OFF: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var_os("GOPHER64_OLD_SEMAPHORE_POLL").is_some());
+        if *OFF {
+            return None;
+        }
+    }
+    semaphore_poll(device).or_else(|| spin_poll(device))
+}
+
+/// Logs which bursts dominate the RSP, from one burst in 61 (D-43).
+#[cfg(target_vendor = "uwp")]
+fn profile_burst(device: &device::Device, start_pc: u32) {
+    #[derive(PartialEq, Clone, Copy)]
+    struct Key {
+        start: u32,
+        end: u32,
+        cycles: u64,
+        dpc: u32,
+        frozen: bool,
+    }
+    thread_local! {
+        static SEEN: std::cell::RefCell<(u32, Vec<(Key, u32)>)> = const { std::cell::RefCell::new((0, Vec::new())) };
+    }
+    let key = Key {
+        start: start_pc,
+        end: device.rsp.regs2[device::rsp_interface::SP_PC_REG],
+        cycles: device.rsp.cpu.cycle_counter.min(64),
+        dpc: device.rdp.regs_dpc[device::rdp::DPC_STATUS_REG],
+        frozen: device.rdp.wait_frozen,
+    };
+    SEEN.with_borrow_mut(|(samples, seen)| {
+        if let Some(entry) = seen.iter_mut().find(|entry| entry.0 == key) {
+            entry.1 += 1;
+        } else if seen.len() < 256 {
+            seen.push((key, 1));
+        }
+        *samples += 1;
+        if *samples < 32768 {
+            return;
+        }
+        seen.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+        let mut line = format!("rsp-bursts: samples={samples}");
+        for (key, count) in seen.iter().take(6) {
+            let at = (key.end >> 2) as usize;
+            let words: Vec<String> = (at.saturating_sub(3)..(at + 4).min(IMEM_WORDS))
+                .map(|i| format!("{:08x}", device.rsp.cpu.instructions[i].opcode))
+                .collect();
+            line += &format!(
+                " [{count} {:03x}>{:03x} cyc={} dpc={:x} frozen={} {}]",
+                key.start, key.end, key.cycles, key.dpc, u8::from(key.frozen), words.join(" ")
+            );
+        }
+        crate::ui::uwp::entry::log(&line);
+        *samples = 0;
+        seen.clear();
+    });
+}
+
+/// Handles a due SP event that is only another pass of a known wait, exactly as
+/// `trigger_event` would at COUNT `now`. Returns the next deadline, or 0 to take the normal exit.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+unsafe extern "system" fn wait_event(device: *mut device::Device, now: u64) -> u64 {
+    use device::rsp_interface::{SP_STATUS_HALT, SP_STATUS_REG};
+    // Private in sp_interface.
+    const SP_STATUS_SSTEP: u32 = 1 << 5;
+    const DMA_BUSY: usize = 6;
+    // SAFETY: called from generated code, which holds no other reference to the device.
+    let device = unsafe { &mut *device };
+    if device.rsp.regs[SP_STATUS_REG] & (SP_STATUS_HALT | SP_STATUS_SSTEP) != 0
+        || device.rsp.regs[DMA_BUSY] != 0
+        || device.rsp.pending_status != 0
+        || device.rsp.cpu.broken
+    {
+        return 0;
+    }
+    // As in do_task, which also runs when this returns 0.
+    device.rsp.last_status_value = None;
+    device.rdp.last_status_value = 0;
+    let Some(cycles) = wait_pass(device) else {
+        return 0;
+    };
+    device.cpu.cop0.regs[device::cop0::COP0_COUNT_REG] = now;
+    device.cpu.events[device::events::EVENT_TYPE_SP].enabled = false;
+    device::events::create_event(device, device::events::EVENT_TYPE_SP, cycles);
+    device.cpu.next_event_count
+}
+
+/// Called by VR4300 blocks when an event is due (r12 = device, r13 = COUNT, r14 = deadline).
+/// Returns with ZF set and a new r14 when the block may continue. Clobbers only rax and rcx.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[unsafe(naked)]
+pub(super) unsafe extern "system" fn event_tick() {
+    core::arch::naked_asm!(
+        "cmp qword ptr [rip + {waiting}], 1",
+        "jne 2f",
+        "cmp qword ptr [r12 + {next_event}], {sp}",
+        "jne 2f",
+        "push rdx",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "sub rsp, 32",
+        "mov rcx, r12",
+        "mov rdx, r13",
+        "call {handler}",
+        "add rsp, 32",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdx",
+        "test rax, rax",
+        "je 3f",
+        "mov r14, rax",
+        "xor eax, eax",
+        "2:",
+        "ret",
+        "3:",
+        "or eax, 1",
+        "ret",
+        next_event = const offset_of!(device::Device, cpu) + offset_of!(device::cpu::Cpu, next_event),
+        sp = const device::events::EVENT_TYPE_SP,
+        waiting = sym RSP_WAIT,
+        handler = sym wait_event,
+    )
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 fn try_run_jit(device: &mut device::Device) -> Option<u64> {
     // SSTEP enters with sync_point set. The interpreter executes one instruction before testing it.
@@ -164,8 +497,27 @@ fn try_run_jit(device: &mut device::Device) -> Option<u64> {
         return None;
     }
 
-    RSP_JIT_RUNS.fetch_add(1, Ordering::Relaxed);
-    let t0 = tsc();
+    let wait = wait_pass(device);
+    RSP_WAIT.store(u64::from(wait.is_some()), Ordering::Relaxed);
+    if wait.is_some() {
+        return wait;
+    }
+    let spin_start = spin_state(device);
+    #[cfg(target_vendor = "uwp")]
+    let start_pc = device.rsp.regs2[device::rsp_interface::SP_PC_REG];
+
+    // Sample the two TSC intervals together; keep burst, entry and guest cycle counts exact.
+    let burst = RSP_JIT_RUNS.fetch_add(1, Ordering::Relaxed);
+    #[cfg(test)]
+    static STRIDE: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        if std::env::var_os("GOPHER64_FULL_RSP_TIMING").is_some() { 1 } else { 61 }
+    });
+    #[cfg(test)]
+    let stride = *STRIDE;
+    #[cfg(not(test))]
+    let stride = 61;
+    let sample = burst.is_multiple_of(stride);
+    let t0 = if sample { tsc() } else { 0 };
 
     device.rsp.cpu.broken = false;
     device.rsp.cpu.cycle_counter = 0;
@@ -183,13 +535,20 @@ fn try_run_jit(device: &mut device::Device) -> Option<u64> {
             // SAFETY: single-threaded per-thread RSP execution; `compile_rsp_block_on_demand`
             // accesses `self` exclusively through `ctx.owner_cache` while inside `enter_fn`.
             let cache = unsafe { &mut *cell.get() };
-            cache.run_loop(device);
+            cache.run_loop(device, if sample { stride } else { 0 });
         });
     }
 
     device.rsp.cpu.running = false;
+    if let Some(start) = &spin_start {
+        learn_spin(device, start);
+    }
     RSP_RCP_CYCLES.fetch_add(device.rsp.cpu.cycle_counter, Ordering::Relaxed);
-    RSP_TSC_TOTAL.fetch_add(tsc().wrapping_sub(t0), Ordering::Relaxed);
+    if sample {
+        #[cfg(target_vendor = "uwp")]
+        profile_burst(device, start_pc);
+        RSP_TSC_TOTAL.fetch_add(tsc().wrapping_sub(t0).wrapping_mul(stride), Ordering::Relaxed);
+    }
     Some((device.rsp.cpu.cycle_counter as f64 * 1.5) as u64)
 }
 
@@ -626,7 +985,7 @@ impl RspJitCache {
     }
 
     #[inline]
-    fn run_loop(&mut self, device: &mut device::Device) {
+    fn run_loop(&mut self, device: &mut device::Device, weight: u64) {
         let Some(tramp) = &self.trampoline else {
             while !device.rsp.cpu.sync_point && !device.rsp.cpu.broken {
                 step_rsp_one_interp(device);
@@ -659,9 +1018,11 @@ impl RspJitCache {
                 device.rsp.cpu.last_instruction_type == device::rsp_cpu::InstructionType::Vu,
             ) | (u32::from(device.rsp.cpu.pipeline_full) << 1);
 
-            let te = tsc();
+            let te = if weight != 0 { tsc() } else { 0 };
             let out_state2 = unsafe { enter_fn(device, ctx_ptr, init_state2) };
-            RSP_TSC_NATIVE.fetch_add(tsc().wrapping_sub(te), Ordering::Relaxed);
+            if weight != 0 {
+                RSP_TSC_NATIVE.fetch_add(tsc().wrapping_sub(te).wrapping_mul(weight), Ordering::Relaxed);
+            }
             RSP_ENTERS.fetch_add(1, Ordering::Relaxed);
 
             device.rsp.cpu.last_instruction_type = if (out_state2 & 1) != 0 {

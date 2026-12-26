@@ -415,6 +415,59 @@ fn block_memory_load_store_matches_interpreter() {
 }
 
 #[test]
+#[ignore = "Release capacity test with 72k distinct native blocks"]
+fn block_cache_pressure() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    clear_block_cache();
+    let words = [0x24210001, 0x8c220000, 0x304300ff, 0x00612021, 0x24850001, 0x10a00001, 0, 0];
+    for pass in 0..2 {
+        reset_counters();
+        let start = std::time::Instant::now();
+        for i in 0..72_000u64 {
+            let phys = i * 32;
+            assert!(cached_block_for_test(0xffff_ffff_8000_0000 + phys, phys, 0, words).is_some());
+        }
+        println!("cache pass={pass} compiles={} elapsed={:?}", compiled_blocks(), start.elapsed());
+        if pass == 0 { assert_eq!(compiled_blocks(), 72_000); }
+        if pass == 1 {
+            let old = std::env::var_os("GOPHER64_OLD_BLOCK_LIMIT").is_some();
+            assert_eq!(compiled_blocks(), if old { 72_000 } else { 0 });
+        }
+    }
+    clear_block_cache();
+}
+
+#[test]
+#[ignore = "Release code-byte capacity test; set GOPHER64_ARENA_MB to compare sizes"]
+fn code_arena_pressure() {
+    use super::arena::{arena_flushes, arena_kb};
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    clear_block_cache();
+    // Load/store-heavy lines approximate the 1.7-1.8 KiB per entry seen in GoldenEye and Perfect Dark.
+    let words = [0x8c220000, 0xac220004, 0x8c230008, 0xac23000c, 0x8c240010, 0x24210001, 0x10a00001, 0];
+    for pass in 0..3 {
+        reset_counters();
+        let flushes = arena_flushes();
+        let mut max = std::time::Duration::ZERO;
+        let start = std::time::Instant::now();
+        for i in 0..90_000u64 {
+            let phys = i * 32;
+            let call = std::time::Instant::now();
+            assert!(cached_block_for_test(0xffff_ffff_8000_0000 + phys, phys, 0, words).is_some());
+            max = max.max(call.elapsed());
+        }
+        println!(
+            "arena pass={pass} compiles={} flushes={} kb={} elapsed={:?} max_call={max:?}",
+            compiled_blocks(),
+            arena_flushes() - flushes,
+            arena_kb(),
+            start.elapsed()
+        );
+    }
+    clear_block_cache();
+}
+
+#[test]
 fn block_cache_keeps_virtual_aliases_separate() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     reset_counters();
@@ -520,6 +573,38 @@ fn block_resets_gpr0_after_load_before_next_instruction() {
     assert_eq!(actual.cpu.gpr[0], 0);
     assert_eq!(native_calls(), 4);
     assert_eq!(actual.cpu.gpr[3], 9);
+}
+
+#[test]
+fn os_helpers_stop_on_eret_and_addi_overflow() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    set_enabled(true);
+    for (words, retired) in [
+        ([0x42000008, 0x42000001, 0x20220001, 0x42000018, 0x24030042], 4),
+        ([0x3c017fff, 0x3421ffff, 0x20220001, 0x24030042, 0], 3),
+        ([0x3c017fff, 0x3421ffff, 0x10000001, 0x20200001, 0x24030042], 4),
+    ] {
+        clear_block_cache();
+        let mut actual = block_device(&words);
+        let mut expected = block_device(&words);
+        for d in [&mut actual, &mut expected] {
+            d.cpu.cop0.regs[device::cop0::COP0_STATUS_REG] = if words[0] == 0x42000008 {
+                device::cop0::COP0_STATUS_EXL
+            } else { 0 };
+            d.cpu.cop0.regs[device::cop0::COP0_EPC_REG] = 0x8000_1000;
+            d.cpu.llbit = true;
+        }
+        device::cpu::map_instructions(&mut expected);
+        device::cache::icache_fill(&mut expected, 0, 0);
+        run_interpreter_prefix(&mut expected, &words[..retired]);
+        reset_counters();
+        assert!(run_cached_block(&mut actual, 0));
+        assert_eq!(native_calls(), retired as u64);
+        assert_eq!(actual.cpu.pc, expected.cpu.pc);
+        assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
+        assert_eq!(actual.cpu.llbit, expected.cpu.llbit);
+        assert_eq!(actual.cpu.cop0.regs, expected.cpu.cop0.regs);
+    }
 }
 
 #[test]
@@ -629,9 +714,14 @@ fn linked_bnel_annuls_store_and_stops_for_due_event() {
         reset_counters();
         if round == 2 {
             let now = dev.cpu.cop0.regs[device::cop0::COP0_COUNT_REG];
+            // Enable the timer interrupt so that servicing the event redirects execution.
+            dev.cpu.cop0.regs[device::cop0::COP0_STATUS_REG] = 0x8001;
             device::events::create_event_at(&mut dev, device::events::EVENT_TYPE_COMPARE, now);
         }
         assert!(run_cached_block(&mut dev, 0));
+        if round == 2 {
+            assert_eq!(dev.cpu.cop0.regs[device::cop0::COP0_EPC_REG] as u32, 0x8000_0008);
+        }
         assert!(!dev.memory.dcache[0].dirty);
         assert_eq!(dev.cpu.gpr[2], if round == 2 { 0 } else { 9 });
         assert_eq!(native_calls(), if round == 2 { 1 } else { 3 });
@@ -807,6 +897,157 @@ fn memory_delay_matches_interpreter_on_hits_misses_and_events() {
             }
         }
     }
+}
+
+#[test]
+fn register_jump_and_zero_likely_memory_slots_match_interpreter() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    set_enabled(true);
+    // (branch, r1, r3, delay slot runs, target is aligned)
+    let branches = [
+        (0x0020_0008, 0xffff_ffff_8000_0100u64, 0u64, true, true), // jr r1
+        (0x0020_f809, 0xffff_ffff_8000_0100, 0, true, true),       // jalr ra, r1
+        (0x0020_0008, 0xffff_ffff_8000_0102, 0, true, false),      // jr, misaligned target
+        (0x0020_f809, 0xffff_ffff_8000_0101, 0, true, false),      // jalr, misaligned target
+        (0x5860_0007, 0, 0, true, true),                           // blezl r3 taken, zero
+        (0x5860_0007, 0, u64::MAX, true, true),                    // blezl r3 taken, negative
+        (0x5860_0007, 0, 1 << 32, false, true),                    // blezl r3 annulled
+        (0x5c60_0007, 0, 1 << 32, true, true),                     // bgtzl r3 taken
+        (0x5c60_0007, 0, 0, false, true),                          // bgtzl r3 annulled, zero
+        (0x5c60_0007, 0, u64::MAX, false, true),                   // bgtzl r3 annulled, negative
+    ];
+    // lb lh lw lbu lhu lwu sb sh sw ld sd; `None` is an ALU slot.
+    let slots = [32u32, 33, 35, 36, 37, 39, 40, 41, 43, 55, 63].map(Some);
+    for (branch, r1, r3, runs_slot, aligned) in branches {
+        for slot in slots.into_iter().chain([None]) {
+            // Unaligned data addresses fault in the slot for everything but bytes.
+            for (warm, offset) in [(false, 0u32), (true, 0), (true, 8), (true, 1)] {
+                clear_block_cache();
+                // The slot overwrites r1, the register `jr` and `jalr` read.
+                let slot_word = slot.map_or(0x2401_0009, |op| {
+                    (op << 26) | (2 << 21) | (1 << 16) | offset
+                });
+                let program = [branch, slot_word];
+                let mut actual = block_device(&program);
+                let mut expected = block_device(&program);
+                device::cpu::map_instructions(&mut expected);
+                for dev in [&mut actual, &mut expected] {
+                    dev.cpu.gpr[1] = r1;
+                    dev.cpu.gpr[2] = 0xffff_ffff_8000_0200;
+                    dev.cpu.gpr[3] = r3;
+                    for (i, byte) in dev.rdram.mem[512..528].iter_mut().enumerate() {
+                        *byte = 0x81 + i as u8 * 7;
+                    }
+                    device::cache::icache_fill(dev, 0, 0);
+                    if warm {
+                        device::cache::dcache_read(dev, 512, 512);
+                    }
+                }
+                reset_counters();
+                assert!(run_cached_block(&mut actual, 0));
+                let label = format!("{branch:08x} {slot_word:08x} warm={warm}");
+                let is_byte = matches!(slot, Some(32 | 36 | 40));
+                let native_slot = slot.is_none() || (warm && (offset != 1 || is_byte));
+                let steps = if runs_slot { 2 } else { 1 };
+                run_interpreter_prefix(&mut expected, &program[..steps]);
+                if runs_slot && !(native_slot && aligned) {
+                    // Only the branch retired. The interpreter runs the slot and any fault.
+                    assert_eq!(native_calls(), 1, "{label}");
+                    run_interpreter_prefix(&mut actual, &program[1..]);
+                } else {
+                    assert_eq!(native_calls(), steps as u64, "{label}");
+                }
+                assert_eq!(actual.cpu.pc, expected.cpu.pc, "{label}");
+                assert_eq!(actual.cpu.gpr, expected.cpu.gpr, "{label}");
+                assert!(actual.cpu.branch_state.state == expected.cpu.branch_state.state, "{label}");
+                assert_eq!(actual.cpu.cop0.regs, expected.cpu.cop0.regs, "{label}");
+                assert_eq!(
+                    postcard::to_stdvec(&actual.memory).unwrap(),
+                    postcard::to_stdvec(&expected.memory).unwrap(),
+                    "{label}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn chained_refills_and_loop_exits_match_interpreter_at_every_event_time() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    set_enabled(true);
+    clear_block_cache();
+    const START: u64 = 0xffff_ffff_8000_0000;
+    let mut prog = vec![0u32; 0x4020 / 4];
+    prog[0] = 0x2463_ffff; // addiu r3, r3, -1
+    prog[1] = 0x1460_fffe; // bne r3, r0, 0 (self loop with a linked exit)
+    prog[2] = 0x2484_0001; // addiu r4, r4, 1
+    prog[3] = (3 << 26) | (0x4000 >> 2); // jal 0x4000, which evicts line 0
+    prog[4] = 0xac5f_0200; // sw ra, 0x200(r2)
+    prog[5] = 0x24a5_ffff; // addiu r5, r5, -1
+    prog[6] = 0x5ca0_fff9; // bgtzl r5, 0
+    prog[7] = 0xdc46_0200; // ld r6, 0x200(r2)
+    prog[8] = 0x24e7_0001; // addiu r7, r7, 1
+    prog[9] = 0x24e7_0001;
+    prog[10] = 13; // break
+    prog[0x1000] = 0x2403_0003; // addiu r3, r0, 3
+    prog[0x1001] = 0x03e0_0008; // jr ra
+    prog[0x1002] = 0x9048_0203; // lbu r8, 0x203(r2)
+    let mut actual = block_device(&prog);
+    let mut expected = block_device(&prog);
+    device::cpu::map_instructions(&mut expected);
+    for dev in [&mut actual, &mut expected] {
+        dev.cpu.running = true;
+        dev.cpu.gpr[2] = START;
+    }
+
+    let mut interrupted = 0;
+    for round in 0..400u64 {
+        // The last round has no event and must stay in the superloop until `break`.
+        let quiet = round == 399;
+        for dev in [&mut actual, &mut expected] {
+            dev.cpu.pc = START;
+            dev.cpu.branch_state.state = device::cpu::State::Step;
+            dev.cpu.gpr[3] = 3;
+            dev.cpu.gpr[5] = 4;
+            dev.cpu.cop0.regs[device::cop0::COP0_CAUSE_REG] = 0;
+            dev.cpu.cop0.regs[device::cop0::COP0_STATUS_REG] = 0x8001;
+            let now = dev.cpu.cop0.regs[device::cop0::COP0_COUNT_REG];
+            let deadline = now + if quiet { 1 << 30 } else { round };
+            device::events::create_event_at(dev, device::events::EVENT_TYPE_COMPARE, deadline);
+        }
+        let (mut entries, mut steps) = (0, 0);
+        while actual.cpu.pc != START + 40 && actual.cpu.pc != START + 0x180 {
+            let phys = actual.cpu.pc & 0x1fff_ffff;
+            actual.cpu.pc_phys = phys;
+            let before = native_calls();
+            let ran = actual.cpu.branch_state.state == device::cpu::State::Step
+                && run_cached_block(&mut actual, phys);
+            let delta = if ran {
+                native_calls() - before
+            } else {
+                super::oracle::step_interpreter_once(&mut actual);
+                1
+            };
+            for _ in 0..delta {
+                super::oracle::step_interpreter_once(&mut expected);
+            }
+            if let Some((line, fill_phys)) = CHAIN_FILL.take().filter(|_| ran) {
+                device::cache::icache_fill(&mut expected, line, fill_phys);
+            }
+            entries += 1;
+            steps += delta;
+            assert!(steps < 1000, "round {round}");
+            assert_eq!(actual.cpu.pc, expected.cpu.pc, "round {round}");
+            assert_eq!(actual.cpu.gpr, expected.cpu.gpr, "round {round}");
+            assert!(actual.cpu.branch_state.state == expected.cpu.branch_state.state);
+            assert_eq!(actual.cpu.cop0.regs, expected.cpu.cop0.regs, "round {round}");
+        }
+        interrupted += u32::from(actual.cpu.pc == START + 0x180);
+        if quiet {
+            assert_eq!(entries, 1, "refills left the superloop");
+        }
+    }
+    assert!(interrupted > 100, "events must land inside the program: {interrupted}");
 }
 
 #[test]
@@ -1221,6 +1462,212 @@ fn rsp_single_step_executes_exactly_one_instruction() {
 }
 
 #[test]
+#[ignore = "Release timing of short RSP bursts at polling boundaries"]
+fn rsp_poll_bench() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    set_enabled(true);
+    let mut dev = block_device(&[]);
+    device::rsp_cpu::init(&mut dev);
+    super::rsp_jit::clear_rsp_cache();
+    dev.rsp.cpu.gpr[1] = 1;
+    load_rsp_ucode(&mut dev, &[0, 0x1420_fffe, 0, 13]);
+    device::rsp_cpu::run(&mut dev);
+    let start = std::time::Instant::now();
+    let mut cycles = 0;
+    for _ in 0..1_000_000 {
+        dev.rsp.cpu.sync_point = false;
+        cycles += device::rsp_cpu::run(&mut dev);
+    }
+    println!("poll cycles={cycles} elapsed={:?}", start.elapsed());
+    assert_eq!(cycles, 4_000_000);
+    assert!(dev.rsp.cpu.sync_point && !dev.rsp.cpu.broken);
+    assert_eq!(super::rsp_jit::rsp_jit_runs(), 1_000_001);
+}
+
+#[test]
+fn rsp_semaphore_wait_matches_interpreter() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    set_enabled(true);
+    // lui r5; L: bltz r5, exit; mfc0 r3, SP_SEMAPHORE; bnez r3, L; addi r5, r5, -1; break
+    let program = [0x3c05_0000, 0x04a0_0003, 0x4003_3800, 0x1460_fffd, 0x20a5_ffff, 13, 13];
+    for (lui, release_at) in [(0u32, usize::MAX), (0, 0), (0x20, 1), (0x20, 7)] {
+        super::rsp_jit::clear_rsp_cache();
+        let mut expected = device::Device::new(false);
+        let mut actual = device::Device::new(false);
+        for dev in [&mut expected, &mut actual] {
+            device::cpu::map_instructions(dev);
+            device::rsp_cpu::init(dev);
+            dev.rsp.regs[device::rsp_interface::SP_SEMAPHORE_REG] = 1;
+            let mut words = program;
+            // A short timeout expires; the long one is released first.
+            words[0] = if lui == 0 { 0x2005_0004 } else { words[0] | lui };
+            load_rsp_ucode(dev, &words);
+        }
+        install(&mut actual);
+        for pass in 0..12 {
+            for dev in [&mut expected, &mut actual] {
+                dev.rsp.cpu.sync_point = false;
+                if pass == release_at {
+                    dev.rsp.regs[device::rsp_interface::SP_SEMAPHORE_REG] = 0;
+                }
+            }
+            let label = format!("lui={lui:x} release={release_at} pass={pass}");
+            assert_eq!(
+                device::rsp_cpu::run(&mut expected),
+                device::rsp_cpu::run(&mut actual),
+                "{label}"
+            );
+            assert_eq!(
+                postcard::to_stdvec(&expected.rsp).unwrap(),
+                postcard::to_stdvec(&actual.rsp).unwrap(),
+                "{label}"
+            );
+            if expected.rsp.cpu.broken {
+                break;
+            }
+        }
+        assert!(actual.rsp.cpu.broken);
+    }
+}
+
+#[test]
+fn semaphore_wait_keeps_cpu_code_native_and_exact() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    set_enabled(true);
+    let program = [
+        0x2463_ffff, // addiu r3, r3, -1
+        0xac44_0200, // sw r4, 0x200(r2)
+        0x8c45_0200, // lw r5, 0x200(r2)
+        0x2484_0001, // addiu r4, r4, 1
+        0x1460_fffb, // bne r3, r0, 0
+        0x0085_3021, // addu r6, r4, r5
+        0x24e7_0001, // addiu r7, r7, 1
+        13,          // break
+    ];
+    let mut entries = [0; 2];
+    for (case, timeout) in [2u32, 10_000].into_iter().enumerate() {
+        clear_block_cache();
+        super::rsp_jit::clear_rsp_cache();
+        let mut actual = block_device(&program);
+        let mut expected = block_device(&program);
+        device::cpu::map_instructions(&mut expected);
+        for dev in [&mut actual, &mut expected] {
+            device::rsp_cpu::init(dev);
+            load_rsp_ucode(
+                dev,
+                &[0x2005_0000 | timeout, 0x04a0_0003, 0x4003_3800, 0x1460_fffd, 0x20a5_ffff, 13],
+            );
+            dev.rsp.regs[device::rsp_interface::SP_SEMAPHORE_REG] = 1;
+            dev.rsp.regs[device::rsp_interface::SP_STATUS_REG] = 0;
+            dev.cpu.running = true;
+            dev.cpu.pc = 0xffff_ffff_8000_0000;
+            dev.cpu.gpr[2] = 0xffff_ffff_8000_0000;
+            dev.cpu.gpr[3] = 500;
+            device::events::create_event(dev, device::events::EVENT_TYPE_SP, 20);
+            device::events::create_event(dev, device::events::EVENT_TYPE_COMPARE, 1 << 30);
+        }
+        while actual.cpu.pc as u32 != 0x8000_001c {
+            let phys = actual.cpu.pc & 0x1fff_ffff;
+            actual.cpu.pc_phys = phys;
+            let before = native_calls();
+            let ran = actual.cpu.branch_state.state == device::cpu::State::Step
+                && run_cached_block(&mut actual, phys);
+            let delta = if ran {
+                native_calls() - before
+            } else {
+                super::oracle::step_interpreter_once(&mut actual);
+                1
+            };
+            for _ in 0..delta {
+                super::oracle::step_interpreter_once(&mut expected);
+            }
+            entries[case] += 1;
+            assert_eq!(actual.cpu.pc, expected.cpu.pc);
+            assert_eq!(actual.cpu.gpr, expected.cpu.gpr);
+            assert_eq!(actual.cpu.cop0.regs, expected.cpu.cop0.regs);
+            assert!(actual.cpu.events == expected.cpu.events);
+            assert_eq!(actual.cpu.next_event_count, expected.cpu.next_event_count);
+            assert_eq!(
+                postcard::to_stdvec(&actual.rsp).unwrap(),
+                postcard::to_stdvec(&expected.rsp).unwrap()
+            );
+        }
+        assert_eq!(actual.rsp.cpu.broken, timeout == 2);
+    }
+    assert!(entries[1] < 20, "the wait left native code: {entries:?}");
+}
+
+#[test]
+fn rsp_register_waits_match_interpreter_and_skip_native_code() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    set_enabled(true);
+    let (sp, dpc) = (0usize, 8usize);
+    // (program, polled register, waiting value, released value, frozen while waiting, computed)
+    let cases: [(&[u32], usize, u32, u32, bool, bool); 6] = [
+        // L: mfc0 r3, DPC_STATUS; andi r3, r3, 0x40; bnez r3, L; nop; break
+        (&[0x4003_5800, 0x3063_0040, 0x1460_fffd, 0, 13], dpc + 3, 0x60, 0, false, true),
+        // The same on SP_STATUS SIG0, reading DPC_CURRENT in the slot.
+        (&[0x4003_2000, 0x3063_0080, 0x1460_fffd, 0x4004_5000, 13], sp + 4, 0x80, 0, false, true),
+        // L: mfc0 r3, DPC_CURRENT; beq r3, r4, L; nop; break, with the RDP frozen
+        (&[0, 0x4003_5000, 0x1064_fffe, 0, 13], dpc + 2, 0, 8, true, true),
+        // Two-instruction loop that suspends before its slot.
+        (&[0x4003_5800, 0x1c60_fffe, 0, 13], dpc + 3, 0x40, 0, false, true),
+        // A counter or a store in the loop must keep running for real.
+        (&[0x4003_5800, 0x3063_0040, 0x1460_fffd, 0x20a5_0001, 13], dpc + 3, 0x60, 0, false, false),
+        (&[0x4003_5800, 0x3063_0040, 0x1460_fffd, 0xac05_0000, 13], dpc + 3, 0x60, 0, false, false),
+    ];
+    for (case, (program, reg, wait, release, frozen, computed)) in cases.into_iter().enumerate() {
+        super::rsp_jit::clear_rsp_cache();
+        let mut expected = device::Device::new(false);
+        let mut actual = device::Device::new(false);
+        let set = |dev: &mut device::Device, value: u32, frozen: bool| {
+            if reg >= dpc {
+                dev.rdp.regs_dpc[reg - dpc] = value;
+            } else {
+                dev.rsp.regs[reg] = value;
+            }
+            dev.rdp.wait_frozen = frozen;
+        };
+        for dev in [&mut expected, &mut actual] {
+            device::cpu::map_instructions(dev);
+            device::rsp_cpu::init(dev);
+            load_rsp_ucode(dev, program);
+            set(dev, wait, frozen);
+        }
+        install(&mut actual);
+        let native = super::rsp_jit::rsp_native_enters();
+        for pass in 0..60 {
+            if pass == 40 {
+                set(&mut expected, release, false);
+                set(&mut actual, release, false);
+            }
+            for dev in [&mut expected, &mut actual] {
+                dev.rsp.cpu.sync_point = false;
+                dev.rsp.last_status_value = None;
+                dev.rdp.last_status_value = 0;
+            }
+            assert_eq!(
+                device::rsp_cpu::run(&mut expected),
+                device::rsp_cpu::run(&mut actual),
+                "case {case} pass {pass}"
+            );
+            assert_eq!(
+                postcard::to_stdvec(&expected.rsp).unwrap(),
+                postcard::to_stdvec(&actual.rsp).unwrap(),
+                "case {case} pass {pass}"
+            );
+            assert_eq!(expected.rdp.last_status_value, actual.rdp.last_status_value);
+            if expected.rsp.cpu.broken {
+                break;
+            }
+        }
+        assert!(actual.rsp.cpu.broken, "case {case}");
+        let entered = super::rsp_jit::rsp_native_enters() - native;
+        assert_eq!(entered < 8, computed, "case {case} entered native code {entered} times");
+    }
+}
+
+#[test]
 fn rsp_poll_and_cop0_delay_match_interpreter_across_sync() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     set_enabled(true);
@@ -1434,6 +1881,54 @@ fn jit_line_matches_word_reads_and_respects_custom_maps() {
     }
 }
 
+#[test]
+fn mapped_jump_cache_follows_tlb_remaps() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    set_enabled(true);
+    clear_block_cache();
+    let addiu = |reg: u32, imm: u16| (9 << 26) | (reg << 21) | (reg << 16) | u32::from(imm);
+    let jr_ra = (31 << 21) | 8;
+    let mut prog = vec![0u32; 0x3000 / 4];
+    prog[0] = (3 << 26) | (0x1040 >> 2); // jal 0x7000_1040 (a different jr_cache slot from the caller)
+    prog[1] = addiu(2, 1);
+    prog[2] = addiu(3, 0xFFFF);
+    prog[3] = (5 << 26) | (3 << 21) | u32::from(-4i16 as u16); // bne r3, r0, 0x7000_0000
+    prog[4] = addiu(4, 1);
+    prog[5] = 13; // break
+    prog[0x410] = jr_ra;
+    prog[0x411] = addiu(5, 1);
+    prog[0x810] = jr_ra;
+    prog[0x811] = addiu(6, 1);
+    let mut dev = block_device(&prog);
+    dev.cpu.running = true;
+
+    // The callee page moves from physical 0x1000 to 0x2000 while the old i-cache line stays valid.
+    for (round, callee_pfn) in [1u64, 2, 1].into_iter().enumerate() {
+        let regs = &mut dev.cpu.cop0.regs;
+        regs[device::cop0::COP0_ENTRYHI_REG] = 0x7000_0000;
+        regs[device::cop0::COP0_PAGEMASK_REG] = 0;
+        regs[device::cop0::COP0_ENTRYLO0_REG] = 0x1F;
+        regs[device::cop0::COP0_ENTRYLO1_REG] = (callee_pfn << 6) | 0x1F;
+        device::tlb::write(&mut dev, 0);
+        dev.cpu.pc = 0x7000_0000;
+        dev.cpu.gpr[3] = 8;
+        let before = (dev.cpu.gpr[5], dev.cpu.gpr[6]);
+        for _ in 0..64 {
+            if dev.cpu.pc == 0x7000_0014 {
+                break;
+            }
+            let pc = dev.cpu.pc;
+            let (phys, cached, err) =
+                device::tlb::get_physical_address(&mut dev, pc, device::memory::AccessType::Read);
+            assert!(cached && !err);
+            dev.cpu.pc_phys = phys;
+            assert!(run_cached_block(&mut dev, phys));
+        }
+        assert_eq!(dev.cpu.pc, 0x7000_0014, "round {round}");
+        let calls = (dev.cpu.gpr[5] - before.0, dev.cpu.gpr[6] - before.1);
+        assert_eq!(calls, if callee_pfn == 1 { (8, 0) } else { (0, 8) }, "round {round}");
+    }
+}
 #[test]
 fn direct_rw_block_link_and_jr_cache_survive_icache_eviction() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());

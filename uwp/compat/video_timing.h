@@ -3,6 +3,26 @@
 #include <windows.h>
 
 namespace G64Video {
+// Compute at probe time. A repeated VI origin can be normal for a 30 FPS game.
+struct Cadence {
+    double previous_ms = 0, since_change = 0, max_change_ms = 0;
+    uint32_t origin = 0, changes = 0, long_short = 0;
+    bool initialized = false;
+
+    void add(double ms, uint32_t current_origin) {
+        if (previous_ms > 20 && ms < 14) ++long_short;
+        previous_ms = ms;
+        since_change += ms;
+        if (initialized && current_origin != origin) {
+            // The first interval can start before the rolling window.
+            if (changes++ && since_change > max_change_ms) max_change_ms = since_change;
+            since_change = 0;
+        }
+        origin = current_origin;
+        initialized = true;
+    }
+};
+
 // Only the emulator thread publishes samples. Worker waits must not inflate frame costs.
 enum Stage { Other, Commands, Scanout, Begin, End };
 struct Sample {

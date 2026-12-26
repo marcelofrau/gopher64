@@ -31,6 +31,9 @@ void g64_audio_put(G64Audio *audio, const void *data, int bytes);
 // Bytes currently buffered (queued but not yet played), mirroring SDL_GetAudioStreamQueued.
 int g64_audio_queued(G64Audio *audio);
 
+// Include a full output block when the last refill exactly drained the input ring.
+int g64_audio_available(G64Audio *audio);
+
 // Drops every queued sample (SDL_ClearAudioStream).
 void g64_audio_clear(G64Audio *audio);
 

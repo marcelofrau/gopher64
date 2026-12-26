@@ -31,10 +31,12 @@ pub fn count_slow_mem(device: &device::Device, store: bool) {
     }
 }
 
-/// [tlb_writes, flat_rebuilds, slow_loads, slow_stores, slow_exceptions, tlb_exceptions] (cumulative).
+/// [tlb_writes, flat_rebuilds, slow_loads, slow_stores, slow_exceptions, tlb_exceptions,
+/// superloop_tsc, native_tsc, chain_entries, line_fills] (cumulative).
 #[cfg(target_vendor = "uwp")]
 #[unsafe(no_mangle)]
 pub extern "C" fn g64_uwp_cpu_jit_counters(out: *mut u64) {
+    let [superloop, native, entries, fills] = super::jit::time_counters();
     let v = [
         TLB_WRITES.load(Ordering::Relaxed),
         REBUILDS.load(Ordering::Relaxed),
@@ -42,8 +44,12 @@ pub extern "C" fn g64_uwp_cpu_jit_counters(out: *mut u64) {
         SLOW_STORES.load(Ordering::Relaxed),
         SLOW_EXCEPTIONS.load(Ordering::Relaxed),
         TLB_EXCEPTIONS.load(Ordering::Relaxed),
+        superloop,
+        native,
+        entries,
+        fills,
     ];
-    // SAFETY: caller passes a buffer of at least 6 u64.
+    // SAFETY: caller passes a buffer of at least 10 u64.
     unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), out, v.len()) };
 }
 
@@ -103,6 +109,12 @@ pub fn sync_entry(device: &mut device::Device, index: u64) {
             i += 0x1000;
         }
     }
+}
+
+/// Changes whenever a virtual page may map elsewhere (TLB write, or a cloned/restored device).
+#[inline]
+pub fn generation() -> u64 {
+    TLB_WRITES.load(Ordering::Relaxed) + REBUILDS.load(Ordering::Relaxed)
 }
 
 /// Physical address for a cached mapped read of `vaddr`, if the page is in the table.

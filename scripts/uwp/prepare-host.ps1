@@ -44,9 +44,7 @@ if (-not (Test-Path -LiteralPath $certificate)) {
     Copy-Item -LiteralPath (Join-Path $cmakeRoot 'Templates/Windows/Windows_TemporaryKey.pfx') -Destination $certificate
 }
 if (-not $PackageVersion) {
-    $now = [DateTime]::UtcNow
-    $days = [int]($now.Date - [DateTime]::new(2020, 1, 1)).TotalDays
-    $PackageVersion = "0.$days.$($now.Hour * 60 + $now.Minute).$($now.Second * 1000 + $now.Millisecond)"
+    $PackageVersion = New-UwpPackageVersion $root $output
 }
 if ($PackageVersion -notmatch '^\d+\.\d+\.\d+\.\d+$' -or @($PackageVersion.Split('.') | Where-Object { [long]$_ -gt 65535 }).Count) {
     throw "Invalid four-part UWP package version: $PackageVersion"

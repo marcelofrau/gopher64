@@ -9,6 +9,7 @@
 #include "device.hpp"
 #include "vi_cache.h"
 #include "rdp_device.hpp"
+#include "../../parallel-rdp/interface.hpp"
 
 #include <windows.h>
 
@@ -76,6 +77,7 @@ int last_r02_result = -1; // -1=untested, 0=fail, 1=ok
 
 // Rolling per-frame QPC telemetry for /perf and /status (zero heap allocs on hot path).
 struct PerfFrameSample {
+  uint32_t origin = 0;
   G64Video::Sample video{};
   int present_mode = -1;
   double frame_ms = 0.0;
@@ -93,6 +95,7 @@ struct PerfFrameSample {
   uint32_t rdp_syncs = 0;
 };
 constexpr size_t kPerfWindow = 120;
+uint32_t vi_regs[unsigned(RDP::VIRegister::Count)] = {};
 PerfFrameSample perf_ring[kPerfWindow];
 size_t perf_head = 0;
 size_t perf_count = 0;
@@ -217,6 +220,7 @@ void g64_uwp_heartbeat_frame() {
   g64_uwp_take_frame_timing(timing);
   if (cur_frame_start_qpc != 0 && now_qpc >= cur_frame_start_qpc) {
     PerfFrameSample sample{};
+    sample.origin = vi_regs[unsigned(RDP::VIRegister::Origin)] & 0xffffffu;
     sample.video = G64Video::current;
     sample.present_mode = G64Video::present_mode;
     sample.frame_ms = qpc_ticks_to_ms(now_qpc - cur_frame_start_qpc);
@@ -420,7 +424,6 @@ bool g64_uwp_r02_selftest(Vulkan::Device &device) {
 
 // ---- VI-distortion probe & live HTTP probe helpers ----
 namespace {
-uint32_t vi_regs[unsigned(RDP::VIRegister::Count)] = {};
 uint64_t vi_frame = 0;
 bool vi_config_read = false;
 unsigned vi_disable = 0; // bit per G64_VI_DISABLE token
@@ -1456,6 +1459,7 @@ int g64_uwp_probe_get_status(char *out, int cap) {
 
 int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
   if (!out || cap <= 0) return -1;
+  G64Video::Cadence cadence;
   G64Video::Sample video{};
   int present_mode = -1;
   double rsp_only = 0, rsp_cmd = 0, rsp_sync = 0, pace = 0, calls = 0;
@@ -1473,7 +1477,8 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
     total_gt33 = perf_total_slow_gt33;
     if (n_samples) present_mode = perf_ring[(perf_head + kPerfWindow - 1) % kPerfWindow].present_mode;
     for (size_t i = 0; i < n_samples; ++i) {
-      const PerfFrameSample &s = perf_ring[i];
+      const auto &s = perf_ring[(perf_head + kPerfWindow - n_samples + i) % kPerfWindow];
+      cadence.add(s.frame_ms, s.origin);
       f_vals[i] = s.frame_ms;
       s_vals[i] = s.scanout_ms;
       b_vals[i] = s.blit_ms;
@@ -1562,21 +1567,23 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
                             ev_len > 1 ? "," : "", kEventNames[i], double(ev_ns[i]) / 1000000.0,
                             (unsigned long long)ev_calls[i]);
   }
-  if (ev_len > 0 && ev_len < int(sizeof(events)) - 384) {
+  if (ev_len > 0 && ev_len < int(sizeof(events)) - 480) {
     // rsp_jit: [runs, compiles, imem_epoch, interp_steps, rcp_cycles, tsc_total, tsc_native, enters, table_resets]
     uint64_t rj[9] = {};
     g64_uwp_rsp_jit_counters(rj);
-    // cpu_jit: [tlb_writes, flat_rebuilds, slow_loads, slow_stores, slow_exceptions, tlb_exceptions]
-    uint64_t cj[6] = {};
+    // cpu_jit: [tlb_writes, flat_rebuilds, slow_loads, slow_stores, slow_exceptions, tlb_exceptions,
+    //           superloop_tsc, native_tsc, chain_entries, line_fills]
+    uint64_t cj[10] = {};
     g64_uwp_cpu_jit_counters(cj);
     std::snprintf(events + ev_len, sizeof(events) - size_t(ev_len),
-                  "%s\"rsp_jit\":[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu],\"cpu_jit\":[%llu,%llu,%llu,%llu,%llu,%llu]}",
+                  "%s\"rsp_jit\":[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu],\"cpu_jit\":[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu]}",
                   ev_len > 1 ? "," : "",
                   (unsigned long long)rj[0], (unsigned long long)rj[1], (unsigned long long)rj[2],
                   (unsigned long long)rj[3], (unsigned long long)rj[4], (unsigned long long)rj[5],
                   (unsigned long long)rj[6], (unsigned long long)rj[7], (unsigned long long)rj[8], (unsigned long long)cj[0],
                   (unsigned long long)cj[1], (unsigned long long)cj[2], (unsigned long long)cj[3],
-                  (unsigned long long)cj[4], (unsigned long long)cj[5]);
+                  (unsigned long long)cj[4], (unsigned long long)cj[5], (unsigned long long)cj[6],
+                  (unsigned long long)cj[7], (unsigned long long)cj[8], (unsigned long long)cj[9]);
   } else {
     std::snprintf(events, sizeof(events), "{}");
   }
@@ -1599,6 +1606,7 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       "\"slow_gt20_total\":%llu,\"slow_gt33_total\":%llu,"
       "\"rdp_cmds_per_frame_avg\":%.1f,\"rdp_syncs_per_frame_avg\":%.1f,"
       "\"dominant_stage\":\"%s\","
+      "\"cadence\":{\"long_short\":%u,\"origin_changes\":%u,\"max_origin_ms\":%.2f},"
       "\"video_avg\":{\"batch_words64\":%.2f,\"single_word_batches\":%.2f,\"swapchain_mode\":%d,"
       "\"cmd_wait_ms\":%.4f,\"scanout_wait_ms\":%.4f,\"begin_wait_ms\":%.4f,\"end_wait_ms\":%.4f,"
       "\"begin_ms\":%.4f,\"end_ms\":%.4f,"
@@ -1625,6 +1633,7 @@ int g64_uwp_probe_get_perf(char *out, int cap, int reset) {
       n_samples, kPerfWindow, (unsigned long long)total_frames, slow20, slow33,
       (unsigned long long)total_gt20, (unsigned long long)total_gt33,
       avg_cmds, avg_syncs, dominant,
+      cadence.long_short, cadence.changes, cadence.max_change_ms,
       cmds_sum ? double(video.words) / cmds_sum : 0.0, double(video.single) / frames, present_mode,
       avg_ms(video.waits[G64Video::Commands]), avg_ms(video.waits[G64Video::Scanout]),
       avg_ms(video.waits[G64Video::Begin]), avg_ms(video.waits[G64Video::End]),
@@ -1663,7 +1672,7 @@ int g64_uwp_probe_set_scaling_filter(int scaling_filter) {
 }
 
 int g64_uwp_probe_set_dynarec(int enabled) {
-  if (enabled == 0 || enabled == 1) {
+  if (enabled >= 0 && enabled <= 2) { // 2: on, with the pre-D-44 code layout
     g64_uwp_dynarec_set_enabled(uint8_t(enabled));
     char msg[96];
     std::snprintf(msg, sizeof(msg), "live-probe dynarec=%d", enabled);
@@ -1685,6 +1694,11 @@ int g64_uwp_probe_set_mode(int blit_mode, int blend_override, int vi_disable_mas
                 get_blit_mode(), live_blend_override.load(), live_vi_disable.load(), live_osd_override.load());
   gopher64_uwp_log_native(msg);
   return 0;
+}
+
+// Shows remote-control text over the running game (D-42).
+void g64_uwp_probe_message(const char *text) {
+    rdp_onscreen_message(text, MESSAGE_LONG);
 }
 
 int g64_uwp_probe_exec(const char *kind, const char *arg, uint32_t offset, uint32_t len,

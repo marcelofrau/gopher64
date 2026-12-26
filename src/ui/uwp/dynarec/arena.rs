@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const PAGE_SIZE: usize = 4096;
 const CHUNK_SIZE: usize = 65536;
 const MAX_CHUNKS: usize = 2048; // 128 MiB fallback ceiling.
-const DUAL_VIEW_SIZE: usize = 128 * 1024 * 1024; // 128 MiB contiguous RW/RX section (~500k blocks, zero flushes).
+// GoldenEye and Perfect Dark fill 128 MiB during play; recompiling after the flush stalls a frame.
+const DUAL_VIEW_SIZE: usize = 256 * 1024 * 1024;
 
 const INVALID_HANDLE_VALUE: *mut std::ffi::c_void = -1isize as *mut std::ffi::c_void;
 const MEM_RESERVE: u32 = 0x2000;
@@ -30,12 +31,12 @@ static ARENA_FLUSHES: AtomicU64 = AtomicU64::new(0);
 // 3 = dual-view RW/RX active (zero W^X flips), 2 = RX->RW allowed, 1 = unprobed, 0 = HVCI 1-page fallback.
 static RX_TO_RW_STATE: AtomicU64 = AtomicU64::new(1);
 
-#[cfg(target_vendor = "uwp")]
+#[cfg(any(test, target_vendor = "uwp"))]
 pub(super) fn arena_kb() -> u64 {
     ARENA_BYTES.load(Ordering::Relaxed) / 1024
 }
 
-#[cfg(target_vendor = "uwp")]
+#[cfg(any(test, target_vendor = "uwp"))]
 pub(super) fn arena_flushes() -> u64 {
     ARENA_FLUSHES.load(Ordering::Relaxed)
 }
@@ -131,6 +132,9 @@ struct DualViewSection {
     rx_base: *const u8,
     capacity: usize,
     cursor: usize,
+    // `publish_split` keeps cold code in hot_end..capacity. Without it, hot_end == capacity.
+    hot_end: usize,
+    cold_cursor: usize,
 }
 
 impl DualViewSection {
@@ -169,6 +173,8 @@ impl DualViewSection {
                 rx_base: rx.cast_const().cast(),
                 capacity,
                 cursor: 0,
+                hot_end: capacity,
+                cold_cursor: capacity,
             })
         }
     }
@@ -177,7 +183,7 @@ impl DualViewSection {
     fn publish(&mut self, code: &[u8], track_stats: bool) -> Option<*const u8> {
         let aligned = (self.cursor + 15) & !15;
         let end = aligned.checked_add(code.len())?;
-        if end > self.capacity {
+        if end > self.hot_end {
             return None;
         }
         // SAFETY: aligned..end lies within the mapped RW and RX views of `self.section`.
@@ -195,11 +201,71 @@ impl DualViewSection {
         }
     }
 
+    /// Publishes `code` with the bytes in `cold` moved to a separate region, so that the code that
+    /// normally runs is dense in the instruction cache and TLB. `branches` lists each (disp32
+    /// offset, target offset). Returns the hot start; hot bytes after `cold` follow the earlier ones.
+    fn publish_split(
+        &mut self,
+        code: &mut [u8],
+        cold: &std::ops::Range<usize>,
+        branches: &[(usize, usize)],
+        track_stats: bool,
+    ) -> Option<*const u8> {
+        if self.hot_end == self.capacity {
+            self.hot_end = (self.capacity / 2).max(self.cursor);
+            self.cold_cursor = self.hot_end;
+        }
+        let hot = (self.cursor + 15) & !15;
+        let hot_len = code.len() - cold.len();
+        let cold_at = self.cold_cursor;
+        if hot + hot_len > self.hot_end || cold_at + cold.len() > self.capacity {
+            return None;
+        }
+        let place = |off: usize| {
+            if off < cold.start {
+                hot + off
+            } else if off < cold.end {
+                cold_at + (off - cold.start)
+            } else {
+                hot + off - cold.len()
+            }
+        };
+        for &(disp, target) in branches {
+            let rel = place(target) as i64 - (place(disp) as i64 + 4);
+            code[disp..disp + 4].copy_from_slice(&i32::try_from(rel).ok()?.to_le_bytes());
+        }
+        for range in [0..cold.start, cold.clone(), cold.end..code.len()] {
+            if range.is_empty() {
+                continue;
+            }
+            let at = place(range.start);
+            // SAFETY: both regions were bounds-checked above and belong to `self.section`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(code[range.clone()].as_ptr(), self.rw_base.add(at), range.len());
+                std::sync::atomic::fence(Ordering::SeqCst);
+                let _ = flush_icache(self.rx_base.add(at).cast(), range.len());
+            }
+        }
+        self.cursor = hot + hot_len;
+        self.cold_cursor = cold_at + cold.len();
+        if track_stats {
+            let used = self.cursor + (self.cold_cursor - self.hot_end);
+            ARENA_BYTES.store(used as u64, Ordering::Relaxed);
+        }
+        // SAFETY: `hot` lies within the mapped view.
+        Some(unsafe { self.rx_base.add(hot) })
+    }
+
     fn reset_cursor(&mut self, track_stats: bool) {
         let used = self.cursor;
         self.cursor = 0;
         if used > 0 {
             let _ = flush_icache(self.rx_base.cast(), used);
+        }
+        if self.cold_cursor > self.hot_end {
+            // SAFETY: hot_end..cold_cursor lies within the mapped view.
+            let _ = flush_icache(unsafe { self.rx_base.add(self.hot_end).cast() }, self.cold_cursor - self.hot_end);
+            self.cold_cursor = self.hot_end;
         }
         if track_stats {
             ARENA_BYTES.store(0, Ordering::Relaxed);
@@ -287,7 +353,8 @@ impl CodeArena {
 
     pub(super) fn is_full(&self) -> bool {
         if let Some(dv) = &self.dual_view {
-            return dv.cursor + 4096 > dv.capacity;
+            return dv.cursor + 4096 > dv.hot_end
+                || (dv.hot_end < dv.capacity && dv.cold_cursor + 4096 > dv.capacity);
         }
         if self.chunks.len() < MAX_CHUNKS {
             return false;
@@ -329,20 +396,60 @@ impl CodeArena {
         self.sealed_page_end = 0;
     }
 
-    pub(super) fn publish(&mut self, code: &[u8]) -> Result<*const u8, &'static str> {
+    /// Publishes a block with its `cold` bytes kept apart. Returns the block start and how far the
+    /// bytes after `cold` moved towards it.
+    pub(super) fn publish_split(
+        &mut self,
+        code: &mut [u8],
+        cold: &std::ops::Range<usize>,
+        branches: &[(usize, usize)],
+    ) -> Result<(*const u8, usize), &'static str> {
         if code.is_empty() || code.len() > CHUNK_SIZE {
             return Err("generated block size out of chunk bounds");
         }
+        self.probe_dual_view();
+        #[cfg(test)]
+        {
+            static OFF: std::sync::LazyLock<bool> =
+                std::sync::LazyLock::new(|| std::env::var_os("GOPHER64_OLD_CODE_LAYOUT").is_some());
+            if *OFF {
+                return self.publish(code).map(|ptr| (ptr, 0));
+            }
+        }
+        match &mut self.dual_view {
+            Some(dv) => dv
+                .publish_split(code, cold, branches, self.track_global_stats)
+                .map(|ptr| (ptr, cold.len()))
+                .ok_or("code arena full"),
+            None => self.publish(code).map(|ptr| (ptr, 0)),
+        }
+    }
 
+    fn probe_dual_view(&mut self) {
         if !self.dual_view_probed {
             self.dual_view_probed = true;
-            if let Some(dv) = DualViewSection::try_create(self.dual_view_size) {
+            #[cfg(test)]
+            if self.track_global_stats
+                && let Ok(mb) = std::env::var("GOPHER64_ARENA_MB")
+            {
+                self.dual_view_size = mb.parse::<usize>().unwrap() * 1024 * 1024;
+            }
+            if let Some(dv) = DualViewSection::try_create(self.dual_view_size)
+                .or_else(|| DualViewSection::try_create(self.dual_view_size / 2))
+            {
                 if self.track_global_stats {
                     RX_TO_RW_STATE.store(3, Ordering::Relaxed);
                 }
                 self.dual_view = Some(dv);
             }
         }
+    }
+
+    pub(super) fn publish(&mut self, code: &[u8]) -> Result<*const u8, &'static str> {
+        if code.is_empty() || code.len() > CHUNK_SIZE {
+            return Err("generated block size out of chunk bounds");
+        }
+        self.probe_dual_view();
 
         if let Some(dv) = &mut self.dual_view {
             return dv

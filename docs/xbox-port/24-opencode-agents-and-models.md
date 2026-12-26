@@ -55,7 +55,7 @@ Every Xbox probe report identifies the observed package version, device/build mo
 title, effective graphics settings and overrides, relevant environment flags, and the
 installed `vulkan_dzn.dll` and `dxil.dll` SHA-256 values from startup logs. For VS F5,
 compare the observed package version with the `UWP development package version:` line
-in VS Output: `prepare-host.ps1` generates a new UTC-based version unless
+in VS Output: `prepare-host.ps1` combines the `Cargo.toml` version with a local build counter (`out/uwp-host/build-number.txt`) unless
 `Gopher64PackageVersion` is supplied. For an
 explicit MSIX deployment, compare against that MSIX version and record its local hash.
 Compare the installed DLL hashes with the intended Mesa build.

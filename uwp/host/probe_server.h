@@ -1,6 +1,7 @@
 // UWP-PORT: Lightweight HTTP live-probe server for PC/Xbox diagnostics (D-07).
 // Listens on TCP port 8765 (requires privateNetworkClientServer capability on UWP).
-// Endpoints: /status, /logs, /mem, /analyze, /dump, /mode, /probe.
+// Read: /status, /config, /perf, /logs, /mem, /analyze, /dump, /probe, /state, /games. Live switches: /mode.
+// Control (POST with X-G64-Control: 1): /launch, /resume, /exit, /input, /message.
 #pragma once
 
 #include <cstdint>

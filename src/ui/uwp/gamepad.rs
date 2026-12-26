@@ -78,8 +78,25 @@ pub(crate) fn disconnected(channel: usize) {
     }
 }
 
-pub(crate) fn trace_start(
+unsafe extern "C" {
+    // uwp/host/remote_control.cpp (D-42).
+    fn g64_uwp_remote_input(keys: u32) -> u32;
+}
+
+/// Player 1 word after the bring-up trace and any remote input step.
+pub(crate) fn filter_keys(
     channel: usize,
+    controller: *mut sdl3_sys::gamepad::SDL_Gamepad,
+    keys: u32,
+) -> u32 {
+    trace_start(channel, controller, keys);
+    if channel != 0 {
+        return keys;
+    }
+    unsafe { g64_uwp_remote_input(keys) }
+}
+
+fn trace_start(    channel: usize,
     controller: *mut sdl3_sys::gamepad::SDL_Gamepad,
     keys: u32,
 ) {

@@ -11,11 +11,16 @@
   pwsh -NoProfile -File scripts/uwp/probe.ps1 config
   pwsh -NoProfile -File scripts/uwp/probe.ps1 logs -File mesa -Tail 80
   pwsh -NoProfile -File scripts/uwp/probe.ps1 matrix -Url http://<xbox-ip>:8765
-#>
+  pwsh -NoProfile -File scripts/uwp/probe.ps1 games
+  pwsh -NoProfile -File scripts/uwp/probe.ps1 launch -Game 'Perfect Dark'
+  pwsh -NoProfile -File scripts/uwp/probe.ps1 input -Seq 'start:100,none:1000,a:100'
+  pwsh -NoProfile -File scripts/uwp/probe.ps1 say -Text 'Please start a mission'
+  pwsh -NoProfile -File scripts/uwp/probe.ps1 measure -Seconds 60#>
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('status', 'config', 'perf', 'diag', 'logs', 'analyze', 'dump', 'mode', 'probe', 'mem', 'matrix')]
+    [ValidateSet('status', 'config', 'perf', 'diag', 'logs', 'analyze', 'dump', 'mode', 'probe', 'mem', 'matrix',
+        'state', 'games', 'launch', 'resume', 'exit', 'input', 'say', 'measure')]
     [string]$Action = 'status',
 
     [string]$Url = $(if ($env:GOPHER64_XBOX_PROBE_URL) { $env:GOPHER64_XBOX_PROBE_URL } else { 'http://127.0.0.1:8765' }),
@@ -46,6 +51,12 @@ param(
     [string]$Offset = '0',
     [int]$Len = 256,
 
+    [string]$Game = '',    # launch: list index, exact title or a unique part of it
+    [string]$Seq = '',     # input: "start:100,none:500,a+y70:200"
+    [string]$Text = '',    # say: on-screen message
+    [int]$Seconds = 30,    # measure: duration
+    [int]$Interval = 5,    # measure: seconds per row
+
     [int]$TimeoutSec = 5
 )
 
@@ -54,6 +65,22 @@ $base = $Url.TrimEnd('/')
 
 function Invoke-ProbeGet([string]$Path) {
     return Invoke-RestMethod -Uri "$base$Path" -Method Get -TimeoutSec $TimeoutSec
+}
+
+function Invoke-ProbeControl([string]$Path) {
+    return Invoke-RestMethod -Uri "$base$Path" -Method Post -Headers @{ 'X-G64-Control' = '1' } `
+        -TimeoutSec $TimeoutSec
+}
+
+function Wait-ProbePhase([string]$Phase, [int]$WaitSec = 60) {
+    $deadline = (Get-Date).AddSeconds($WaitSec)
+    while ((Get-Date) -lt $deadline) {
+        # The server keeps answering while the host swaps between menu and game.
+        $state = try { Invoke-ProbeGet '/state' } catch { $null }
+        if ($state -and $state.phase -eq $Phase -and -not $state.command_pending) { return $state }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "Timed out waiting for phase '$Phase'."
 }
 
 function Invoke-ProbeRaw([string]$Path, [string]$OutFile = '') {
@@ -110,6 +137,10 @@ switch ($Action) {
         Write-Host ("`n=== PERF (samples={0}/{1} total={2} slow>20ms={3} slow>33ms={4} dominant={5}) ===" -f `
             $pf.window_samples, $pf.window_cap, $pf.total_frames, $pf.slow_gt20_window, $pf.slow_gt33_window, $pf.dominant_stage)
         Write-Host ("rdp_cmds/frame={0} rdp_syncs/frame={1}" -f $pf.rdp_cmds_per_frame_avg, $pf.rdp_syncs_per_frame_avg)
+        if ($pf.cadence) {
+            Write-Host ("Cadence: >20ms then <14ms={0} origin changes={1} max interval={2}ms" -f `
+                $pf.cadence.long_short, $pf.cadence.origin_changes, $pf.cadence.max_origin_ms)
+        }
         $rows = @(
             [pscustomobject]@{ stage = 'frame_total'; avg_ms = $pf.frame_ms.avg; p50_ms = $pf.frame_ms.p50; p95_ms = $pf.frame_ms.p95; max_ms = $pf.frame_ms.max }
             [pscustomobject]@{ stage = 'rdp_sync';    avg_ms = $pf.rdp_sync_ms.avg; p50_ms = $pf.rdp_sync_ms.p50; p95_ms = $pf.rdp_sync_ms.p95; max_ms = $pf.rdp_sync_ms.max }
@@ -211,8 +242,66 @@ switch ($Action) {
         $q = if ($parts.Count) { '?' + ($parts -join '&') } else { '' }
         Invoke-ProbeGet "/mode$q" | ConvertTo-Json -Depth 6
     }
-    'probe' {
-        Invoke-ProbeGet "/probe?test=$Test" | ConvertTo-Json -Depth 6
+    'state' { Invoke-ProbeGet '/state' | ConvertTo-Json -Depth 4 }
+    'games' { Invoke-ProbeGet '/games' | ForEach-Object { $_ } | Format-Table index, title, cart_id, region -AutoSize }
+    'launch' {
+        if (-not $Game) { throw 'launch needs -Game.' }
+        $null = Invoke-ProbeControl "/launch?game=$([uri]::EscapeDataString($Game))"
+        Wait-ProbePhase 'game' | ConvertTo-Json -Depth 4
+    }
+    'resume' {
+        $null = Invoke-ProbeControl '/resume'
+        Wait-ProbePhase 'game' | ConvertTo-Json -Depth 4
+    }
+    'exit' {
+        $null = Invoke-ProbeControl '/exit'
+        Wait-ProbePhase 'menu' | ConvertTo-Json -Depth 4
+    }
+    'input' { Invoke-ProbeControl "/input?seq=$([uri]::EscapeDataString($Seq))" | ConvertTo-Json -Depth 4 }
+    'say' { Invoke-ProbeControl "/message?text=$([uri]::EscapeDataString($Text))" | ConvertTo-Json -Depth 4 }
+    'measure' {
+        $previous = $null
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $rows = for ($i = 0; $i -le [math]::Ceiling($Seconds / $Interval); $i++) {
+            $wait = $i * $Interval * 1000 - $clock.ElapsedMilliseconds
+            if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
+            $now = @{ Ms = $clock.Elapsed.TotalMilliseconds; Perf = Invoke-ProbeGet '/perf' }
+            if ($previous) {
+                $a = $previous.Perf; $b = $now.Perf
+                $frames = $b.total_frames - $a.total_frames
+                if ($frames -gt 0) {
+                    $ms = $now.Ms - $previous.Ms
+                    $t = $b.timing; $u = $a.timing
+                    [pscustomobject]@{
+                        frame    = $b.total_frames
+                        vi_s     = [math]::Round($frames * 1000 / $ms, 1)
+                        ms       = [math]::Round($ms / $frames, 2)
+                        gt20     = $b.slow_gt20_total - $a.slow_gt20_total
+                        gt33     = $b.slow_gt33_total - $a.slow_gt33_total
+                        rsp_ms   = [math]::Round(($t.rsp_ms - $u.rsp_ms) / $frames, 2)
+                        rsp_runs = [int](($t.rsp_calls - $u.rsp_calls) / $frames)
+                        pace_ms  = [math]::Round(($t.pace_ms - $u.pace_ms) / $frames, 2)
+                        rdp_ms   = $b.rdp_cmd_ms.avg
+                        kinstr   = [int](($t.dynarec_native_calls - $u.dynarec_native_calls) / $frames / 1000)
+                        chains   = [int](($t.dynarec_superloop_entries - $u.dynarec_superloop_entries) / $frames)
+                        compiled = $t.dynarec_compiled_blocks - $u.dynarec_compiled_blocks
+                        flushes  = $t.dynarec_arena_flushes - $u.dynarec_arena_flushes
+                    }
+                }
+            }
+            $previous = $now
+        }
+        if (-not $rows) { throw 'No frames were presented while measuring.' }
+        $rows | Format-Table -AutoSize | Out-String -Width 200
+        # Audio reports are written every five seconds.
+        (Invoke-ProbeGet "/logs?file=host&tail=400") -split "`n" | Select-String 'audio: input' |
+            Select-Object -Last ([math]::Ceiling($Seconds / 5)) | ForEach-Object {
+                if ($_.Line -match '^(\S+ \S+).*underrun=(\d+).*concealed=(\d+)(?: stretched=(\d+))?') {
+                    "$($Matches[1]) missing=$($Matches[2]) concealed=$($Matches[3]) stretched=$($Matches[4])"
+                }
+            }
+    }
+    'probe' {        Invoke-ProbeGet "/probe?test=$Test" | ConvertTo-Json -Depth 6
     }
     'mem' {
         Invoke-ProbeGet "/mem?offset=$Offset&len=$Len" | ConvertTo-Json -Depth 6

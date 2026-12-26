@@ -70,9 +70,9 @@ pub unsafe fn SDL_GetAudioStreamQueued(stream: *mut SDL_AudioStream) -> c_int {
     unsafe { ffi::g64_audio_queued(stream) }
 }
 
-// The ring holds only playable samples, so available equals queued.
+// A complete XAudio2 block may still be playing when the input ring reaches zero.
 pub unsafe fn SDL_GetAudioStreamAvailable(stream: *mut SDL_AudioStream) -> c_int {
-    unsafe { ffi::g64_audio_queued(stream) }
+    unsafe { ffi::g64_audio_available(stream) }
 }
 
 pub unsafe fn SDL_ClearAudioStream(stream: *mut SDL_AudioStream) -> bool {
