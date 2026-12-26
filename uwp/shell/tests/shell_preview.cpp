@@ -321,31 +321,32 @@ int main(int argc, char** argv) {
         // About -> Home scrolled -> Game Trophies -> RetroAchievements page.
         struct Capture { float t; const char* name; };
         struct Press { float t; ImGuiKey key; };
-        const Capture captures[] = {{0.25f, "boot-fade"}, {1.2f, "boot-spin"}, {2.9f, "boot-cross"}, {3.4f, "boot-logo"},
-                                    {3.9f, "gui-fade"}, {4.6f, "logo-slide"}, {5.3f, "reveal"}, {6.5f, "home"},
-                                    {6.9f, "game-details"}, {7.8f, "browser-root"}, {8.6f, "browser-drive"},
-                                    {10.2f, "settings"}, {10.8f, "settings-changed"}, {11.7f, "input"},
-                                    {12.9f, "about"}, {14.2f, "home-scrolled"}, {15.3f, "game-trophies"},
-                                    {16.6f, "retroachievements"}};
-        const Press presses[] = {{6.7f, ImGuiKey_GamepadFaceUp}, {7.0f, ImGuiKey_GamepadFaceRight},
-                                 {7.2f, ImGuiKey_GamepadDpadLeft}, {7.4f, ImGuiKey_GamepadFaceDown},
-                                 {8.0f, ImGuiKey_GamepadDpadDown}, {8.2f, ImGuiKey_GamepadFaceDown},
-                                 {8.8f, ImGuiKey_GamepadFaceRight}, {9.0f, ImGuiKey_GamepadFaceRight},
-                                 {9.2f, ImGuiKey_GamepadDpadLeft}, {9.4f, ImGuiKey_GamepadDpadDown},
-                                 {9.6f, ImGuiKey_GamepadDpadDown}, {9.8f, ImGuiKey_GamepadFaceDown},
-                                 {10.4f, ImGuiKey_GamepadDpadRight}, {10.6f, ImGuiKey_GamepadDpadDown},
-                                 {11.0f, ImGuiKey_GamepadFaceRight}, {11.1f, ImGuiKey_GamepadDpadLeft},
-                                 {11.2f, ImGuiKey_GamepadDpadDown}, {11.3f, ImGuiKey_GamepadFaceDown},
-                                 {11.9f, ImGuiKey_GamepadFaceRight}, {12.1f, ImGuiKey_GamepadDpadLeft},
-                                 {12.25f, ImGuiKey_GamepadDpadDown}, {12.4f, ImGuiKey_GamepadDpadDown},
-                                 {12.55f, ImGuiKey_GamepadDpadDown}, {12.7f, ImGuiKey_GamepadFaceDown},
-                                 {13.1f, ImGuiKey_GamepadFaceRight}, {13.3f, ImGuiKey_GamepadFaceRight},
-                                 {13.5f, ImGuiKey_GamepadDpadDown}, {13.7f, ImGuiKey_GamepadDpadDown},
-                                 {14.4f, ImGuiKey_GamepadDpadUp}, {14.6f, ImGuiKey_GamepadDpadUp},
-                                 {14.8f, ImGuiKey_GamepadFaceUp}, {15.0f, ImGuiKey_GamepadFaceDown},
-                                 {15.5f, ImGuiKey_GamepadFaceRight}, {15.7f, ImGuiKey_GamepadFaceRight},
-                                 {15.9f, ImGuiKey_GamepadDpadLeft}, {16.1f, ImGuiKey_GamepadDpadUp},
-                                 {16.3f, ImGuiKey_GamepadFaceDown}};
+        const Capture captures[] = {{0.50f, "boot-black"}, {1.45f, "boot-fade"}, {2.35f, "boot-spin"},
+                                    {4.40f, "boot-cross"}, {5.00f, "boot-logo"}, {5.55f, "gui-fade"},
+                                    {6.25f, "logo-slide"}, {7.05f, "reveal"}, {8.05f, "home"},
+                                    {8.45f, "game-details"}, {9.35f, "browser-root"}, {10.15f, "browser-drive"},
+                                    {11.75f, "settings"}, {12.35f, "settings-changed"}, {13.25f, "input"},
+                                    {14.45f, "about"}, {15.75f, "home-scrolled"}, {16.85f, "game-trophies"},
+                                    {18.15f, "retroachievements"}};
+        const Press presses[] = {{8.25f, ImGuiKey_GamepadFaceUp}, {8.55f, ImGuiKey_GamepadFaceRight},
+                                 {8.75f, ImGuiKey_GamepadDpadLeft}, {8.95f, ImGuiKey_GamepadFaceDown},
+                                 {9.55f, ImGuiKey_GamepadDpadDown}, {9.75f, ImGuiKey_GamepadFaceDown},
+                                 {10.35f, ImGuiKey_GamepadFaceRight}, {10.55f, ImGuiKey_GamepadFaceRight},
+                                 {10.75f, ImGuiKey_GamepadDpadLeft}, {10.95f, ImGuiKey_GamepadDpadDown},
+                                 {11.15f, ImGuiKey_GamepadDpadDown}, {11.35f, ImGuiKey_GamepadFaceDown},
+                                 {11.95f, ImGuiKey_GamepadDpadRight}, {12.15f, ImGuiKey_GamepadDpadDown},
+                                 {12.55f, ImGuiKey_GamepadFaceRight}, {12.65f, ImGuiKey_GamepadDpadLeft},
+                                 {12.75f, ImGuiKey_GamepadDpadDown}, {12.85f, ImGuiKey_GamepadFaceDown},
+                                 {13.45f, ImGuiKey_GamepadFaceRight}, {13.65f, ImGuiKey_GamepadDpadLeft},
+                                 {13.80f, ImGuiKey_GamepadDpadDown}, {13.95f, ImGuiKey_GamepadDpadDown},
+                                 {14.10f, ImGuiKey_GamepadDpadDown}, {14.25f, ImGuiKey_GamepadFaceDown},
+                                 {14.65f, ImGuiKey_GamepadFaceRight}, {14.85f, ImGuiKey_GamepadFaceRight},
+                                 {15.05f, ImGuiKey_GamepadDpadDown}, {15.25f, ImGuiKey_GamepadDpadDown},
+                                 {15.95f, ImGuiKey_GamepadDpadUp}, {16.15f, ImGuiKey_GamepadDpadUp},
+                                 {16.35f, ImGuiKey_GamepadFaceUp}, {16.55f, ImGuiKey_GamepadFaceDown},
+                                 {17.05f, ImGuiKey_GamepadFaceRight}, {17.25f, ImGuiKey_GamepadFaceRight},
+                                 {17.45f, ImGuiKey_GamepadDpadLeft}, {17.65f, ImGuiKey_GamepadDpadUp},
+                                 {17.85f, ImGuiKey_GamepadFaceDown}};
         Frame frame;
         size_t next = 0, press = 0;
         ImGuiKey held = ImGuiKey_None;

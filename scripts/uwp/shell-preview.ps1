@@ -16,30 +16,40 @@ $sdlSrc = Join-Path (Split-Path $root -Parent) 'SDL3-uwp'
 $imgui = Join-Path $root 'out/uwp-deps/imgui'
 $out = Join-Path $root 'out/shell-preview'
 if (-not (Test-Path (Join-Path $imgui 'imgui.h'))) { throw 'ImGui missing: run scripts/uwp/prepare-host.ps1 (or build-host.ps1) once.' }
-if (-not (Get-Command clang-cl -ErrorAction SilentlyContinue)) { throw 'clang-cl not found on PATH.' }
 
-# MSVC/SDK environment for clang-cl.
+# MSVC/SDK environment matching the active Visual Studio installation.
 $vs = Get-UwpVisualStudio
 $vcvars = Join-Path $vs.Install 'VC/Auxiliary/Build/vcvars64.bat'
 cmd /c "`"$vcvars`" >nul 2>nul && set" | ForEach-Object {
-    if ($_ -match '^(INCLUDE|LIB|LIBPATH)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] }
+    if ($_ -match '^(INCLUDE|LIB|LIBPATH|PATH)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] }
 }
+$cc = if (Get-Command cl -ErrorAction SilentlyContinue) { 'cl' } elseif (Get-Command clang-cl -ErrorAction SilentlyContinue) { 'clang-cl' } else { throw 'Neither cl nor clang-cl found on PATH.' }
 
 New-Item -ItemType Directory -Force -Path $out, "$out/obj" | Out-Null
 $exe = Join-Path $out 'shell_preview.exe'
-$sources = @('uwp/shell/tests/shell_preview.cpp', 'uwp/shell/shell.cpp', 'uwp/shell/library.cpp', 'uwp/shell/metadata.cpp', 'uwp/shell/ra.cpp', 'uwp/shell/logo3d.cpp',
+$sources = @('uwp/shell/tests/shell_preview.cpp', 'uwp/shell/shell.cpp', 'uwp/shell/library.cpp', 'uwp/shell/metadata.cpp', 'uwp/shell/ra.cpp', 'uwp/shell/sfx.cpp', 'uwp/shell/logo3d.cpp',
     'out/uwp-deps/imgui/imgui.cpp', 'out/uwp-deps/imgui/imgui_draw.cpp', 'out/uwp-deps/imgui/imgui_tables.cpp',
     'out/uwp-deps/imgui/imgui_widgets.cpp') |
     ForEach-Object { Join-Path $root $_ }
-& clang-cl /nologo /std:c++17 /EHsc /O2 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DUNICODE /D_UNICODE /DG64_SHELL_NO_HTTP /DG64_RA_NO_RUST_ABI `
+& $cc /nologo /std:c++17 /EHsc /O2 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DUNICODE /D_UNICODE /DG64_SHELL_NO_HTTP /DG64_SHELL_NO_AUDIO /DG64_RA_NO_RUST_ABI `
     /I (Join-Path $sdlSrc 'include') /I $imgui `
     @sources "/Fo$out/obj/" "/Fe$exe" /link windowsapp.lib windowscodecs.lib ole32.lib
 if ($LASTEXITCODE) { throw 'shell_preview build failed.' }
 
+$metaExe = Join-Path $out 'metadata_test.exe'
+$metaSources = @('uwp/shell/tests/metadata_test.cpp', 'uwp/shell/library.cpp', 'uwp/shell/metadata.cpp', 'uwp/shell/sfx.cpp') |
+    ForEach-Object { Join-Path $root $_ }
+& $cc /nologo /std:c++17 /EHsc /O2 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DUNICODE /D_UNICODE /DG64_SHELL_NO_HTTP /DG64_SHELL_NO_AUDIO `
+    /I (Join-Path $sdlSrc 'include') /I $imgui `
+    @metaSources "/Fo$out/obj/" "/Fe$metaExe" /link windowsapp.lib windowscodecs.lib ole32.lib
+if ($LASTEXITCODE) { throw 'metadata_test build failed.' }
+& $metaExe
+if ($LASTEXITCODE) { throw "metadata_test failed ($LASTEXITCODE)." }
+
 $raExe = Join-Path $out 'ra_test.exe'
 $raSources = @('uwp/shell/tests/ra_test.cpp', 'uwp/shell/ra.cpp', 'uwp/shell/library.cpp', 'uwp/shell/metadata.cpp') |
     ForEach-Object { Join-Path $root $_ }
-& clang-cl /nologo /std:c++17 /EHsc /O2 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DUNICODE /D_UNICODE /DG64_SHELL_NO_HTTP /DG64_RA_NO_RUST_ABI `
+& $cc /nologo /std:c++17 /EHsc /O2 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DUNICODE /D_UNICODE /DG64_SHELL_NO_HTTP /DG64_RA_NO_RUST_ABI `
     /I (Join-Path $sdlSrc 'include') /I $imgui `
     @raSources "/Fo$out/obj/" "/Fe$raExe" /link windowsapp.lib windowscodecs.lib ole32.lib
 if ($LASTEXITCODE) { throw 'ra_test build failed.' }

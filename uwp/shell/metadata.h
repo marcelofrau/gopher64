@@ -3,6 +3,7 @@
 // keyless background scraper (Libretro Thumbnails CDN + Wikipedia API via WinRT HttpClient).
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
@@ -21,6 +22,9 @@ struct GameMetadata {
     std::string key;
     std::string display_title;
     std::string description;
+    std::string release_year;  // e.g. "1996", or empty
+    std::string genre;         // e.g. "Platform", or empty
+    std::string developer;     // e.g. "Nintendo EAD", or empty
     int players = 0;           // 0 = unknown, 1..4
     int rating = 0;            // 0 = unrated, 1..10 (half-star steps: 1 = 0.5/5 .. 10 = 5.0/5)
     std::string custom_cover;  // file name inside LocalState/covers/, or empty
@@ -35,15 +39,22 @@ std::string clean_game_title(const std::string& raw);
 std::string libretro_sanitize(const std::string& name);
 std::string url_encode(const std::string& text);
 std::vector<std::string> build_libretro_candidates(const Game& game);
+bool is_n64_game_article(const std::string& extract, const std::string& wikitext);
+std::string extract_infobox_field(const std::string& wikitext, const std::string& field_name);
 int guess_players_from_text(const std::string& text);
 int guess_players_from_wikitext(const std::string& wikitext, const std::string& extract);
 int guess_rating_from_wikitext(const std::string& wikitext);
+std::string guess_year_from_wikitext(const std::string& wikitext, const std::string& extract);
+std::string guess_genre_from_wikitext(const std::string& wikitext);
+std::string guess_developer_from_wikitext(const std::string& wikitext);
 std::string wikipedia_article_title(const std::string& raw_title);
 
 // Minimal JSON helpers for LocalState/shell-metadata.json and Wikipedia API responses.
 std::string json_escape(const std::string& text);
 bool parse_wikipedia_response(const std::string& json, std::string& article_title, std::string& extract,
                               std::string& thumbnail_url, std::string* wikitext = nullptr);
+bool parse_wikipedia_best_n64_page(const std::string& json, std::string& article_title, std::string& extract,
+                                   std::string& thumbnail_url, std::string* wikitext = nullptr);
 
 class MetadataStore {
 public:
@@ -101,6 +112,8 @@ private:
     std::set<std::string> active_keys_;
     std::condition_variable cv_;
     std::vector<std::thread> workers_;
+    std::mutex wiki_mutex_;  // serializes & paces Wikipedia API requests to avoid HTTP 429
+    std::chrono::steady_clock::time_point last_wiki_request_{};
     std::atomic<bool> stop_{false};
     std::atomic<uint64_t> generation_{0};
 };

@@ -10,6 +10,7 @@
 
 #include "../library.h"
 #include "../metadata.h"
+#include "../sfx.h"
 
 using namespace g64shell;
 
@@ -198,6 +199,73 @@ void test_wikitext_players_and_rating() {
     mi.region = "USA";
     const auto mi_cands = build_libretro_candidates(mi);
     assert(std::find(mi_cands.begin(), mi_cands.end(), "Mission - Impossible (USA)") != mi_cands.end());
+
+    // N64 article filter: reject disambiguation & series pages, accept real game infoboxes.
+    assert(!is_n64_game_article("Bomberman 64 may refer to: Bomberman 64 (1997 Nintendo 64 game)...",
+                                "{{disambiguation}} [[Nintendo 64]]"));
+    assert(!is_n64_game_article("Paper Mario is a Nintendo 64 and GameCube series.",
+                                "{{Infobox video game series\n| platforms = [[Nintendo 64]]\n}}"));
+    assert(is_n64_game_article("Super Mario 64 is a 1996 platform game for the Nintendo 64.",
+                               "{{Infobox video game\n| developer = [[Nintendo EAD]]\n| modes = [[Single-player]]\n}}"));
+
+    // Multi-line Infobox fields (Plainlist / ubl), year, genre, developer.
+    const std::string rich_wt =
+        "{{Infobox video game\n"
+        "| title = GoldenEye 007\n"
+        "| developer = [[Rare (company)|Rare]]\n"
+        "| genre = [[First-person shooter]]\n"
+        "| released = {{vgrelease|NA|August 25, 1997|EU|August 25, 1997}}\n"
+        "| modes = {{Plainlist|\n"
+        "* [[Single-player video game|Single-player]]\n"
+        "* [[Multiplayer video game|Multiplayer]]\n"
+        "}}\n"
+        "}}\n"
+        "== Gameplay ==\n"
+        "Up to four players compete in split-screen deathmatch.\n"
+        "| MC_DS = 63/100\n"
+        "| MC_N64 = 96/100<ref name=\"mc\">https://example.com/10/10</ref>\n";
+    assert(guess_players_from_wikitext(rich_wt, "") == 4);
+    assert(guess_rating_from_wikitext(rich_wt) == 10);
+    assert(guess_year_from_wikitext(rich_wt, "") == "1997");
+    assert(guess_genre_from_wikitext(rich_wt) == "First-person shooter");
+    assert(guess_developer_from_wikitext(rich_wt) == "Rare");
+
+    // Cruis'n USA HTML comment between 51 and % + commented-out Edge score ignored + GSpot key.
+    const std::string cruisn_wt =
+        "| Edge = <!-- 10/10 -->\n"
+        "| GR = (N64) 51<!-- two digits -->%<ref/>\n";
+    assert(guess_rating_from_wikitext(cruisn_wt) == 5);
+    assert(guess_rating_from_wikitext("| GSpot = 8.6/10<ref/>\n") == 9);
+    assert(guess_rating_from_wikitext("| Fami = 36/40<ref/>\n") == 9);
+
+    // Multi-page search response picks the real N64 game page over a disambiguation page.
+    const std::string multi_page_json =
+        R"JSON({"query":{"pages":{"1":{"title":"Bomberman 64","extract":"Bomberman 64 may refer to: Nintendo 64 games.","revisions":[{"slots":{"main":{"*":"{{disambiguation}} Nintendo 64"}}}]},"2":{"title":"Bomberman 64 (1997 video game)","extract":"Bomberman 64 is a 1997 action game for the Nintendo 64.","revisions":[{"slots":{"main":{"*":"{{Infobox video game\n| developer = [[Hudson Soft]]\n| modes = [[Single-player]], [[multiplayer]]\n}}\nFour-player battle mode.\n| GR = 69%\n"}}}]}}}})JSON";
+    std::string mp_title, mp_ext, mp_thumb, mp_wt;
+    assert(parse_wikipedia_best_n64_page(multi_page_json, mp_title, mp_ext, mp_thumb, &mp_wt));
+    assert(mp_title == "Bomberman 64");
+    assert(guess_players_from_wikitext(mp_wt, mp_ext) == 4);
+    assert(guess_rating_from_wikitext(mp_wt) == 7);
+    assert(guess_developer_from_wikitext(mp_wt) == "Hudson Soft");
+    assert(guess_year_from_wikitext(mp_wt, mp_ext) == "1997");
+
+    // Common ROM title aliases.
+    assert(wikipedia_article_title("007 - GoldenEye (U) [!]") == "GoldenEye 007");
+    assert(wikipedia_article_title("GoldenEye 007 (U) [!]") == "GoldenEye 007");
+    assert(wikipedia_article_title("StarFox 64 (U) [!]") == "Star Fox 64");
+}
+
+static void test_sfx_synthesizer() {
+    for (size_t i = 0; i < static_cast<size_t>(Sfx::Count); ++i) {
+        const auto pcm = synthesize_sfx(static_cast<Sfx>(i), 44100);
+        assert(pcm.size() > 1000);
+        // Smooth anti-click endpoints.
+        assert(std::abs(static_cast<int>(pcm.front())) < 200);
+        assert(std::abs(static_cast<int>(pcm.back())) < 200);
+        int peak = 0;
+        for (int16_t s : pcm) peak = std::max(peak, std::abs(static_cast<int>(s)));
+        assert(peak > 1500 && peak <= 32767);
+    }
 }
 
 int main() {
@@ -206,6 +274,7 @@ int main() {
     test_wikipedia_and_players();
     test_wikitext_players_and_rating();
     test_store_persistence_and_custom_cover();
+    test_sfx_synthesizer();
     std::printf("metadata_test: all assertions passed.\n");
     return 0;
 }

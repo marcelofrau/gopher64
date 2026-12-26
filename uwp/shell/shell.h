@@ -18,6 +18,7 @@
 #include "library.h"
 #include "metadata.h"
 #include "ra.h"
+#include "sfx.h"
 
 namespace g64shell {
 
@@ -110,6 +111,7 @@ private:
     void draw_input_page(bool busy);
     void draw_library_system_tab(bool busy);
     void set_show_fps(bool enabled);
+    void set_sfx_enabled(bool enabled);
     std::optional<int64_t> setting(const std::string& pointer);
     std::string setting_str(const std::string& pointer);
 
@@ -118,6 +120,8 @@ private:
     Library library_;
     MetadataStore metadata_;
     RetroAchievementsStore ra_;
+    SoundEffects sfx_;
+    bool sfx_enabled_ = true;  // N64-inspired menu SFX toggle (persisted in shell-sfx.txt)
     std::vector<Game> games_;
     uint64_t games_generation_ = ~0ull;
     uint64_t metadata_generation_ = ~0ull;
@@ -175,6 +179,12 @@ private:
     std::string last_status_toast_;
     std::string last_notice_toast_;
     uint64_t start_ticks_;
+    uint64_t about_open_ticks_ = 0;
+    float intro_time_ = 0.0f;
+    bool intro_started_ = false;
+    bool intro_chime_played_ = false;
+    ImGuiID last_nav_id_ = 0;
+    bool suppress_move_sfx_ = true;
     Page page_ = Page::Games;
     bool focus_pending_ = true;
     // Canvas mapping: the 1920x1080 reference canvas of the concept art, letterboxed.

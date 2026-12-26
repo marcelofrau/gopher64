@@ -39,14 +39,25 @@ constexpr float kCanvasW = 1920.0f;
 constexpr float kCanvasH = 1080.0f;
 constexpr float kPi = 3.14159265f;
 
-// Boot timeline, seconds: N fades in and spins, cross-fades into the big gopher logo, the GUI
-// fades in behind it, the logo slides into the sidebar, then menu and tiles appear.
-constexpr float kSpinEnd = 2.6f;
-constexpr float kCrossEnd = 3.2f;
-constexpr float kGuiBegin = 3.6f;
-constexpr float kGuiEnd = 4.2f;
-constexpr float kSlideEnd = 5.0f;
-constexpr float kIntroEnd = 6.0f;
+// Boot timeline, seconds:
+// 0.00 - 1.00: pure black hold so the UWP splash screen finishes cleanly before motion starts
+// 1.00 - 1.95: smooth fade-in from black with the 3D N rising gently into view
+// 1.00 - 3.70: smooth ease-in-out full spin into the classic N64 front corner pose
+// 3.70 - 4.05: crisp pose hold so the settled N reads cleanly
+// 4.05 - 4.75: smooth cross-fade into the big Gopher 64 mascot + wordmark
+// 4.75 - 5.20: brief logo hold
+// 5.20 - 5.85: GUI fades in smoothly behind the logo
+// 5.85 - 6.65: mascot & wordmark glide into the sidebar
+// 6.65 - 7.55: sidebar menu, game grid, details card, and corner N reveal in cascade
+constexpr float kBlackHoldEnd = 1.00f;
+constexpr float kFadeInEnd = 1.95f;
+constexpr float kSpinEnd = 3.70f;
+constexpr float kPoseHoldEnd = 4.05f;
+constexpr float kCrossEnd = 4.75f;
+constexpr float kGuiBegin = 5.20f;
+constexpr float kGuiEnd = 5.85f;
+constexpr float kSlideEnd = 6.65f;
+constexpr float kIntroEnd = 7.55f;
 
 struct MenuItem {
     const char* label;
@@ -199,6 +210,44 @@ std::string format_rating(int rating) {
     return buf;
 }
 
+// Draws a 5-point star centered at `center` with outer radius `r` (fill_mode: 0 = empty, 1 = half, 2 = full).
+void draw_star(ImDrawList* draw, ImVec2 center, float r, int fill_mode, ImU32 fill_col, ImU32 empty_col) {
+    ImVec2 pts[10];
+    const float r_inner = r * 0.43f;
+    for (int i = 0; i < 10; ++i) {
+        const float angle = -kPi * 0.5f + static_cast<float>(i) * (kPi / 5.0f);
+        const float rad = (i % 2 == 0) ? r : r_inner;
+        pts[i] = ImVec2(center.x + std::cos(angle) * rad, center.y + std::sin(angle) * rad);
+    }
+    auto draw_fan = [&](ImU32 col) {
+        for (int i = 0; i < 10; ++i) {
+            draw->AddTriangleFilled(center, pts[i], pts[(i + 1) % 10], col);
+        }
+    };
+    draw_fan(empty_col);
+    if (fill_mode == 2) {
+        draw_fan(fill_col);
+    } else if (fill_mode == 1) {
+        draw->PushClipRect(ImVec2(center.x - r - 1.0f, center.y - r - 1.0f),
+                           ImVec2(center.x, center.y + r + 1.0f), true);
+        draw_fan(fill_col);
+        draw->PopClipRect();
+    }
+}
+
+// Draws 5 half-step stars for `rating` in [1..10] starting at `pos`; returns total width drawn in pixels.
+float draw_rating_stars(ImDrawList* draw, ImVec2 pos, float star_r, int rating, float alpha) {
+    const float step = star_r * 2.25f;
+    const ImU32 gold = IM_COL32(236, 168, 0, static_cast<int>(255 * alpha));
+    const ImU32 empty = IM_COL32(180, 186, 200, static_cast<int>(150 * alpha));
+    for (int s = 0; s < 5; ++s) {
+        const int rem = rating - s * 2;
+        const int mode = rem >= 2 ? 2 : (rem == 1 ? 1 : 0);
+        draw_star(draw, ImVec2(pos.x + star_r + s * step, pos.y + star_r), star_r, mode, gold, empty);
+    }
+    return step * 4.0f + star_r * 2.0f;
+}
+
 SDL_Surface* load_surface_wic(const std::filesystem::path& path) {
     static IWICImagingFactory* factory = [] {
         IWICImagingFactory* f = nullptr;
@@ -339,6 +388,12 @@ Shell::Shell(SDL_Renderer* renderer, ShellOptions options)
         int v = 1;
         if (fps_file >> v) show_fps_ = (v != 0);
         SetEnvironmentVariableW(L"G64_SHOW_FPS", show_fps_ ? L"1" : L"0");
+    }
+    {
+        std::ifstream sfx_file(options_.local_root / L"shell-sfx.txt");
+        int v = 1;
+        if (sfx_file >> v) sfx_enabled_ = (v != 0);
+        sfx_.set_enabled(sfx_enabled_);
     }
     ImGui::GetStyle().Colors[ImGuiCol_NavCursor] = ImVec4(0, 0, 0, 0);  // widgets draw their own focus
 }
@@ -528,10 +583,31 @@ Action Shell::frame(const std::string& status, bool busy) {
 
     float t = kIntroEnd;
     if (options_.intro) {
-        t = (SDL_GetTicks() - start_ticks_) / 1000.0f;
-        if (t >= kIntroEnd || skip_pressed()) {
+        if (!intro_started_) {
+            // Anchor on the first rendered frame so texture/font setup & UWP splash fade-out
+            // never cause the intro to jump mid-spin on frame 0.
+            intro_started_ = true;
+            intro_time_ = 0.0f;
+            suppress_move_sfx_ = true;
+        } else {
+            // Clamp delta time so any early frame hitch cannot teleport the 3D N.
+            intro_time_ += std::clamp(io.DeltaTime, 0.0f, 1.0f / 30.0f);
+        }
+        t = intro_time_;
+        if (t >= kBlackHoldEnd && !intro_chime_played_) {
+            intro_chime_played_ = true;
+            sfx_.play(Sfx::Intro);
+        }
+        if (t >= kIntroEnd) {
             options_.intro = false;
             t = kIntroEnd;
+            suppress_move_sfx_ = true;
+        } else if (t >= 0.15f && skip_pressed()) {
+            options_.intro = false;
+            t = kIntroEnd;
+            sfx_.stop_all();
+            sfx_.play(Sfx::Confirm);
+            suppress_move_sfx_ = true;
         }
     }
 
@@ -546,6 +622,12 @@ Action Shell::frame(const std::string& status, bool busy) {
     const Action action = draw_home(t, status, busy || t < kIntroEnd);
     ImGui::End();
     if (t >= kIntroEnd) {
+        const ImGuiID nav_id = GImGui ? GImGui->NavId : 0;
+        if (nav_id != 0 && nav_id != last_nav_id_) {
+            if (!suppress_move_sfx_ && last_nav_id_ != 0) sfx_.play(Sfx::Move);
+            last_nav_id_ = nav_id;
+        }
+        suppress_move_sfx_ = false;
         auto classify = [](const std::string& msg) {
             if (msg.find("Cannot") != std::string::npos || msg.find("failed") != std::string::npos ||
                 msg.find("error") != std::string::npos || msg.find("Error") != std::string::npos)
@@ -557,11 +639,15 @@ Action Shell::frame(const std::string& status, bool busy) {
         };
         if (!status.empty() && status != last_status_toast_) {
             last_status_toast_ = status;
-            show_toast(status, classify(status));
+            const ToastKind k = classify(status);
+            show_toast(status, k);
+            if (k == ToastKind::Error) sfx_.play(Sfx::Error);
         }
         if (!notice_.empty() && notice_ != last_notice_toast_) {
             last_notice_toast_ = notice_;
-            show_toast(notice_, classify(notice_));
+            const ToastKind k = classify(notice_);
+            show_toast(notice_, k);
+            if (k == ToastKind::Error) sfx_.play(Sfx::Error);
         }
         draw_toasts();
     }
@@ -572,22 +658,30 @@ Action Shell::frame(const std::string& status, bool busy) {
 void Shell::draw_intro(float t) {
     ImDrawList* draw = ImGui::GetForegroundDrawList();
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    draw->AddRectFilled(ImVec2(0, 0), display, rgba(0, 0, 0, 1.0f - phase(t, kGuiBegin, kGuiEnd)));
-    if (t < kCrossEnd) {
-        const float fade_in = phase(t, 0.0f, 0.5f);
-        const float cross = phase(t, kSpinEnd, kCrossEnd);
-        const float spin = ease_out(phase(t, 0.0f, kSpinEnd));
-        const float zoom = 0.35f + 0.65f * ease_out(phase(t, 0.0f, 0.9f));
-        // Two full turns that decelerate into the classic front pose.
-        draw_n_logo(draw, at(960, 540), 560.0f * scale_ * zoom, kLogoFrontYaw - 4.0f * kPi * (1.0f - spin),
-                    kLogoFrontPitch, IM_COL32(0, 0, 0, 255), 1.0f - fade_in * (1.0f - cross));
+    const float curtain_alpha = 1.0f - ease_in_out(phase(t, kGuiBegin, kGuiEnd));
+    draw->AddRectFilled(ImVec2(0, 0), display, rgba(0, 0, 0, curtain_alpha));
+    if (t >= kBlackHoldEnd && t < kCrossEnd) {
+        const float fade_in = ease_in_out(phase(t, kBlackHoldEnd, kFadeInEnd));
+        const float cross = ease_in_out(phase(t, kPoseHoldEnd, kCrossEnd));
+        const float spin = ease_in_out(phase(t, kBlackHoldEnd, kSpinEnd));
+        const float zoom = 0.72f + 0.28f * ease_in_out(phase(t, kBlackHoldEnd, kFadeInEnd + 0.35f));
+        const float pitch = kLogoFrontPitch + 0.14f * (1.0f - spin);
+        // One full graceful turn that ramps smoothly out of darkness and settles into the classic N64 pose.
+        draw_n_logo(draw, at(960, 540), 560.0f * scale_ * zoom, kLogoFrontYaw - 2.0f * kPi * (1.0f - spin),
+                    pitch, IM_COL32(0, 0, 0, 255), 1.0f - fade_in * (1.0f - cross));
     }
-    if (t >= kSpinEnd && t < kSlideEnd) {
-        const float alpha = phase(t, kSpinEnd, kCrossEnd);
+    if (t >= kPoseHoldEnd && t < kSlideEnd) {
+        const float alpha = ease_in_out(phase(t, kPoseHoldEnd, kCrossEnd));
+        const float pop = 0.94f + 0.06f * ease_out(phase(t, kPoseHoldEnd, kCrossEnd));
         const float slide = ease_in_out(phase(t, kGuiEnd, kSlideEnd));
+        auto scale_rect = [](Rect r, float k) -> Rect {
+            const float cx = r.x + r.w * 0.5f;
+            const float cy = r.y + r.h * 0.5f;
+            return {cx - r.w * k * 0.5f, cy - r.h * k * 0.5f, r.w * k, r.h * k};
+        };
         auto piece = [&](const Texture& texture, Rect from, Rect to) {
             if (!texture.texture) return;
-            const Rect r = lerp(from, to, slide);
+            const Rect r = lerp(scale_rect(from, pop), to, slide);
             draw->AddImage(texture_id(texture.texture), at(r.x, r.y), at(r.x + r.w, r.y + r.h), ImVec2(0, 0),
                            ImVec2(1, 1), rgba(255, 255, 255, alpha));
         };
@@ -635,6 +729,8 @@ Action Shell::draw_home(float t, const std::string& status, bool busy) {
     // Browser, GameDetails, GameTrophies, and OSK handle B themselves.
     if (!osk_open && page_ != Page::Games && page_ != Page::Browser && page_ != Page::GameDetails &&
         page_ != Page::GameTrophies && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+        sfx_.play(Sfx::Back);
+        suppress_move_sfx_ = true;
         page_ = Page::Games;
         focus_pending_ = true;
     }
@@ -726,6 +822,10 @@ Action Shell::draw_sidebar(float t, bool busy) {
         if (pressed && !busy && item.enabled) {
             settings_.clear();  // re-read config.json on every page visit
             editing_description_ = false;
+            suppress_move_sfx_ = true;
+            if (item.action == Action::Resume) sfx_.play(Sfx::Launch);
+            else if (item.action == Action::Quit) sfx_.play(Sfx::Back);
+            else sfx_.play(Sfx::Confirm);
             if (item.action != Action::None) action = item.action;
             else if (static_cast<Page>(item.page) == Page::Browser)
                 open_browser(item.add_mode ? BrowserMode::AddFolder : BrowserMode::OpenRom);
@@ -735,6 +835,7 @@ Action Shell::draw_sidebar(float t, bool busy) {
                 open_ra_page();
             else {
                 page_ = static_cast<Page>(item.page);
+                if (page_ == Page::About) about_open_ticks_ = SDL_GetTicks();
                 page_focus_pending_ = true;
             }
         }
@@ -869,8 +970,12 @@ Action Shell::draw_games(float t, bool busy) {
             const float grow = 8.0f * scale_;
             min = ImVec2(min.x - grow, min.y - grow);
             max = ImVec2(max.x + grow, max.y + grow);
+            const float pulse = 0.5f + 0.5f * std::sin(SDL_GetTicks() / 1000.0f * 3.6f);
             // Concentric back-to-front layers keep 100% of [min, max] uncropped at every corner:
-            // soft drop shadow -> dark navy contrast rim -> solid N64-yellow frame -> dark inner backing.
+            // soft golden breathing halo -> drop shadow -> dark navy contrast rim -> solid N64-yellow frame -> dark inner backing.
+            draw->AddRectFilled(ImVec2(min.x - 12 * scale_, min.y - 12 * scale_),
+                                ImVec2(max.x + 12 * scale_, max.y + 12 * scale_),
+                                rgba(248, 184, 0, (0.14f + 0.14f * pulse) * alpha), round + 12 * scale_);
             draw->AddRectFilled(ImVec2(min.x - 6 * scale_, min.y - 2 * scale_),
                                 ImVec2(max.x + 6 * scale_, max.y + 10 * scale_), rgba(18, 28, 52, 0.22f * alpha),
                                 round + 8 * scale_);
@@ -906,6 +1011,8 @@ Action Shell::draw_games(float t, bool busy) {
                           (max.x - min.x) - 36 * scale_);
         }
         if (pressed && !busy) {
+            sfx_.play(Sfx::Launch);
+            suppress_move_sfx_ = true;
             launch_path_ = game.path;
             action = Action::Launch;
         }
@@ -945,14 +1052,41 @@ Action Shell::draw_games(float t, bool busy) {
     }
     ImGui::EndChild();
 
+    // Subtle library count & scroll row badge above the top-right edge of the grid.
+    if (!games_.empty()) {
+        const float badge_alpha = phase(t, kSlideEnd + 0.25f, kIntroEnd);
+        if (badge_alpha > 0.01f) {
+            ImDrawList* page_draw = ImGui::GetWindowDrawList();
+            const int cur_row = static_cast<int>(selected_game_ / kColumns) + 1;
+            std::string lib_info = std::to_string(games_.size()) + (games_.size() == 1 ? " Game" : " Games");
+            if (total_rows > 2) {
+                lib_info += "  |  Row " + std::to_string(cur_row) + " / " + std::to_string(total_rows);
+            }
+            const float fsz = 23.0f * scale_;
+            const ImVec2 tsz = font_->CalcTextSizeA(fsz, FLT_MAX, 0.0f, lib_info.c_str());
+            const float pw = tsz.x / scale_ + 26.0f;
+            const float px1 = kGridX + kGridW - 24.0f;
+            const float px0 = px1 - pw;
+            page_draw->AddRectFilled(at(px0, 26.0f), at(px1, 58.0f), rgba(255, 255, 255, 0.72f * badge_alpha),
+                                     10.0f * scale_);
+            page_draw->AddRect(at(px0, 26.0f), at(px1, 58.0f), rgba(40, 52, 80, 0.22f * badge_alpha), 10.0f * scale_,
+                               0, 1.5f * scale_);
+            page_draw->AddText(font_, fsz, at(px0 + 13.0f, 30.0f), rgba(40, 52, 80, 0.88f * badge_alpha),
+                               lib_info.c_str());
+        }
+    }
+
     // Game Details Card below the grid.
     if (!games_.empty() && selected_game_ < games_.size()) {
         const float card_alpha = phase(t, kSlideEnd + 0.35f, kIntroEnd);
         draw_details_card(games_[selected_game_], card_alpha);
         if (!busy && any_tile_focused) {
             if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false) || ImGui::IsKeyPressed(ImGuiKey_F2, false)) {
+                sfx_.play(Sfx::Confirm);
+                suppress_move_sfx_ = true;
                 open_game_details(selected_game_);
             } else if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false) || ImGui::IsKeyPressed(ImGuiKey_F5, false)) {
+                sfx_.play(Sfx::Toggle);
                 metadata_.request_scrape(games_[selected_game_], true);
                 ra_.request_game(games_[selected_game_], true);
                 notice_ = "Refreshing metadata & trophies for " + games_[selected_game_].title + "...";
@@ -988,25 +1122,43 @@ void Shell::draw_details_card(const Game& game, float alpha) {
     }
 
     const GameMetadata meta = metadata_.get(game);
+    const bool fetching = metadata_.is_scraping(metadata_key(game));
     const std::string title = !meta.display_title.empty() ? meta.display_title : clean_game_title(game.title);
     const std::string shown_title = title.empty() ? game.title : title;
+
+    // Developer & Genre compact block below the cover thumbnail (uses the open space cleanly).
+    if (!meta.developer.empty() || !meta.genre.empty()) {
+        draw->PushClipRect(at(464, 896), at(684, 962), true);
+        float iy = 898.0f;
+        if (!meta.developer.empty()) {
+            draw->AddText(ui_font_, 21.0f * scale_, at(464, iy), rgba(40, 52, 80, 0.88f * alpha),
+                          meta.developer.c_str());
+            iy += 26.0f;
+        }
+        if (!meta.genre.empty()) {
+            draw->AddText(font_, 21.0f * scale_, at(464, iy), rgba(0, 55, 165, 0.82f * alpha), meta.genre.c_str());
+        }
+        draw->PopClipRect();
+    }
 
     // Title (contm UI font)
     draw->AddText(ui_font_, 38.0f * scale_, at(708, 728), rgba(40, 52, 80, alpha), shown_title.c_str(), nullptr,
                   1004.0f * scale_);
 
-    // Metadata pills row: Region/ID, Players, Rating, Scraping status.
+    // Metadata pills row: Region/ID, Year, Players, Star Rating, Trophies, Scraping status.
     float pill_x = 708.0f;
     const float pill_y = 778.0f;
+    constexpr float kMaxPillRight = 1720.0f;
     auto draw_pill = [&](const std::string& label, int r, int g, int b) {
-        const ImVec2 sz = font_->CalcTextSizeA(25.0f * scale_, FLT_MAX, 0.0f, label.c_str());
+        const ImVec2 sz = font_->CalcTextSizeA(24.0f * scale_, FLT_MAX, 0.0f, label.c_str());
         const float w_canvas = sz.x / scale_ + 22.0f;
-        draw->AddRectFilled(at(pill_x, pill_y), at(pill_x + w_canvas, pill_y + 34.0f), rgba(r, g, b, 0.16f * alpha),
+        if (pill_x + w_canvas > kMaxPillRight) return;
+        draw->AddRectFilled(at(pill_x, pill_y), at(pill_x + w_canvas, pill_y + 34.0f), rgba(r, g, b, 0.14f * alpha),
                             8.0f * scale_);
-        draw->AddRect(at(pill_x, pill_y), at(pill_x + w_canvas, pill_y + 34.0f), rgba(r, g, b, 0.55f * alpha),
+        draw->AddRect(at(pill_x, pill_y), at(pill_x + w_canvas, pill_y + 34.0f), rgba(r, g, b, 0.52f * alpha),
                       8.0f * scale_, 0, 1.5f * scale_);
-        draw->AddText(font_, 25.0f * scale_, at(pill_x + 11.0f, pill_y + 4.0f), rgba(r, g, b, alpha), label.c_str());
-        pill_x += w_canvas + 12.0f;
+        draw->AddText(font_, 24.0f * scale_, at(pill_x + 11.0f, pill_y + 4.5f), rgba(r, g, b, alpha), label.c_str());
+        pill_x += w_canvas + 10.0f;
     };
 
     if (!game.region.empty() || !game.cart_id.empty()) {
@@ -1014,9 +1166,33 @@ void Shell::draw_details_card(const Game& game, float alpha) {
         if (!game.cart_id.empty()) tag += (tag.empty() ? "" : " - ") + game.cart_id;
         draw_pill(tag, 0, 55, 165);
     }
-    draw_pill("Players: " + format_players(meta.players), 16, 120, 48);
-    if (meta.rating > 0) draw_pill("Rating: " + format_rating(meta.rating), 196, 128, 0);
-    else draw_pill("Rating: Not rated", 90, 100, 120);
+    if (!meta.release_year.empty()) {
+        draw_pill(meta.release_year, 88, 52, 165);
+    }
+    const std::string players_label =
+        (meta.players > 0) ? format_players(meta.players) : (fetching ? "Players: ..." : "Players: Not set");
+    draw_pill(players_label, 16, 120, 48);
+
+    if (meta.rating > 0) {
+        char score_buf[16];
+        std::snprintf(score_buf, sizeof(score_buf), "%.1f", meta.rating * 0.5f);
+        const float star_r_canvas = 9.0f;
+        const float stars_w_canvas = star_r_canvas * (2.25f * 4.0f + 2.0f);
+        const ImVec2 num_sz = font_->CalcTextSizeA(24.0f * scale_, FLT_MAX, 0.0f, score_buf);
+        const float w_canvas = 11.0f + stars_w_canvas + 8.0f + num_sz.x / scale_ + 11.0f;
+        if (pill_x + w_canvas <= kMaxPillRight) {
+            draw->AddRectFilled(at(pill_x, pill_y), at(pill_x + w_canvas, pill_y + 34.0f),
+                                rgba(196, 128, 0, 0.14f * alpha), 8.0f * scale_);
+            draw->AddRect(at(pill_x, pill_y), at(pill_x + w_canvas, pill_y + 34.0f), rgba(196, 128, 0, 0.55f * alpha),
+                          8.0f * scale_, 0, 1.5f * scale_);
+            draw_rating_stars(draw, at(pill_x + 11.0f, pill_y + 8.0f), star_r_canvas * scale_, meta.rating, alpha);
+            draw->AddText(font_, 24.0f * scale_, at(pill_x + 11.0f + stars_w_canvas + 8.0f, pill_y + 4.5f),
+                          rgba(176, 112, 0, alpha), score_buf);
+            pill_x += w_canvas + 10.0f;
+        }
+    } else {
+        draw_pill(fetching ? "Rating: ..." : "Rating: Not rated", 90, 100, 120);
+    }
 
     const RAGameData ra_game = ra_.get_game(game);
     if (ra_game.status == RAGameData::Status::Ready && ra_game.total_count() > 0) {
@@ -1029,7 +1205,7 @@ void Shell::draw_details_card(const Game& game, float alpha) {
     } else if (ra_.is_busy_for(game)) {
         draw_pill("Trophies: Syncing...", 184, 118, 0);
     }
-    if (metadata_.is_scraping(metadata_key(game))) draw_pill("Fetching...", 232, 80, 24);
+    if (fetching) draw_pill("Fetching...", 232, 80, 24);
 
     // Description with smooth vertical marquee + on-demand R-stick scrolling.
     const std::string desc =
@@ -1139,13 +1315,20 @@ Action Shell::draw_game_details(bool busy) {
     const std::string title = !meta.display_title.empty() ? meta.display_title : clean_game_title(game.title);
     draw->AddText(ui_font_, 44.0f * scale_, at(700, 206), rgba(40, 52, 80, 1.0f),
                   title.empty() ? game.title.c_str() : title.c_str(), nullptr, 1040.0f * scale_);
-    std::string sub = game.title;
-    if (!game.cart_id.empty()) sub += "  |  ID: " + game.cart_id;
-    if (!game.region.empty()) sub += "  |  " + game.region;
-    draw->AddText(font_, 24.0f * scale_, at(700, 268), rgba(40, 52, 80, 0.65f), sub.c_str(), nullptr, 1040.0f * scale_);
+    std::string sub;
+    if (!meta.release_year.empty()) sub += meta.release_year;
+    if (!meta.developer.empty()) sub += (sub.empty() ? "" : "  |  ") + meta.developer;
+    if (!meta.genre.empty()) sub += (sub.empty() ? "" : "  |  ") + meta.genre;
+    if (!game.region.empty()) sub += (sub.empty() ? "" : "  |  ") + game.region;
+    if (!game.cart_id.empty()) sub += (sub.empty() ? "" : "  |  ID: ") + game.cart_id;
+    if (sub.empty()) sub = game.title;
+    draw->AddText(font_, 24.0f * scale_, at(700, 268), rgba(40, 52, 80, 0.72f), sub.c_str(), nullptr, 1040.0f * scale_);
     if (!meta.custom_cover.empty()) {
         draw->AddText(font_, 24.0f * scale_, at(700, 302), rgba(16, 120, 48, 1.0f),
                       ("Custom cover: " + meta.custom_cover).c_str());
+    } else if (meta.rating > 0) {
+        draw_rating_stars(draw, at(700, 304), 10.0f * scale_, meta.rating, 1.0f);
+        draw->AddText(font_, 24.0f * scale_, at(818, 301), rgba(176, 112, 0, 1.0f), format_rating(meta.rating).c_str());
     }
 
     Action action = Action::None;
@@ -1160,6 +1343,8 @@ Action Shell::draw_game_details(bool busy) {
         ImGui::SetCursorScreenPos(at(496, 738));
         ImGui::PushFont(font_, 30.0f * scale_);
         if (ImGui::Button("Save Description", ImVec2(320 * scale_, 58 * scale_))) {
+            sfx_.play(Sfx::Confirm);
+            suppress_move_sfx_ = true;
             metadata_.set_user_metadata(game, meta.players, meta.rating, desc_buf_);
             editing_description_ = false;
             page_focus_pending_ = true;
@@ -1167,6 +1352,8 @@ Action Shell::draw_game_details(bool busy) {
         }
         ImGui::SameLine(0, 24 * scale_);
         if (ImGui::Button("Cancel", ImVec2(220 * scale_, 58 * scale_))) {
+            sfx_.play(Sfx::Back);
+            suppress_move_sfx_ = true;
             std::snprintf(desc_buf_, sizeof(desc_buf_), "%s", meta.description.c_str());
             editing_description_ = false;
             page_focus_pending_ = true;
@@ -1242,12 +1429,15 @@ Action Shell::draw_game_details(bool busy) {
         ra_summary = "Sign in to view trophies  >";
     }
     if (draw_row(0, "Trophies & Achievements", ra_summary, false, true, step)) {
+        sfx_.play(Sfx::Confirm);
+        suppress_move_sfx_ = true;
         open_game_trophies(selected_game_);
     }
 
     // Row 1: Players (0..4)
     if (draw_row(1, "Players", "<  " + format_players(meta.players) + "  >", true, true, step)) step = 1;
     if (step != 0 && !busy) {
+        sfx_.play(Sfx::Toggle);
         const int next = (meta.players + 5 + step) % 5;
         metadata_.set_user_metadata(game, next, meta.rating, meta.description);
         meta.players = next;
@@ -1256,6 +1446,7 @@ Action Shell::draw_game_details(bool busy) {
     // Row 2: Rating (0..10 in 0.5 star steps)
     if (draw_row(2, "Rating", "<  " + format_rating(meta.rating) + "  >", true, true, step)) step = 1;
     if (step != 0 && !busy) {
+        sfx_.play(Sfx::Toggle);
         const int next = (meta.rating + 11 + step) % 11;
         metadata_.set_user_metadata(game, meta.players, next, meta.description);
         meta.rating = next;
@@ -1265,12 +1456,16 @@ Action Shell::draw_game_details(bool busy) {
     std::string desc_preview = meta.description.empty() ? "(empty - press A to add)" : meta.description;
     if (desc_preview.size() > 42) desc_preview = desc_preview.substr(0, 39) + "...";
     if (draw_row(3, "Description", desc_preview, false, true, step)) {
+        sfx_.play(Sfx::Confirm);
+        suppress_move_sfx_ = true;
         std::snprintf(desc_buf_, sizeof(desc_buf_), "%s", meta.description.c_str());
         editing_description_ = true;
     }
 
     // Row 4: Choose Custom Cover
     if (draw_row(4, "Choose Custom Cover...", "Browse PNG / JPG / BMP", false, true, step)) {
+        sfx_.play(Sfx::Confirm);
+        suppress_move_sfx_ = true;
         open_browser(BrowserMode::PickCover);
     }
 
@@ -1279,6 +1474,7 @@ Action Shell::draw_game_details(bool busy) {
                  (metadata_.is_scraping(metadata_key(game)) || ra_.is_busy_for(game)) ? "Fetching..."
                                                                                        : "Libretro + RA + Wikipedia",
                  false, true, step)) {
+        sfx_.play(Sfx::Toggle);
         metadata_.request_scrape(game, true);
         ra_.request_game(game, true);
         notice_ = "Refreshing metadata & trophies for " + game.title + "...";
@@ -1287,6 +1483,7 @@ Action Shell::draw_game_details(bool busy) {
     // Row 6: Clear Custom Cover
     if (draw_row(6, "Clear Custom Cover", meta.custom_cover.empty() ? "Using auto cover" : "Revert to auto", false,
                  !meta.custom_cover.empty(), step)) {
+        sfx_.play(Sfx::Confirm);
         metadata_.clear_custom_cover(game);
         clear_cover_cache();
         notice_ = "Custom cover cleared.";
@@ -1294,11 +1491,15 @@ Action Shell::draw_game_details(bool busy) {
 
     // Row 7: Cheats for this game
     if (draw_row(7, "Cheats", "Configure GameShark codes", false, true, step)) {
+        sfx_.play(Sfx::Confirm);
+        suppress_move_sfx_ = true;
         open_cheats();
     }
 
     // Row 8: Play Game
     if (draw_row(8, "Play Game", "Launch now", false, true, step)) {
+        sfx_.play(Sfx::Launch);
+        suppress_move_sfx_ = true;
         launch_path_ = game.path;
         action = Action::Launch;
     }
@@ -1308,8 +1509,12 @@ Action Shell::draw_game_details(bool busy) {
                   {{PadBtn::LeftRight, "Change"}, {PadBtn::A, "Select"}, {PadBtn::X, "Trophies"}, {PadBtn::B, "Back"}});
 
     if (!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) {
+        sfx_.play(Sfx::Confirm);
+        suppress_move_sfx_ = true;
         open_game_trophies(selected_game_);
     } else if (!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+        sfx_.play(Sfx::Back);
+        suppress_move_sfx_ = true;
         page_ = Page::Games;
         game_focus_pending_ = true;
     }
@@ -1393,6 +1598,12 @@ void Shell::set_show_fps(bool enabled) {
     std::ofstream(options_.local_root / L"shell-fps.txt", std::ios::trunc) << (enabled ? 1 : 0);
 }
 
+void Shell::set_sfx_enabled(bool enabled) {
+    sfx_enabled_ = enabled;
+    sfx_.set_enabled(enabled);
+    std::ofstream(options_.local_root / L"shell-sfx.txt", std::ios::trunc) << (enabled ? 1 : 0);
+}
+
 void Shell::draw_options(const OptionRow* rows, size_t count, bool busy, bool show_fps_row) {
     ImGui::SetCursorScreenPos(at(480, 290));
     ImGui::BeginChild("##options", ImVec2(1266 * scale_, 508 * scale_), ImGuiChildFlags_NavFlattened,
@@ -1450,6 +1661,7 @@ void Shell::draw_options(const OptionRow* rows, size_t count, bool busy, bool sh
             const size_t n = row.values.size();
             const size_t next = known ? (index + n + static_cast<size_t>(step + static_cast<int>(n))) % n : 0;
             if (gopher64_uwp_config_set_int(row.pointer, row.values[next].first)) {
+                sfx_.play(Sfx::Toggle);
                 settings_[row.pointer] = row.values[next].first;
                 notice_.clear();
             } else {
@@ -1486,7 +1698,10 @@ void Shell::draw_options(const OptionRow* rows, size_t count, bool busy, bool sh
         const float width = font_->CalcTextSizeA(32.0f * scale_, FLT_MAX, 0.0f, shown.c_str()).x;
         draw->AddText(font_, 32.0f * scale_, ImVec2(max.x - 24 * scale_ - width, text_y + 1 * scale_),
                       rgba(232, 32, 24, 1.0f), shown.c_str());
-        if (step != 0 && !busy) set_show_fps(!show_fps_);
+        if (step != 0 && !busy) {
+            sfx_.play(Sfx::Toggle);
+            set_show_fps(!show_fps_);
+        }
     }
     ImGui::Dummy(ImVec2(1, 12 * scale_));
     ImGui::EndChild();
@@ -1535,12 +1750,48 @@ void Shell::draw_library_system_tab(bool busy) {
 
     if (draw_action_row(0, "Rescan ROM Folders", library_.scanning() ? "Scanning..." : "Scan now",
                         "Re-scan every configured ROM folder for newly added or removed games.", false)) {
+        sfx_.play(Sfx::Confirm);
         library_.rescan();
         notice_ = "Rescanning ROM folders...";
+    }
+    {
+        ImGui::PushID(90);
+        const bool pressed = ImGui::InvisibleButton("##sfx_toggle", ImVec2(1230 * scale_, 60 * scale_), kNav);
+        const ImGuiID id = ImGui::GetItemID();
+        ImGui::PopID();
+        const bool focused = ImGui::IsItemFocused() || ImGui::IsItemHovered();
+        int step = pressed ? 1 : 0;
+        if (focused) {
+            help = "Play N64-inspired sound effects when navigating menus and pressing buttons.";
+            for (ImGuiKey key : kStepKeys) ImGui::SetKeyOwner(key, id);
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_LeftArrow, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, ImGuiInputFlags_Repeat, id) ||
+                ImGui::IsKeyPressed(ImGuiKey_RightArrow, ImGuiInputFlags_Repeat, id))
+                step = 1;
+        }
+        const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+        if (focused) {
+            draw->AddRectFilled(min, max, rgba(255, 152, 0, 0.18f), 10.0f * scale_);
+            draw->AddRect(min, max, rgba(255, 152, 0, 1.0f), 10.0f * scale_, 0, 3.0f * scale_);
+        }
+        const float ty = min.y + 12 * scale_;
+        draw->AddText(ui_font_, 32.0f * scale_, ImVec2(min.x + 24 * scale_, ty), kInk, "Menu Sound Effects");
+        const std::string shown = sfx_enabled_ ? "<  On  >" : "<  Off  >";
+        const float w = font_->CalcTextSizeA(28.0f * scale_, FLT_MAX, 0.0f, shown.c_str()).x;
+        draw->AddText(font_, 28.0f * scale_, ImVec2(max.x - 24 * scale_ - w, ty + 2 * scale_),
+                      rgba(232, 32, 24, 1.0f), shown.c_str());
+        if (step != 0 && !busy) {
+            set_sfx_enabled(!sfx_enabled_);
+            if (sfx_enabled_) sfx_.play(Sfx::Confirm);
+        }
     }
     if (draw_action_row(1, "Clear Cover & Metadata Cache", "Re-download auto art",
                         "Delete auto-downloaded covers and scraped descriptions (keeps your custom covers & edits).",
                         false)) {
+        sfx_.play(Sfx::Confirm);
         metadata_.clear_auto_cache();
         clear_cover_cache();
         for (size_t i = games_.size(); i > 0; --i) metadata_.request_scrape(games_[i - 1]);
@@ -1549,9 +1800,11 @@ void Shell::draw_library_system_tab(bool busy) {
     if (draw_action_row(2, "Reset Emulator Settings to Defaults", "Restore config.json",
                         "Reset all Video, Emulation, and Input settings back to upstream gopher64 defaults.", true)) {
         if (gopher64_uwp_config_reset()) {
+            sfx_.play(Sfx::Confirm);
             settings_.clear();
             settings_str_.clear();
             set_show_fps(true);
+            set_sfx_enabled(true);
             notice_ = "Settings reset to defaults.";
         } else {
             notice_ = std::string("Cannot reset settings: ") + gopher64_uwp_last_error();
@@ -1579,6 +1832,7 @@ void Shell::draw_library_system_tab(bool busy) {
             }
         }
         if (!to_remove.empty()) {
+            sfx_.play(Sfx::Back);
             library_.remove_folder(to_remove);
             notice_ = "Removed folder " + to_remove + ".";
         }
@@ -1598,9 +1852,13 @@ void Shell::draw_settings_page(bool busy) {
 
     if (!busy) {
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_PageUp, false)) {
+            sfx_.play(Sfx::Toggle);
+            suppress_move_sfx_ = true;
             settings_tab_ = (settings_tab_ + 2) % 3;
             page_focus_pending_ = true;
         } else if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_PageDown, false)) {
+            sfx_.play(Sfx::Toggle);
+            suppress_move_sfx_ = true;
             settings_tab_ = (settings_tab_ + 1) % 3;
             page_focus_pending_ = true;
         }
@@ -1616,6 +1874,8 @@ void Shell::draw_settings_page(bool busy) {
         const bool clicked = ImGui::InvisibleButton("##stab", ImVec2(tw * scale_, 44 * scale_));
         ImGui::PopID();
         if (clicked && !busy) {
+            if (settings_tab_ != t) sfx_.play(Sfx::Toggle);
+            suppress_move_sfx_ = true;
             settings_tab_ = t;
             page_focus_pending_ = true;
         }
@@ -1693,6 +1953,7 @@ void Shell::draw_input_page(bool busy) {
             const size_t n = row.values.size();
             const size_t next = known ? (index + n + static_cast<size_t>(step + static_cast<int>(n))) % n : 0;
             if (gopher64_uwp_config_set_int(row.pointer, row.values[next].first)) {
+                sfx_.play(Sfx::Toggle);
                 settings_[row.pointer] = row.values[next].first;
                 notice_.clear();
             } else {
@@ -1720,6 +1981,7 @@ void Shell::draw_input_page(bool busy) {
                               : "Press A to pick a Game Boy ROM (.gb/.gbc) for Transfer Pak, or X to clear.";
                 if (!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) {
                     if (gopher64_uwp_config_set_str(ptr.c_str(), "")) {
+                        sfx_.play(Sfx::Back);
                         settings_str_[ptr].clear();
                         notice_ = "Cleared " + label + ".";
                     }
@@ -1738,6 +2000,8 @@ void Shell::draw_input_page(bool busy) {
             draw->AddText(font_, 28.0f * scale_, ImVec2(max.x - 24 * scale_ - w, ty + 2 * scale_),
                           cur.empty() ? rgba(40, 52, 80, 0.45f) : rgba(16, 120, 48, 1.0f), shown.c_str());
             if (pressed && !busy) {
+                sfx_.play(Sfx::Confirm);
+                suppress_move_sfx_ = true;
                 transfer_pak_player_ = p;
                 open_browser(is_ram ? BrowserMode::PickGbSave : BrowserMode::PickGbRom);
             }
@@ -1976,6 +2240,7 @@ void Shell::draw_cheats(bool busy) {
                 step = 1;
         }
         if (step != 0 && !busy && games_.size() > 1) {
+            sfx_.play(Sfx::Toggle);
             selected_game_ = (selected_game_ + games_.size() + static_cast<size_t>(step)) % games_.size();
             load_cheats_for_selected();
         }
@@ -2071,6 +2336,7 @@ void Shell::draw_cheats(bool busy) {
                                             cheat.selected.empty() ? nullptr : cheat.selected.c_str(), cheat.enabled)) {
                     notice_ = std::string("Cannot save cheat: ") + gopher64_uwp_last_error();
                 } else {
+                    sfx_.play(Sfx::Toggle);
                     notice_.clear();
                 }
             }
@@ -2082,6 +2348,7 @@ void Shell::draw_cheats(bool busy) {
     if (!busy && !cheats_crc_.empty() && active_count > 0 &&
         ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) {
         if (gopher64_uwp_cheats_clear(cheats_crc_.c_str())) {
+            sfx_.play(Sfx::Back);
             for (CheatItem& c : cheats_) { c.enabled = false; c.selected.clear(); }
             notice_ = "Cleared all cheats for " + games_[selected_game_].title + ".";
         }
@@ -2122,13 +2389,17 @@ void Shell::draw_osk() {
     }
     if ((ImGui::IsKeyPressed(ImGuiKey_Backspace, true) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, true)) &&
         len > 0) {
+        sfx_.play(Sfx::Back);
         osk_buf_[--len] = '\0';
     }
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) {
+        sfx_.play(Sfx::Toggle);
         osk_layer_ = (osk_layer_ + 1) % 3;
     }
 
     auto commit_osk = [&]() {
+        sfx_.play(Sfx::Confirm);
+        suppress_move_sfx_ = true;
         if (osk_target_ == OskTarget::RaUsername) {
             std::snprintf(ra_user_buf_, sizeof(ra_user_buf_), "%s", osk_buf_);
         } else if (osk_target_ == OskTarget::RaPassword) {
@@ -2139,6 +2410,8 @@ void Shell::draw_osk() {
         page_focus_pending_ = true;
     };
     auto cancel_osk = [&]() {
+        sfx_.play(Sfx::Back);
+        suppress_move_sfx_ = true;
         SecureZeroMemory(osk_buf_, sizeof(osk_buf_));
         osk_target_ = OskTarget::None;
         page_focus_pending_ = true;
@@ -2215,6 +2488,7 @@ void Shell::draw_osk() {
             draw->AddText(ui_font_, 30.0f * scale_,
                           ImVec2((kmin.x + kmax.x - tsz.x) * 0.5f, (kmin.y + kmax.y - tsz.y) * 0.5f), kInk, label);
             if (pressed && len + 1 < sizeof(osk_buf_)) {
+                sfx_.play(Sfx::Toggle);
                 osk_buf_[len++] = row_chars[c];
                 osk_buf_[len] = '\0';
             }
@@ -2251,10 +2525,10 @@ void Shell::draw_osk() {
                       ImVec2((bmin.x + bmax.x - tsz.x) * 0.5f, (bmin.y + bmax.y - tsz.y) * 0.5f),
                       (primary && !focused) ? IM_COL32_WHITE : kInk, ab.label);
         if (pressed) {
-            if (ab.id == 100) osk_layer_ = (osk_layer_ + 1) % 3;
-            else if (ab.id == 101 && len + 1 < sizeof(osk_buf_)) { osk_buf_[len++] = ' '; osk_buf_[len] = '\0'; }
-            else if (ab.id == 102 && len > 0) osk_buf_[--len] = '\0';
-            else if (ab.id == 103) { len = 0; osk_buf_[0] = '\0'; }
+            if (ab.id == 100) { sfx_.play(Sfx::Toggle); osk_layer_ = (osk_layer_ + 1) % 3; }
+            else if (ab.id == 101 && len + 1 < sizeof(osk_buf_)) { sfx_.play(Sfx::Toggle); osk_buf_[len++] = ' '; osk_buf_[len] = '\0'; }
+            else if (ab.id == 102 && len > 0) { sfx_.play(Sfx::Back); osk_buf_[--len] = '\0'; }
+            else if (ab.id == 103) { sfx_.play(Sfx::Back); len = 0; osk_buf_[0] = '\0'; }
             else if (ab.id == 104) { ImGui::End(); commit_osk(); return; }
             else if (ab.id == 105) { ImGui::End(); cancel_osk(); return; }
         }
@@ -2377,11 +2651,14 @@ void Shell::draw_ra_page(bool busy) {
     if (ra_row(0, "Enable RetroAchievements", cfg.enabled ? "<  On  >" : "<  Off  >", true,
                "Enable in-game achievement unlocking, notifications, and shell trophy sync.", step) ||
         step != 0) {
+        sfx_.play(Sfx::Toggle);
         ra_.set_toggles(!cfg.enabled, cfg.hardcore, cfg.challenge, cfg.leaderboard);
     }
 
     const std::string shown_user = ra_user_buf_[0] ? std::string(ra_user_buf_) : std::string("(press A to enter)");
     if (ra_row(1, "Username", shown_user, false, "Your RetroAchievements.org username.", step)) {
+        sfx_.play(Sfx::Confirm);
+        suppress_move_sfx_ = true;
         open_osk(OskTarget::RaUsername, ra_user_buf_);
     }
 
@@ -2389,6 +2666,8 @@ void Shell::draw_ra_page(bool busy) {
         if (ra_row(2, "Password & Sign In", prof.logging_in ? "Signing in..." : "Press A to enter password", false,
                    "Authenticate with RetroAchievements.org (stores an API token; password is never saved).", step) &&
             !prof.logging_in) {
+            sfx_.play(Sfx::Confirm);
+            suppress_move_sfx_ = true;
             if (!ra_user_buf_[0]) {
                 open_osk(OskTarget::RaUsername, "");
             } else {
@@ -2398,6 +2677,7 @@ void Shell::draw_ra_page(bool busy) {
     } else {
         if (ra_row(2, "Account Session", "Sign Out (" + prof.username + ")", false,
                    "Disconnect your RetroAchievements account from this device.", step)) {
+            sfx_.play(Sfx::Back);
             ra_.logout();
             notice_ = "Signed out of RetroAchievements.";
         }
@@ -2406,18 +2686,21 @@ void Shell::draw_ra_page(bool busy) {
     if (ra_row(3, "Hardcore Mode", cfg.hardcore ? "<  On  >" : "<  Off  >", true,
                "Earn Hardcore gold badges & points. Disables savestate loading while playing.", step) ||
         step != 0) {
+        sfx_.play(Sfx::Toggle);
         ra_.set_toggles(cfg.enabled, !cfg.hardcore, cfg.challenge, cfg.leaderboard);
     }
 
     if (ra_row(4, "Challenge Indicators", cfg.challenge ? "<  On  >" : "<  Off  >", true,
                "Show an on-screen indicator during active boss/challenge conditions.", step) ||
         step != 0) {
+        sfx_.play(Sfx::Toggle);
         ra_.set_toggles(cfg.enabled, cfg.hardcore, !cfg.challenge, cfg.leaderboard);
     }
 
     if (ra_row(5, "Leaderboard Trackers", cfg.leaderboard ? "<  On  >" : "<  Off  >", true,
                "Submit scores and display live time/score trackers during gameplay.", step) ||
         step != 0) {
+        sfx_.play(Sfx::Toggle);
         ra_.set_toggles(cfg.enabled, cfg.hardcore, cfg.challenge, !cfg.leaderboard);
     }
 
@@ -2536,6 +2819,8 @@ void Shell::draw_game_trophies(bool busy) {
         list->AddText(ui_font_, 30.0f * scale_, ImVec2(bmin.x + 28 * scale_, bmin.y + 14 * scale_),
                       focused ? kInk : IM_COL32_WHITE, "Sign In to RetroAchievements  >");
         if (sign_btn && !busy) {
+            sfx_.play(Sfx::Confirm);
+            suppress_move_sfx_ = true;
             ImGui::EndChild();
             open_ra_page();
             return;
@@ -2678,12 +2963,17 @@ void Shell::draw_game_trophies(bool busy) {
                   {{PadBtn::DPad, "Scroll"}, {PadBtn::X, "Filter"}, {PadBtn::Y, "Refresh"}, {PadBtn::B, "Back"}});
 
     if (!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) {
+        sfx_.play(Sfx::Toggle);
+        suppress_move_sfx_ = true;
         trophy_filter_ = (trophy_filter_ + 1) % 3;
         page_focus_pending_ = true;
     } else if (!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) {
+        sfx_.play(Sfx::Toggle);
         ra_.request_game(game, true);
         notice_ = "Refreshing RetroAchievements for " + game.title + "...";
     } else if (!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+        sfx_.play(Sfx::Back);
+        suppress_move_sfx_ = true;
         page_ = Page::GameDetails;
         page_focus_pending_ = true;
     }
@@ -2737,13 +3027,13 @@ void Shell::draw_page() {
         draw->AddRect(at(626, 326), at(626 + vw, 358), rgba(0, 40, 160, 0.45f), 8.0f * scale_, 0, 1.5f * scale_);
         draw->AddText(font_, 24.0f * scale_, at(638, 330), rgba(0, 40, 160, 1.0f), ver_label.c_str());
 
-        // Subtle pulsing radial halo + live rotating 3D N64 emblem on the right of the hero banner.
-        const float secs = SDL_GetTicks() / 1000.0f;
+        // Subtle pulsing radial halo + live rotating 3D low-poly Gopher mascot on the right of the hero banner.
+        const float secs = (SDL_GetTicks() - about_open_ticks_) / 1000.0f;
         const float pulse = 0.5f + 0.5f * std::sin(secs * 2.2f);
         draw->AddCircleFilled(at(1635, 284), (72.0f + 8.0f * pulse) * scale_, rgba(248, 184, 0, 0.10f + 0.06f * pulse));
         draw->AddCircle(at(1635, 284), (76.0f + 6.0f * pulse) * scale_, rgba(0, 40, 160, 0.18f), 0, 2.0f * scale_);
-        draw_n_logo(draw, at(1635, 284), 130.0f * scale_, kLogoFrontYaw + secs * 1.15f,
-                    kLogoFrontPitch + 0.10f * std::sin(secs * 1.4f));
+        draw_gopher_logo(draw, at(1635, 286), 148.0f * scale_, -0.45f + secs * 1.05f,
+                         -0.08f + 0.08f * std::sin(secs * 1.4f));
 
         // Divider
         draw->AddLine(at(496, 378), at(1730, 378), rgba(40, 52, 80, 0.16f), 2.0f * scale_);
@@ -2924,13 +3214,16 @@ Action Shell::draw_browser(bool busy) {
     Action action = Action::None;
     if (chosen >= 0) {
         const BrowserRow row = browser_rows_[static_cast<size_t>(chosen)];  // copy: browse_to rebuilds the list
+        suppress_move_sfx_ = true;
         switch (row.kind) {
         case Kind::Parent: {
+            sfx_.play(Sfx::Back);
             const std::filesystem::path path = widen(browser_dir_);
             browse_to(path == path.root_path() ? std::string() : narrow(path.parent_path().wstring()));
             break;
         }
         case Kind::AddFolder:
+            sfx_.play(Sfx::Confirm);
             library_.add_folder(row.path);
             notice_ = "Added " + row.path + " to the library.";
             page_ = Page::Games;
@@ -2938,13 +3231,18 @@ Action Shell::draw_browser(bool busy) {
             break;
         case Kind::Home:
         case Kind::Drive:
-        case Kind::Folder: browse_to(row.path); break;
+        case Kind::Folder:
+            sfx_.play(Sfx::Confirm);
+            browse_to(row.path);
+            break;
         case Kind::Rom:
         case Kind::Archive:
+            sfx_.play(Sfx::Launch);
             launch_path_ = row.path;
             action = Action::Launch;
             break;
         case Kind::Image:
+            sfx_.play(Sfx::Confirm);
             apply_picked_cover(row.path);
             break;
         case Kind::File: {
@@ -2958,6 +3256,7 @@ Action Shell::draw_browser(bool busy) {
                 const std::string ptr = (is_ram ? "/input/gb_ram_path/" : "/input/gb_rom_path/") +
                                         std::to_string(transfer_pak_player_);
                 if (gopher64_uwp_config_set_str(ptr.c_str(), staged.c_str())) {
+                    sfx_.play(Sfx::Confirm);
                     settings_str_[ptr] = staged;
                     notice_ = "Updated Player " + std::to_string(transfer_pak_player_ + 1) +
                               (is_ram ? " GB Save." : " GB ROM.");
@@ -2970,10 +3269,13 @@ Action Shell::draw_browser(bool busy) {
             break;
         }
         case Kind::Picker:
+            sfx_.play(Sfx::Confirm);
             action = browser_mode_ == BrowserMode::PickCover ? Action::PickCover : Action::OpenRom;
             break;
         }
     } else if (!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+        sfx_.play(Sfx::Back);
+        suppress_move_sfx_ = true;
         if (browser_dir_.empty()) {
             if (browser_mode_ == BrowserMode::PickCover) {
                 page_ = Page::GameDetails;
