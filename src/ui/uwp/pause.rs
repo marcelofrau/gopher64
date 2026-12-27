@@ -65,6 +65,14 @@ pub(crate) fn request() {
     REQUESTED.store(true, Ordering::Relaxed);
 }
 
+pub(crate) fn take_request() -> bool {
+    REQUESTED.swap(false, Ordering::Relaxed)
+}
+
+pub(crate) fn push_exit() {
+    push_user_event(3);
+}
+
 /// Drops everything left over from the previous game.
 pub(crate) fn reset() {
     REQUESTED.store(false, Ordering::Relaxed);
@@ -80,9 +88,11 @@ pub(crate) fn take_restart() -> bool {
 
 /// Called once per field, after pending savestates were processed.
 pub(crate) fn maybe_run(device: &mut device::Device) {
+    if let Some(netplay) = &device.netplay {
+        return super::netplay::abi::in_game(netplay);
+    }
     if !REQUESTED.swap(false, Ordering::Relaxed)
         || !device.cpu.running
-        || device.netplay.is_some()
         || device.bk2_playback.is_some()
     {
         return;

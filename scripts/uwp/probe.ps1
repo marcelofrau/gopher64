@@ -15,12 +15,16 @@
   pwsh -NoProfile -File scripts/uwp/probe.ps1 launch -Game 'Perfect Dark'
   pwsh -NoProfile -File scripts/uwp/probe.ps1 input -Seq 'start:100,none:1000,a:100'
   pwsh -NoProfile -File scripts/uwp/probe.ps1 say -Text 'Please start a mission'
-  pwsh -NoProfile -File scripts/uwp/probe.ps1 measure -Seconds 60#>
+  pwsh -NoProfile -File scripts/uwp/probe.ps1 measure -Seconds 60
+  pwsh -NoProfile -File scripts/uwp/probe.ps1 netplay
+  pwsh -NoProfile -File scripts/uwp/probe.ps1 netplay -Do create -Game 'Mario Kart' -Players 2 -Internet
+  pwsh -NoProfile -File scripts/uwp/probe.ps1 netplay -Do join -Value 'K7M2-P9QX'
+  pwsh -NoProfile -File scripts/uwp/probe.ps1 netplay -Do accept#>
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
     [ValidateSet('status', 'config', 'perf', 'diag', 'logs', 'analyze', 'dump', 'mode', 'probe', 'mem', 'matrix',
-        'state', 'games', 'launch', 'resume', 'exit', 'input', 'say', 'measure')]
+        'state', 'games', 'launch', 'resume', 'exit', 'input', 'say', 'measure', 'netplay')]
     [string]$Action = 'status',
 
     [string]$Url = $(if ($env:GOPHER64_XBOX_PROBE_URL) { $env:GOPHER64_XBOX_PROBE_URL } else { 'http://127.0.0.1:8765' }),
@@ -54,6 +58,13 @@ param(
     [string]$Game = '',    # launch: list index, exact title or a unique part of it
     [string]$Seq = '',     # input: "start:100,none:500,a+y70:200"
     [string]$Text = '',    # say: on-screen message
+    [ValidateSet('', 'create', 'join', 'name', 'accept', 'refuse', 'kick', 'delay', 'ready', 'start', 'leave')]
+    [string]$Do = '',      # netplay: empty only reads the state
+    [string]$Value = '',   # netplay: room code, name, delay (-1 = automatic) or ready (0/1)
+    [string]$Id = '',      # netplay kick/accept/refuse: member id
+    [int]$Players = 2,     # netplay create
+    [switch]$Internet,     # netplay create
+
     [int]$Seconds = 30,    # measure: duration
     [int]$Interval = 5,    # measure: seconds per row
 
@@ -259,6 +270,13 @@ switch ($Action) {
     }
     'input' { Invoke-ProbeControl "/input?seq=$([uri]::EscapeDataString($Seq))" | ConvertTo-Json -Depth 4 }
     'say' { Invoke-ProbeControl "/message?text=$([uri]::EscapeDataString($Text))" | ConvertTo-Json -Depth 4 }
+    'netplay' {
+        $reply = if ($Do) {
+            Invoke-ProbeControl ("/netplay/do?action=$Do&game=$([uri]::EscapeDataString($Game))&value=$([uri]::EscapeDataString($Value))" +
+                "&id=$Id&players=$Players&internet=$([int][bool]$Internet)")
+        } else { Invoke-ProbeGet '/netplay' }
+        $reply | ConvertTo-Json -Depth 8
+    }
     'measure' {
         $previous = $null
         $clock = [Diagnostics.Stopwatch]::StartNew()

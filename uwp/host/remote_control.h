@@ -15,8 +15,10 @@ struct RemoteInputStep {
 };
 
 struct RemoteCommand {
-    enum class Kind { None, Launch, Resume } kind = Kind::None;
-    std::string path;
+    enum class Kind { None, Launch, Resume, NetplayCreate, NetplayJoin, NetplayName } kind = Kind::None;
+    std::string path;  // NetplayJoin: the room code; NetplayName: the name
+    int players = 2;
+    bool internet = false;
 };
 
 // "start:100,none:500,a+y70:200": buttons joined by '+', then the hold time in milliseconds.

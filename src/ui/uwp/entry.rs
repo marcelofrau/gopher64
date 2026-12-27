@@ -124,11 +124,13 @@ pub unsafe extern "C" fn gopher64_uwp_main(argc: c_int, argv: *mut *mut c_char) 
     let (close_tx, handle) = create_runtime();
     let _guard = handle.enter();
 
-    let raw = argv_to_strings(argc, argv);
+    let mut raw = argv_to_strings(argc, argv);
+    raw.extend(super::netplay::abi::launch_args()); // empty outside a netplay room (D-46)
     let args = match Args::try_parse_from(raw) {
         Ok(args) => args,
         Err(err) => {
             log(&format!("failed to parse arguments: {err}"));
+            super::netplay::abi::game_ended(Some("invalid arguments"));
             let _ = close_tx.send(());
             return 1;
         }
@@ -136,6 +138,7 @@ pub unsafe extern "C" fn gopher64_uwp_main(argc: c_int, argv: *mut *mut c_char) 
 
     let result = run(args, argc as usize);
     log("run returned; stopping runtime");
+    super::netplay::abi::game_ended(result.as_ref().err().map(|e| e.to_string()).as_deref());
     if let Err(err) = result {
         let _ = close_tx.send(());
         log(&format!("error running game: {err}"));

@@ -20,10 +20,13 @@
 #include "ra.h"
 #include "sfx.h"
 
+struct NetplayView;
+
 namespace g64shell {
+struct NetplayPage;
 
 // OpenRom / PickCover = the Windows file picker, kept as a fallback when the in-app browser cannot list a drive.
-enum class Action { None, OpenRom, PickCover, Launch, Resume, Quit };
+enum class Action { None, OpenRom, PickCover, Launch, LaunchNetplay, Resume, Quit };
 struct OptionRow;  // one config.json setting on the Settings/Input pages (shell.cpp)
 
 struct ShellOptions {
@@ -54,14 +57,20 @@ public:
     // Called by the host after Action::PickCover completes with a user-picked image path.
     void apply_picked_cover(const std::string& image_path);
 
+    // Netplay (netplay_page.cpp); also used by the live probe.
+    void netplay_create(size_t game_index, int players, bool internet);
+    bool netplay_join(const std::string& code);
+    void netplay_set_name(const std::string& name);
+    void open_netplay();
+
 private:
     struct Texture {
         SDL_Texture* texture = nullptr;
         float width = 0, height = 0;
     };
-    enum class Page { Games, Browser, Settings, Input, Cheats, RetroAchievements, About, GameDetails, GameTrophies, Welcome };
+    enum class Page { Games, Browser, Settings, Input, Cheats, RetroAchievements, About, GameDetails, GameTrophies, Welcome, Netplay };
     enum class BrowserMode { AddFolder, OpenRom, PickCover, PickGbRom, PickGbSave };
-    enum class OskTarget { None, RaUsername, RaPassword };
+    enum class OskTarget { None, RaUsername, RaPassword, NetplayName, NetplayCode };
     struct BrowserRow {
         enum class Kind { Parent, AddFolder, Home, Drive, Folder, Rom, Archive, Image, File, Picker } kind;
         std::string name, path;
@@ -103,6 +112,15 @@ private:
     void load_cheats_for_selected();
     void draw_cheats(bool busy);
     void draw_page();
+    void netplay_init();
+    bool netplay_in_room() const;
+    Action update_netplay(bool busy);
+    int netplay_row(const char* id, float width, const std::string& label, const std::string& value, bool stepped,
+                    ImU32 value_color, bool& focused);
+    void draw_netplay_page(bool busy);
+    void draw_netplay_room(const NetplayView& view, bool busy);
+    void netplay_find_game(const std::string& title, const std::string& crc, const std::string& hash);
+    void netplay_osk_done(const std::string& text);
     void open_welcome();
     void finish_welcome();
     void draw_welcome(bool busy);
@@ -135,6 +153,7 @@ private:
     float grid_scroll_y_ = 0.0f;
     bool game_focus_pending_ = false;
     std::string launch_path_;
+    std::shared_ptr<NetplayPage> netplay_;
     ImFont* font_ = nullptr;     // ChiKareGo2: descriptions, details card, hints
     ImFont* ui_font_ = nullptr;  // contm: sidebar menu, page titles, headers, row labels
     Texture background_, sidebar_, mascot_, wordmark_, resume_icon_;

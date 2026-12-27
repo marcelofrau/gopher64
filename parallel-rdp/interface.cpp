@@ -22,6 +22,7 @@
 #include "../uwp/compat/video_timing.h"
 #include "../uwp/compat/g64_sharp_bilinear_spirv.h"
 #include "../uwp/compat/pause_overlay.h"
+#include "../uwp/compat/gpu_memory_read.h"
 #include "thread_id.hpp"
 extern "C" PFN_vkGetInstanceProcAddr g64_uwp_dozen_loader();
 extern "C" void gopher64_uwp_log_native(const char *message);
@@ -1287,8 +1288,14 @@ void rdp_save_state(uint8_t *state) {
   }
 
   if (g_hidden_rdram) {
+#ifdef GOPHER64_UWP
+    g64_uwp_read_gpu_memory(state + sizeof(RDP_DEVICE) + 0x1000,
+                            static_cast<const uint8_t *>(g_hidden_rdram),
+                            processor->get_hidden_rdram_size());
+#else
     memcpy(state + sizeof(RDP_DEVICE) + 0x1000, g_hidden_rdram,
            processor->get_hidden_rdram_size());
+#endif
   }
 
   RDP::CommandProcessor::RenderStateSnapshot snapshot = {};

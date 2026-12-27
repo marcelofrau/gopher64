@@ -3,6 +3,7 @@
 #include "probe_server.h"
 #include "host_log.h"
 #include "remote_control.h"
+#include "../shell/netplay_abi.h"
 
 #include <SDL3/SDL_events.h>
 
@@ -32,6 +33,7 @@ int g64_uwp_probe_exec(const char* kind, const char* arg, uint32_t offset, uint3
                        uint8_t** out_data, uint32_t* out_size, int* out_is_binary);
 void g64_uwp_probe_free(uint8_t* data);
 void g64_uwp_probe_message(const char* text);
+void gopher64_uwp_string_free(char* ptr);
 }
 
 namespace {
@@ -238,6 +240,13 @@ void push_exit_game() {
     SDL_PushEvent(&event);
 }
 
+// Room, connection and rollback figures (D-46).
+void handle_netplay(SOCKET sock) {
+    char* json = gopher64_uwp_netplay_json();
+    send_json(sock, 200, "OK", json ? json : "{}");
+    gopher64_uwp_string_free(json);
+}
+
 void handle_games(SOCKET sock) {
     std::string out = "[";
     const auto games = remote_games();
@@ -282,6 +291,28 @@ void handle_control(SOCKET sock, const std::string& path, const std::string& que
         if (!remote_in_game()) return fail("no game is running");
         if (!remote_parse_input(param("seq"), steps, error)) return fail(error);
         remote_queue_input(std::move(steps));
+    } else if (path == "/netplay/do") {
+        const std::string action = param("action");
+        if (action == "create" || action == "join" || action == "name") {
+            if (remote_in_game()) return fail("a game is running");
+            RemoteCommand command;
+            if (action == "create") {
+                RemoteGame game;
+                if (!remote_find_game(param("game"), game, error)) return fail(error);
+                command.kind = RemoteCommand::Kind::NetplayCreate;
+                command.path = game.path;
+                if (const int players = std::atoi(param("players").c_str())) command.players = players;
+                command.internet = param("internet") == "1";
+            } else {
+                command.kind = action == "join" ? RemoteCommand::Kind::NetplayJoin : RemoteCommand::Kind::NetplayName;
+                command.path = param("value");
+            }
+            remote_post_command(std::move(command));
+        } else if (!gopher64_uwp_netplay_command(action.c_str(), param("id").c_str(), std::atoi(param("value").c_str()))) {
+            return fail("no room is open, or the action is unknown");
+        }
+        host_log("probe", "remote netplay: " + action);
+        return handle_netplay(sock);
     } else {
         const std::string text = param("text").substr(0, 200);
         if (text.empty()) return fail("missing text");
@@ -321,7 +352,9 @@ void handle_client(SOCKET sock) {    DWORD timeout_ms = 2000;
         send_json(sock, 200, "OK", remote_state_json());
     } else if (path == "/games") {
         handle_games(sock);
-    } else if (path == "/launch" || path == "/resume" || path == "/exit" || path == "/input" || path == "/message") {
+    } else if (path == "/netplay") {
+        handle_netplay(sock);
+    } else if (path == "/netplay/do" || path == "/launch" || path == "/resume" || path == "/exit" || path == "/input" || path == "/message") {
         handle_control(sock, path, query, method, req);
     } else if (path == "/config") {
         handle_config(sock);    } else if (path == "/perf") {
@@ -380,7 +413,7 @@ void handle_client(SOCKET sock) {    DWORD timeout_ms = 2000;
         send_json(sock, 404, "Not Found",
                   "{\"error\":\"unknown route\",\"routes\":[\"/status\",\"/config\",\"/perf\","
                    "\"/logs\",\"/mem\",\"/analyze\",\"/dump\",\"/mode\",\"/probe\",\"/state\",\"/games\","
-                   "\"/launch\",\"/resume\",\"/exit\",\"/input\",\"/message\"]}");
+                   "\"/launch\",\"/resume\",\"/exit\",\"/input\",\"/message\",\"/netplay\",\"/netplay/do\"]}");
     }
 }
 
@@ -396,14 +429,20 @@ void server_loop() {
         WSACleanup();
         return;
     }
-    int reuse = 1;
-    setsockopt(listen_sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+    // Exclusive, so a second copy of the app on one PC gets the next port instead of sharing this one.
+    int exclusive = 1;
+    setsockopt(listen_sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
 
     sockaddr_in addr = {};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons(host_info.port);
-    if (bind(listen_sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR ||
+    int bound = SOCKET_ERROR;
+    for (int attempt = 0; attempt < 4 && bound == SOCKET_ERROR; ++attempt) {
+        if (attempt) ++host_info.port;
+        addr.sin_port = htons(host_info.port);
+        bound = bind(listen_sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    }
+    if (bound == SOCKET_ERROR ||
         listen(listen_sock, 4) == SOCKET_ERROR) {
         host_log("probe", "bind/listen on port " + std::to_string(host_info.port) +
                               " failed: " + std::to_string(WSAGetLastError()));

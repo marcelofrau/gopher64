@@ -21,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "../netplay_abi.h"
 #include "../shell.h"
 
 // ---- minimal SDL surface used by the shell ----------------------------------------------------
@@ -157,6 +158,42 @@ char* gopher64_uwp_cheats_for_crc(const char*) {
 }
 bool gopher64_uwp_cheat_set(const char*, const char*, const char*, bool) { return true; }
 bool gopher64_uwp_cheats_clear(const char*) { return true; }
+
+// Netplay rooms: the test sets the view, and commands are recorded.
+static NetplayView fake_room = [] { NetplayView view{}; view.phase = kNetplayNone; return view; }();
+static std::string netplay_commands;
+static int fake_nearby = 0;
+void gopher64_uwp_netplay_view(NetplayView* out) { *out = fake_room; }
+void gopher64_uwp_netplay_discover(bool) {}
+int32_t gopher64_uwp_netplay_rooms(NetplayRoom* out, int32_t) {
+    if (fake_nearby > 0) out[0] = {"K7M2P9QX", "Marcelo", "Alpha Racer", 1, 4, true};
+    if (fake_nearby > 1) out[1] = {"AB12CD34", "Living room Xbox", "Blue Planet Odyssey (USA) (Rev 1) with a very long file name", 2, 2, true};
+    return fake_nearby;
+}
+bool gopher64_uwp_netplay_identify(const char*, char* crc, char* hash) {
+    std::strcpy(crc, "crc");
+    std::strcpy(hash, "hash");
+    return true;
+}
+void gopher64_uwp_netplay_create(const char*, const char* title, const char*, const char*, int32_t max, bool internet) {
+    netplay_commands += "create " + std::string(title) + " " + std::to_string(max) + (internet ? " internet;" : " local;");
+}
+bool gopher64_uwp_netplay_join(const char* code, const char*) {
+    netplay_commands += "join " + std::string(code) + ";";
+    return std::strlen(code) == 8;
+}
+bool gopher64_uwp_netplay_command(const char* command, const char* id, int32_t value) {
+    netplay_commands += std::string(command) + " " + id + " " + std::to_string(value) + ";";
+    return true;
+}
+void gopher64_uwp_netplay_dismiss() { fake_room.phase = kNetplayNone; }
+bool gopher64_uwp_netplay_take_launch() { return false; }
+void gopher64_uwp_netplay_launch_failed(const char*) {}
+int32_t gopher64_uwp_netplay_qr(const char*, uint8_t* out, int32_t) {
+    constexpr int kSize = 45;  // the size of a real invitation; the pattern is not a real code
+    for (int i = 0; i < kSize * kSize; ++i) out[i] = (i * 7919 / 13 + i / kSize) % 2;
+    return kSize;
+}
 }
 
 // ---- CPU rasteriser for ImGui draw data ---------------------------------------------------------
@@ -458,6 +495,142 @@ int main(int argc, char** argv) {
         run(30);
         expect(std::filesystem::exists(marker), "guide finished");
         capture("7-library");
+    }
+    ImGui::DestroyContext();
+
+    // Netplay page: every state of a room, for the host and for a guest.
+    ImGui::CreateContext();
+    ImGuiIO& net_io = ImGui::GetIO();
+    net_io.DisplaySize = ImVec2(kW, kH);
+    net_io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    net_io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_HasGamepad;
+    net_io.IniFilename = nullptr;
+    net_io.DeltaTime = 1.0f / 60.0f;
+    {
+        g64shell::ShellOptions options;
+        options.assets_root = std::filesystem::u8path(argv[2]);
+        options.local_root = std::filesystem::u8path(argv[3]).parent_path() / L"local-first-run";  // only the fake ROMs
+        options.enable_network = false;
+        options.intro = false;
+        g64shell::Shell shell(nullptr, options);
+        for (int i = 0; i < 100 && shell.library().scanning(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        Frame frame;
+        auto run = [&](int frames) {
+            for (int i = 0; i < frames; ++i) {
+                fake_ticks += 16;
+                ImGui::NewFrame();
+                shell.frame("", false);
+                ImGui::Render();
+                update_textures();
+            }
+        };
+        auto press_key = [&](ImGuiKey key) {
+            net_io.AddKeyEvent(key, true);
+            run(2);
+            net_io.AddKeyEvent(key, false);
+            run(3);
+        };
+        auto capture = [&](const char* name) {
+            frame.draw(ImGui::GetDrawData());
+            if (!frame.save_bmp(argv[1] + std::string("/shell-netplay-") + name + ".bmp")) ++failures;
+        };
+        auto expect = [&](const std::string& command) {
+            if (netplay_commands.find(command) == std::string::npos) {
+                std::fprintf(stderr, "FAIL: netplay: expected \"%s\", got \"%s\"\n", command.c_str(), netplay_commands.c_str());
+                ++failures;
+            }
+            netplay_commands.clear();
+        };
+        auto member = [](NetplayMember& m, const char* id, const char* name, bool self, bool host, bool ready, int ping) {
+            m = {};
+            std::strcpy(m.id, id);
+            std::strcpy(m.name, name);
+            m.is_self = self; m.is_host = host; m.ready = ready; m.ping_ms = ping;
+        };
+        run(5);
+        shell.open_netplay();
+        fake_nearby = 2;
+        run(5);
+        capture("1-start");
+        press_key(ImGuiKey_GamepadFaceDown);
+        capture("2-create");
+        press_key(ImGuiKey_GamepadDpadRight);
+        press_key(ImGuiKey_GamepadDpadDown);
+        press_key(ImGuiKey_GamepadDpadLeft);
+        press_key(ImGuiKey_GamepadDpadDown);
+        press_key(ImGuiKey_GamepadDpadDown);
+        press_key(ImGuiKey_GamepadFaceDown);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        expect("create Blue Planet Odyssey 4 internet;");
+        press_key(ImGuiKey_GamepadFaceRight);
+        press_key(ImGuiKey_GamepadDpadDown);
+        press_key(ImGuiKey_GamepadFaceDown);
+        capture("3-join");
+        press_key(ImGuiKey_GamepadFaceDown);
+        expect("join K7M2P9QX;");
+
+        std::strcpy(fake_room.code, "K7M2P9QX");
+        std::strcpy(fake_room.game, "Alpha Racer");
+        std::strcpy(fake_room.hash, "hash");
+        std::strcpy(fake_room.direct_code, "K7M2P9QXABCDEFGHJK");
+        fake_room.phase = kNetplayInside;
+        fake_room.host = fake_room.delay_automatic = true;
+        fake_room.internet = kNetplayReady;
+        fake_room.max = 4;
+        fake_room.delay = 2;
+        fake_room.member_count = 2;
+        fake_room.pending_count = 1;
+        member(fake_room.members[0], "h", "Marcelo", true, true, true, -1);
+        member(fake_room.members[1], "g", "Ana", false, false, true, 34);
+        member(fake_room.members[2], "t", "Beto", false, false, true, -1);
+        fake_room.members[2].trouble = true;
+        member(fake_room.pending[0], "p", "Carla", false, false, false, -1);
+        std::strcpy(fake_room.blocker, "Connecting to Ana...");
+        run(5);
+        capture("4-host-request");
+        press_key(ImGuiKey_GamepadFaceDown);
+        expect("accept p 0;");
+        fake_room.pending_count = 0;
+        fake_room.member_count = 3;
+        run(300);
+        for (int i = 0; i < 2; ++i) press_key(ImGuiKey_GamepadDpadDown);
+        capture("5-host-trouble");
+        press_key(ImGuiKey_GamepadFaceLeft);
+        expect("kick t 0;");
+        fake_room.member_count = 2;
+        fake_room.blocker[0] = 0;
+        run(5);
+        for (int i = 0; i < 2; ++i) press_key(ImGuiKey_GamepadDpadDown);
+        capture("6-host-ready");
+        press_key(ImGuiKey_GamepadFaceDown);
+        expect("start  0;");
+        press_key(ImGuiKey_GamepadDpadDown);
+        press_key(ImGuiKey_GamepadDpadRight);
+        expect("delay  0;");
+        press_key(ImGuiKey_GamepadFaceRight);  // B does not close the room
+        if (netplay_commands.find("leave") != std::string::npos) ++failures;
+
+        fake_room.host = false;
+        fake_room.cheats = 2;
+        member(fake_room.members[0], "h", "Marcelo", false, true, true, 34);
+        member(fake_room.members[1], "g", "Ana", true, false, false, -1);
+        run(5);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        run(300);
+        expect("ready  1;");
+        fake_room.members[1].ready = true;
+        run(5);
+        capture("7-guest-ready");
+        fake_room.phase = kNetplayEnded;
+        std::strcpy(fake_room.message, "The host closed the room.");
+        run(5);
+        capture("8-ended");
+        press_key(ImGuiKey_GamepadFaceDown);
+        press_key(ImGuiKey_GamepadDpadDown);
+        press_key(ImGuiKey_GamepadFaceDown);
+        for (int i = 0; i < 2; ++i) press_key(ImGuiKey_GamepadDpadDown);
+        press_key(ImGuiKey_GamepadFaceDown);
+        capture("9-code");
     }
     ImGui::DestroyContext();
     return failures ? 1 : 0;

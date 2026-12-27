@@ -23,6 +23,10 @@ pub mod uwp;
 #[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]
 #[path = "ui/uwp/dynarec/mod.rs"]
 pub(crate) mod dynarec_tests;
+// UWP-PORT: compile and test the port's netplay rooms on desktop (D-46).
+#[cfg(all(test, not(target_vendor = "uwp"), not(target_os = "android")))]
+#[path = "ui/uwp/netplay/mod.rs"]
+mod netplay_room_tests;
 pub mod video;
 #[cfg(all(feature = "gui", not(target_os = "android")))]
 pub mod vru;

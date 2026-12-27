@@ -272,7 +272,12 @@ pub fn process_requests(device: &mut device::Device) -> Vec<ui::input::InputData
         if let Some(request) = device.netplay.as_mut().unwrap().requests.pop_front() {
             match request {
                 ggrs::GgrsRequest::SaveGameState { cell, frame } => {
+                    // UWP-PORT: measure rollback cost for the live probe. (D-46)
+                    #[cfg(target_vendor = "uwp")]
+                    let started = std::time::Instant::now();
                     savestates::create_savestate(device, true, Some(frame));
+                    #[cfg(target_vendor = "uwp")]
+                    ui::uwp::netplay::stats::saved(started.elapsed());
 
                     let mut hasher = sha2::Sha256::new();
                     for reg in device.cpu.cop0.regs.as_ref() {
@@ -283,12 +288,21 @@ pub fn process_requests(device: &mut device::Device) -> Vec<ui::input::InputData
                 }
                 ggrs::GgrsRequest::LoadGameState { cell, frame: _ } => {
                     if let Some(frame) = cell.load() {
+                        #[cfg(target_vendor = "uwp")]
+                        let started = std::time::Instant::now();
                         savestates::load_savestate(device, true, Some(frame));
+                        #[cfg(target_vendor = "uwp")]
+                        ui::uwp::netplay::stats::loaded(started.elapsed());
                         device.netplay.as_mut().unwrap().frame_progress.load(frame);
                     }
                 }
                 ggrs::GgrsRequest::AdvanceFrame { inputs } => {
                     device.netplay.as_mut().unwrap().frame_progress.advance();
+                    #[cfg(target_vendor = "uwp")]
+                    ui::uwp::netplay::stats::advanced(
+                        replaying_audio(device.netplay.as_ref()),
+                        &inputs,
+                    );
                     return inputs.into_iter().map(|(input, _)| input).collect();
                 }
             }
@@ -301,6 +315,8 @@ pub fn process_requests(device: &mut device::Device) -> Vec<ui::input::InputData
 fn poll_clients(netplay: &mut Netplay) {
     netplay.session.poll_remote_clients();
     for event in netplay.session.events() {
+        #[cfg(target_vendor = "uwp")]
+        ui::uwp::netplay::stats::event(&event);
         match event {
             ggrs::GgrsEvent::Synchronizing { .. } => {}
             ggrs::GgrsEvent::Synchronized { .. } => {}
@@ -369,6 +385,8 @@ fn advance_frame(device: &mut device::Device) {
         }
         Err(ggrs::GgrsError::PredictionThreshold) => {
             println!("prediction threshold reached");
+            #[cfg(target_vendor = "uwp")]
+            ui::uwp::netplay::stats::waited();
         }
         Err(e) => panic!("{e}"),
     }
@@ -417,6 +435,12 @@ pub fn init(
         });
     } else {
         eprintln!("Using default ICE config");
+    }
+
+    // UWP-PORT: the players find each other through the room, not a signaling server. (D-46)
+    #[cfg(target_vendor = "uwp")]
+    {
+        builder = ui::uwp::netplay::configure_socket(builder);
     }
 
     let mut socket = create_socket(builder.clone());
@@ -480,6 +504,9 @@ pub fn init(
         ui::video::render_frame();
         ui::video::update_screen();
         std::thread::sleep(std::time::Duration::from_millis(10));
+        // UWP-PORT: View stops the wait; a console has no window to close. (D-46)
+        #[cfg(target_vendor = "uwp")]
+        ui::uwp::netplay::poll_connecting(device);
         ui::video::check_callback(device);
     }
     if !device.cpu.running {

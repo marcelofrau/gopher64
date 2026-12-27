@@ -27,7 +27,7 @@ $cc = if (Get-Command cl -ErrorAction SilentlyContinue) { 'cl' } elseif (Get-Com
 
 New-Item -ItemType Directory -Force -Path $out, "$out/obj" | Out-Null
 $exe = Join-Path $out 'shell_preview.exe'
-$sources = @('uwp/shell/tests/shell_preview.cpp', 'uwp/shell/shell.cpp', 'uwp/shell/library.cpp', 'uwp/shell/metadata.cpp', 'uwp/shell/ra.cpp', 'uwp/shell/sfx.cpp', 'uwp/shell/logo3d.cpp',
+$sources = @('uwp/shell/tests/shell_preview.cpp', 'uwp/shell/shell.cpp', 'uwp/shell/netplay_page.cpp', 'uwp/shell/library.cpp', 'uwp/shell/metadata.cpp', 'uwp/shell/ra.cpp', 'uwp/shell/sfx.cpp', 'uwp/shell/logo3d.cpp',
     'out/uwp-deps/imgui/imgui.cpp', 'out/uwp-deps/imgui/imgui_draw.cpp', 'out/uwp-deps/imgui/imgui_tables.cpp',
     'out/uwp-deps/imgui/imgui_widgets.cpp') |
     ForEach-Object { Join-Path $root $_ }

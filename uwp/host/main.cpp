@@ -20,6 +20,7 @@
 #include "host_log.h"
 #include "probe_server.h"
 #include "remote_control.h"
+#include "../shell/netplay_abi.h"
 #include "../shell/pause_menu.h"
 #include "../shell/shell.h"
 #include <vector>
@@ -404,6 +405,7 @@ int main(int, char**) {
         bool open_picker = false;
         bool open_cover_picker = false;
         std::string pending_launch;
+        bool netplay_launch = false;
         bool pending_resume = false;
         int launch_delay = 0; // frames to present "Loading" & let the launch chime play before handoff
         g64shell::ShellOptions shell_options;
@@ -482,6 +484,14 @@ int main(int, char**) {
                     launch_path = std::move(remote.path);
                 } else if (remote.kind == RemoteCommand::Kind::Resume) {
                     action = g64shell::Action::Resume;
+                } else if (remote.kind == RemoteCommand::Kind::NetplayCreate) {
+                    for (size_t i = 0; i < remote_games_seen.size(); ++i)
+                        if (remote_games_seen[i].path == remote.path) shell->netplay_create(i, remote.players, remote.internet);
+                } else if (remote.kind == RemoteCommand::Kind::NetplayJoin) {
+                    shell->open_netplay();
+                    if (!shell->netplay_join(remote.path)) status = "Cannot join: the room code is not valid.";
+                } else if (remote.kind == RemoteCommand::Kind::NetplayName) {
+                    shell->netplay_set_name(remote.path);
                 }
             }
             switch (action) {
@@ -489,6 +499,9 @@ int main(int, char**) {
             case g64shell::Action::PickCover: open_cover_picker = true; break;
 
             case g64shell::Action::Launch:
+            case g64shell::Action::LaunchNetplay:
+                netplay_launch = action == g64shell::Action::LaunchNetplay;
+                if (!netplay_launch) gopher64_uwp_netplay_command("leave", "", 0);
                 gopher64_uwp_clear_resume();
                 resumable_rom.clear();
                 resumable_title.clear();
@@ -554,8 +567,11 @@ int main(int, char**) {
                 std::string error;
                 const std::string staged = g64shell::stage_rom(root_path, pending_launch, error);
                 pending_launch.clear();
-                if (staged.empty()) status = error;
-                else {
+                if (staged.empty()) {
+                    status = error;
+                    if (netplay_launch) gopher64_uwp_netplay_launch_failed(error.c_str());
+                } else {
+                    if (netplay_launch) gopher64_uwp_netplay_arm();
                     rom = staged;
                     autoboot = true;
                 }
@@ -588,6 +604,9 @@ int main(int, char**) {
             result = run_rust(rom);
         }
         remote_set_phase("returning");
+        NetplayView netplay_view;
+        gopher64_uwp_netplay_view(&netplay_view);
+        const bool netplay_active = netplay_view.phase != kNetplayNone;
         if (result != 0 && restarted && gopher64_uwp_has_resume()) {
             // The new renderer failed before the snapshot was used, so the game can still continue.
             resumable_rom = rom;
@@ -600,7 +619,8 @@ int main(int, char**) {
             resumable_rom.clear();
             resumable_title.clear();
             std::lock_guard<std::mutex> lock(log_mutex);
-            if (result == 0) status = "Game session ended.";
+            if (netplay_active) status.clear();  // the room page explains how the game ended
+            else if (result == 0) status = "Game session ended.";
             else if (last_rust_error.empty()) status = "Game failed with code " + std::to_string(result) + ". See the host log.";
             else status = "Game failed: " + last_rust_error;
         }
@@ -608,6 +628,7 @@ int main(int, char**) {
         after_game = true;
         log("Restoring frontend: " + status);
     }
+    gopher64_uwp_netplay_shutdown();
     gopher64_uwp_clear_resume();
     log("Host exiting with code " + std::to_string(result));
     close_log();

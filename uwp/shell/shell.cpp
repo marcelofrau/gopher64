@@ -1,5 +1,6 @@
 // Port-owned (P5 shell). See shell.h.
 #include "shell.h"
+#include "shell_draw.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -75,7 +76,7 @@ constexpr MenuItem kMenu[] = {
     {"Input", "input", Action::None, 3, true, false},
     {"Cheats", "cheats", Action::None, 4, true, false},
     {"Trophies", "trophies", Action::None, 5, true, false},
-    {"Netplay", "netplay", Action::None, 0, false, false},  // shown disabled: netplay is a stub on UWP
+    {"Netplay", "netplay", Action::None, 10, true, false},
     {"About", "about", Action::None, 6, true, false},
     {"Quit", "quit", Action::Quit, 0, true, false},
 };
@@ -86,15 +87,6 @@ constexpr int kMenuCount = static_cast<int>(sizeof(kMenu) / sizeof(kMenu[0]));
 constexpr float kGridX = 432, kGridY = 68, kGridW = 1372, kGridH = 597, kGridFadeH = 109;
 constexpr float kTileW = 300, kTileH = 207, kStepX = 335, kStepY = 236, kTilePadX = 24, kTilePadY = 22;
 constexpr int kColumns = 4;
-// InvisibleButton opts out of gamepad/keyboard navigation unless asked (ImGui 1.92+).
-constexpr ImGuiButtonFlags kNav = ImGuiButtonFlags_EnableNav;
-
-enum class PadBtn { A, B, X, Y, DPad, LeftRight, LB, RB };
-
-struct ButtonHint {
-    PadBtn button;
-    const char* label;
-};
 
 // Procedural Xbox controller button glyphs (mirrors Ymir's glossy disc/d-pad legend style).
 float draw_pad_btn(ImDrawList* draw, ImFont* font, ImVec2 pos, float h, PadBtn btn, float alpha) {
@@ -154,6 +146,8 @@ float draw_pad_btn(ImDrawList* draw, ImFont* font, ImVec2 pos, float h, PadBtn b
     return r * 2.0f;
 }
 
+}  // namespace
+
 void draw_hint_bar(ImDrawList* draw, ImFont* font, ImVec2 pos, float scale, float alpha,
                    std::initializer_list<ButtonHint> hints) {
     float x = pos.x;
@@ -169,6 +163,7 @@ void draw_hint_bar(ImDrawList* draw, ImFont* font, ImVec2 pos, float scale, floa
     }
 }
 
+namespace {
 void draw_cover_art(ImDrawList* draw, SDL_Texture* tex, float tw, float th, ImVec2 min, ImVec2 max, float round,
                     ImU32 tint) {
     const float bw = max.x - min.x;
@@ -304,6 +299,8 @@ float clamp01(float v) { return std::min(1.0f, std::max(0.0f, v)); }
 float phase(float t, float begin, float end) { return clamp01((t - begin) / (end - begin)); }
 float ease_out(float u) { return 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u); }
 float ease_in_out(float u) { return u < 0.5f ? 4.0f * u * u * u : 1.0f - std::pow(-2.0f * u + 2.0f, 3.0f) * 0.5f; }
+}  // namespace
+
 ImU32 rgba(int r, int g, int b, float a) { return IM_COL32(r, g, b, static_cast<int>(255.0f * clamp01(a))); }
 
 // One-line tip above the button hints. Longer text (cheat notes) gets two smaller lines, then "...",
@@ -342,6 +339,8 @@ void focus_last_item() {
     ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
     ImGui::SetNavCursorVisible(true);
 }
+
+namespace {
 ImTextureID texture_id(SDL_Texture* texture) { return static_cast<ImTextureID>(reinterpret_cast<intptr_t>(texture)); }
 
 bool skip_pressed() {
@@ -431,6 +430,7 @@ Shell::Shell(SDL_Renderer* renderer, ShellOptions options)
     if (library_.folders().empty() && !options_.can_resume &&
         !std::filesystem::exists(options_.local_root / L"shell-welcome.txt", welcome_error))
         open_welcome();
+    netplay_init();
 }
 
 Shell::~Shell() {
@@ -735,7 +735,7 @@ Action Shell::draw_home(float t, const std::string& status, bool busy) {
 
     const float reveal = t;
     const bool osk_open = (osk_target_ != OskTarget::None);
-    const bool lock_sidebar = osk_open || welcome_active_;
+    const bool lock_sidebar = osk_open || welcome_active_ || netplay_in_room();
     if (lock_sidebar) ImGui::BeginDisabled(true);
     Action action = draw_sidebar(reveal, busy || lock_sidebar);
     if (lock_sidebar && !osk_open) ImGui::EndDisabled();
@@ -743,6 +743,7 @@ Action Shell::draw_home(float t, const std::string& status, bool busy) {
     if (osk_open) ImGui::EndDisabled();
     if (action == Action::None) action = games;
     if (osk_open) draw_osk();
+    if (const Action netplay = update_netplay(busy); action == Action::None) action = netplay;
 
     const float corner = phase(t, kSlideEnd, kSlideEnd + 0.6f);
     if (corner > 0.0f) {
@@ -763,9 +764,10 @@ Action Shell::draw_home(float t, const std::string& status, bool busy) {
         draw->AddText(font_, 26.0f * scale_, at(456, 1036), rgba(40, 52, 80, phase(t, kSlideEnd, kIntroEnd)),
                       line.c_str());
     }
-    // Browser, GameDetails, GameTrophies, Welcome, and OSK handle B themselves.
+    // Browser, GameDetails, GameTrophies, Welcome, Netplay, and OSK handle B themselves.
     if (!osk_open && page_ != Page::Games && page_ != Page::Browser && page_ != Page::GameDetails &&
-        page_ != Page::GameTrophies && page_ != Page::Welcome && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+        page_ != Page::GameTrophies && page_ != Page::Welcome && page_ != Page::Netplay &&
+        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
         sfx_.play(Sfx::Back);
         suppress_move_sfx_ = true;
         page_ = Page::Games;
@@ -870,6 +872,8 @@ Action Shell::draw_sidebar(float t, bool busy) {
                 open_cheats();
             else if (static_cast<Page>(item.page) == Page::RetroAchievements)
                 open_ra_page();
+            else if (static_cast<Page>(item.page) == Page::Netplay)
+                open_netplay();
             else {
                 page_ = static_cast<Page>(item.page);
                 if (page_ == Page::About) about_open_ticks_ = SDL_GetTicks();
@@ -1608,9 +1612,6 @@ const OptionRow kInputRows[] = {
     {"Transfer Pak", "Player 4 Transfer Pak", "/input/transfer_pak/3", kOnOff, kPakHelp},
     {"Accessories", "Emulate VRU", "/input/emulate_vru", kOnOff, "Voice Recognition Unit on port 4. Needs a microphone."},
 };
-constexpr ImGuiKey kStepKeys[] = {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickLeft,
-                                  ImGuiKey_GamepadLStickRight, ImGuiKey_LeftArrow, ImGuiKey_RightArrow};
-constexpr ImU32 kInk = IM_COL32(40, 52, 80, 255);
 }  // namespace
 
 std::optional<int64_t> Shell::setting(const std::string& pointer) {
@@ -2447,6 +2448,8 @@ void Shell::draw_osk() {
             std::snprintf(ra_user_buf_, sizeof(ra_user_buf_), "%s", osk_buf_);
         } else if (osk_target_ == OskTarget::RaPassword) {
             ra_.login_with_password(ra_user_buf_, osk_buf_);
+        } else {
+            netplay_osk_done(osk_buf_);
         }
         SecureZeroMemory(osk_buf_, sizeof(osk_buf_));
         osk_target_ = OskTarget::None;
@@ -2484,7 +2487,10 @@ void Shell::draw_osk() {
     draw->AddRectFilled(at(540, 210), at(1500, 840), rgba(250, 252, 255, 0.98f), 18.0f * scale_);
     draw->AddRect(at(540, 210), at(1500, 840), rgba(40, 52, 80, 0.35f), 18.0f * scale_, 0, 2.0f * scale_);
 
-    const char* title = masked ? "Enter RetroAchievements Password" : "Enter RetroAchievements Username";
+    const char* title = masked                                     ? "Enter RetroAchievements Password"
+                        : osk_target_ == OskTarget::NetplayName ? "Your name in netplay (up to 16 letters)"
+                        : osk_target_ == OskTarget::NetplayCode ? "Room code from the host"
+                                                                : "Enter RetroAchievements Username";
     draw->AddText(ui_font_, 36.0f * scale_, at(576, 230), kInk, title);
 
     // Input field box
@@ -3044,6 +3050,9 @@ void Shell::draw_page() {
         return;
     case Page::GameTrophies:
         draw_game_trophies(busy);
+        return;
+    case Page::Netplay:
+        draw_netplay_page(busy);
         return;
     case Page::About: {
         // N64 4-color accent bar across the top of the card.
