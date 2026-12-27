@@ -83,6 +83,8 @@ stateDiagram-v2
 
 ## 3. In-game overlay (P5+, optional)
 
+> Implemented in [D-45](03-decisions.md) on the View button, with a CPU-rasterised ImGui image instead of either option below.
+
 Pressing **View + B** (to be finalised) pauses emulation and shows a small menu (Resume / Save state / Load state / Slot / Reset / Exit). Two implementation options:
 
 1. OSD text already rendered by `interface.cpp` (SDL_ttf → Vulkan image) extended with a selectable list — cheapest, stays inside the Vulkan frame.

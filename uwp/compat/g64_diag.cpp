@@ -1162,6 +1162,14 @@ void g64_uwp_note_gfx_config(const G64UwpGfxConfig &cfg) {
   has_gfx_cfg = true;
 }
 
+void g64_uwp_note_live_video(uint32_t scaling_filter, bool crt, bool integer_scaling, bool widescreen) {
+  std::lock_guard<std::mutex> lock(probe_state_mutex);
+  last_gfx_cfg.scaling_filter = scaling_filter;
+  last_gfx_cfg.crt = crt;
+  last_gfx_cfg.integer_scaling = integer_scaling;
+  last_gfx_cfg.widescreen = widescreen;
+}
+
 void g64_uwp_note_emu_fps(uint32_t fps, uint32_t vis) {
   std::lock_guard<std::mutex> lock(probe_state_mutex);
   last_emu_fps = fps;

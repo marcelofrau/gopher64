@@ -305,6 +305,37 @@ float phase(float t, float begin, float end) { return clamp01((t - begin) / (end
 float ease_out(float u) { return 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u); }
 float ease_in_out(float u) { return u < 0.5f ? 4.0f * u * u * u : 1.0f - std::pow(-2.0f * u + 2.0f, 3.0f) * 0.5f; }
 ImU32 rgba(int r, int g, int b, float a) { return IM_COL32(r, g, b, static_cast<int>(255.0f * clamp01(a))); }
+
+// One-line tip above the button hints. Longer text (cheat notes) gets two smaller lines, then "...",
+// so it never reaches the buttons.
+void draw_help(ImDrawList* draw, ImFont* font, ImVec2 pos, float scale, const char* help) {
+    if (!help || !*help) return;
+    constexpr float kWidth = 1230.0f, kHeight = 40.0f, kTextX = 46.0f;
+    const float wrap = (kWidth - kTextX - 14.0f) * scale;
+    std::string text = help;
+    std::replace(text.begin(), text.end(), '\n', ' ');
+    float size = 24.0f * scale;
+    ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str());
+    if (extent.x > wrap) {
+        size = 19.0f * scale;
+        const float limit = kHeight * scale;
+        extent = font->CalcTextSizeA(size, FLT_MAX, wrap, text.c_str());
+        while (extent.y > limit && !text.empty()) {
+            while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80) text.pop_back();
+            if (!text.empty()) text.pop_back();
+            extent = font->CalcTextSizeA(size, FLT_MAX, wrap, (text + "...").c_str());
+            if (extent.y <= limit) text += "...";
+        }
+    }
+    const float middle = pos.y + kHeight * 0.5f * scale;
+    draw->AddRectFilled(pos, ImVec2(pos.x + kWidth * scale, pos.y + kHeight * scale), rgba(0, 85, 200, 0.07f), 8.0f * scale);
+    const ImVec2 icon(pos.x + 23.0f * scale, middle);
+    draw->AddCircleFilled(icon, 11.0f * scale, rgba(0, 85, 200, 0.70f), 24);
+    draw->AddRectFilled(ImVec2(icon.x - 1.5f * scale, icon.y - 2.0f * scale), ImVec2(icon.x + 1.5f * scale, icon.y + 6.0f * scale), IM_COL32_WHITE);
+    draw->AddRectFilled(ImVec2(icon.x - 1.5f * scale, icon.y - 6.5f * scale), ImVec2(icon.x + 1.5f * scale, icon.y - 3.5f * scale), IM_COL32_WHITE);
+    draw->AddText(font, size, ImVec2(std::floor(pos.x + kTextX * scale), std::floor(middle - extent.y * 0.5f)),
+                  rgba(40, 52, 80, 0.68f), text.c_str(), nullptr, wrap);
+}
 // Gives gamepad focus to the item just submitted, without pressing it.
 // The cursor is made visible too: while hidden, ImGui spends the first d-pad press only revealing it.
 void focus_last_item() {
@@ -396,6 +427,10 @@ Shell::Shell(SDL_Renderer* renderer, ShellOptions options)
         sfx_.set_enabled(sfx_enabled_);
     }
     ImGui::GetStyle().Colors[ImGuiCol_NavCursor] = ImVec4(0, 0, 0, 0);  // widgets draw their own focus
+    std::error_code welcome_error;
+    if (library_.folders().empty() && !options_.can_resume &&
+        !std::filesystem::exists(options_.local_root / L"shell-welcome.txt", welcome_error))
+        open_welcome();
 }
 
 Shell::~Shell() {
@@ -700,8 +735,10 @@ Action Shell::draw_home(float t, const std::string& status, bool busy) {
 
     const float reveal = t;
     const bool osk_open = (osk_target_ != OskTarget::None);
-    if (osk_open) ImGui::BeginDisabled(true);
-    Action action = draw_sidebar(reveal, busy || osk_open);
+    const bool lock_sidebar = osk_open || welcome_active_;
+    if (lock_sidebar) ImGui::BeginDisabled(true);
+    Action action = draw_sidebar(reveal, busy || lock_sidebar);
+    if (lock_sidebar && !osk_open) ImGui::EndDisabled();
     const Action games = draw_games(reveal, busy || osk_open);
     if (osk_open) ImGui::EndDisabled();
     if (action == Action::None) action = games;
@@ -726,9 +763,9 @@ Action Shell::draw_home(float t, const std::string& status, bool busy) {
         draw->AddText(font_, 26.0f * scale_, at(456, 1036), rgba(40, 52, 80, phase(t, kSlideEnd, kIntroEnd)),
                       line.c_str());
     }
-    // Browser, GameDetails, GameTrophies, and OSK handle B themselves.
+    // Browser, GameDetails, GameTrophies, Welcome, and OSK handle B themselves.
     if (!osk_open && page_ != Page::Games && page_ != Page::Browser && page_ != Page::GameDetails &&
-        page_ != Page::GameTrophies && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+        page_ != Page::GameTrophies && page_ != Page::Welcome && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
         sfx_.play(Sfx::Back);
         suppress_move_sfx_ = true;
         page_ = Page::Games;
@@ -767,7 +804,7 @@ Action Shell::draw_sidebar(float t, bool busy) {
         ImGui::BeginDisabled(!item.enabled);
         const bool pressed = ImGui::InvisibleButton("##menu", ImVec2(270 * scale_, 54 * scale_), kNav);
         ImGui::EndDisabled();
-        if (focus_pending_ && t >= kIntroEnd && row == 0 && (is_resume || page_ != Page::Games || games_.empty())) {
+        if (focus_pending_ && !welcome_active_ && t >= kIntroEnd && row == 0 && (is_resume || page_ != Page::Games || games_.empty())) {
             focus_last_item();
             focus_pending_ = false;
         }
@@ -846,6 +883,10 @@ Action Shell::draw_sidebar(float t, bool busy) {
 Action Shell::draw_games(float t, bool busy) {
     if (page_ == Page::Browser) return draw_browser(busy);
     if (page_ == Page::GameDetails) return draw_game_details(busy);
+    if (page_ == Page::Welcome) {
+        if (t >= kIntroEnd) draw_welcome(busy);
+        return Action::None;
+    }
     if (page_ != Page::Games) {
         draw_page();
         return Action::None;
@@ -1535,10 +1576,10 @@ namespace {
 const std::vector<std::pair<int64_t, const char*>> kOnOff = {{0, "Off"}, {1, "On"}};
 const OptionRow kVideoRows[] = {
     {"Video", "Resolution", "/video/upscale", {{1, "1x"}, {2, "2x"}, {4, "4x"}, {8, "8x"}},
-     "Internal rendering resolution. 4x and 8x are heavy, especially on Xbox Series S."},
+     "Sharper picture. 2x and above can slow down some games; 4x and 8x are the heaviest."},
     {"Video", "Scaling Filter", "/video/scaling_filter",
      {{0, "Nearest"}, {2, "Sharp Bilinear"}, {1, "Bilinear"}},
-     "Filter used to enlarge the game for the screen. Nearest is sharp; Sharp Bilinear smooths edges without blur; Bilinear softens everything."},
+     "How the picture is enlarged: Nearest is sharp, Sharp Bilinear is balanced, Bilinear is soft."},
     {"Video", "Apply CRT shader", "/video/crt", kOnOff, "CRT-style scanlines on the game picture."},
     {"Video", "SSAA downscaling", "/video/ssaa", kOnOff, "Render at the upscaled resolution and scale it down: smoother edges."},
     {"Video", "Integer Scaling", "/video/integer_scaling", kOnOff, "Scale the picture by whole numbers only: sharp pixels, black borders."},
@@ -1706,7 +1747,7 @@ void Shell::draw_options(const OptionRow* rows, size_t count, bool busy, bool sh
     ImGui::Dummy(ImVec2(1, 12 * scale_));
     ImGui::EndChild();
     ImDrawList* page = ImGui::GetWindowDrawList();
-    if (help) page->AddText(font_, 26.0f * scale_, at(500, 808), rgba(40, 52, 80, 0.85f), help, nullptr, 1220.0f * scale_);
+    draw_help(page, font_, at(500, 800), scale_, help);
     draw_hint_bar(page, font_, at(500, 846), scale_, 1.0f,
                   {{PadBtn::LeftRight, "Change"}, {PadBtn::A, "Toggle"}, {PadBtn::B, "Back"}});
 }
@@ -1797,6 +1838,11 @@ void Shell::draw_library_system_tab(bool busy) {
         for (size_t i = games_.size(); i > 0; --i) metadata_.request_scrape(games_[i - 1]);
         notice_ = "Cleared auto cover & metadata cache.";
     }
+    if (draw_action_row(3, "Welcome Guide", "Open",
+                        "Show the first-run guide again: ROM folders, picture options and controls.", false)) {
+        sfx_.play(Sfx::Confirm);
+        open_welcome();
+    }
     if (draw_action_row(2, "Reset Emulator Settings to Defaults", "Restore config.json",
                         "Reset all Video, Emulation, and Input settings back to upstream gopher64 defaults.", true)) {
         if (gopher64_uwp_config_reset()) {
@@ -1841,7 +1887,7 @@ void Shell::draw_library_system_tab(bool busy) {
     ImGui::Dummy(ImVec2(1, 12 * scale_));
     ImGui::EndChild();
     ImDrawList* page = ImGui::GetWindowDrawList();
-    if (help) page->AddText(font_, 26.0f * scale_, at(500, 808), rgba(40, 52, 80, 0.85f), help, nullptr, 1220.0f * scale_);
+    draw_help(page, font_, at(500, 800), scale_, help);
     draw_hint_bar(page, font_, at(500, 846), scale_, 1.0f,
                   {{PadBtn::LB, "Prev Tab"}, {PadBtn::RB, "Next Tab"}, {PadBtn::A, "Select"}, {PadBtn::B, "Back"}});
 }
@@ -2011,7 +2057,7 @@ void Shell::draw_input_page(bool busy) {
     ImGui::Dummy(ImVec2(1, 12 * scale_));
     ImGui::EndChild();
     ImDrawList* page = ImGui::GetWindowDrawList();
-    if (help) page->AddText(font_, 26.0f * scale_, at(500, 808), rgba(40, 52, 80, 0.85f), help, nullptr, 1220.0f * scale_);
+    draw_help(page, font_, at(500, 800), scale_, help);
     draw_hint_bar(page, font_, at(500, 846), scale_, 1.0f,
                   {{PadBtn::LeftRight, "Change"}, {PadBtn::A, "Select"}, {PadBtn::X, "Clear Path"}, {PadBtn::B, "Back"}});
 }
@@ -2354,11 +2400,8 @@ void Shell::draw_cheats(bool busy) {
         }
     }
 
-    if (help) {
-        draw->PushClipRect(at(500, 800), at(1730, 838), true);
-        draw->AddText(font_, 24.0f * scale_, at(500, 804), rgba(40, 52, 80, 0.85f), help, nullptr, 1220.0f * scale_);
-        draw->PopClipRect();
-    }
+    draw_help(draw, font_, at(500, 800), scale_, help);
+
     draw_hint_bar(draw, font_, at(500, 844), scale_, 1.0f,
                   {{PadBtn::LeftRight, "Change"}, {PadBtn::A, "Toggle"}, {PadBtn::X, "Clear All"}, {PadBtn::B, "Back"}});
 }
@@ -2705,9 +2748,8 @@ void Shell::draw_ra_page(bool busy) {
     }
 
     ImGui::EndChild();
-    if (help) {
-        draw->AddText(font_, 25.0f * scale_, at(500, 804), rgba(40, 52, 80, 0.85f), help, nullptr, 1220.0f * scale_);
-    }
+    draw_help(draw, font_, at(500, 800), scale_, help);
+
     draw_hint_bar(draw, font_, at(500, 844), scale_, 1.0f,
                   {{PadBtn::LeftRight, "Toggle"}, {PadBtn::A, "Select / Edit"}, {PadBtn::B, "Back"}});
 }
@@ -3076,9 +3118,182 @@ void Shell::draw_page() {
     case Page::Games:
     case Page::Browser:
     case Page::GameDetails:
+    case Page::Welcome:
         break;
     }
     draw_hint_bar(draw, font_, at(500, 836), scale_, 1.0f, {{PadBtn::B, "Back"}});
+}
+
+void Shell::open_welcome() {
+    welcome_active_ = true;
+    welcome_step_ = 0;
+    page_ = Page::Welcome;
+    page_focus_pending_ = true;
+    suppress_move_sfx_ = true;
+}
+
+void Shell::finish_welcome() {
+    std::ofstream(options_.local_root / L"shell-welcome.txt", std::ios::trunc) << 1;
+    welcome_active_ = false;
+    settings_.clear();
+    page_ = Page::Games;
+    focus_pending_ = true;
+}
+
+void Shell::draw_welcome(bool busy) {
+    constexpr int kSteps = 5;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(at(456, 180), at(1770, 885), rgba(255, 255, 255, 0.95f), 18.0f * scale_);
+    draw->AddRect(at(456, 180), at(1770, 885), rgba(40, 52, 80, 0.25f), 18.0f * scale_, 0, 2.0f * scale_);
+    for (int i = 0; i < kSteps; ++i)
+        draw->AddCircleFilled(at(1590.0f + i * 32.0f, 232.0f), 9.0f * scale_,
+                              i == welcome_step_ ? rgba(232, 32, 24, 1.0f) : rgba(40, 52, 80, 0.22f));
+
+    static const char* const kTitles[kSteps] = {"Welcome to Gopher 64", "Your games", "Picture", "Controls", "Ready to play"};
+    draw->AddText(ui_font_, 54.0f * scale_, at(500, 200), kInk, kTitles[welcome_step_]);
+    auto body = [&](float y, const std::string& text) {
+        draw->AddText(font_, 32.0f * scale_, at(504, y), rgba(40, 52, 80, 0.9f), text.c_str(), nullptr, 1220.0f * scale_);
+    };
+
+    int next_step = welcome_step_;
+    bool finish = false;
+    int row_index = 0;
+    // Returns 1 for A or Right, -1 for Left. Rows without a value only react to A.
+    auto row = [&](float y, const char* label, const std::string& value) {
+        ImGui::SetCursorScreenPos(at(498, y));
+        ImGui::PushID(welcome_step_ * 10 + row_index);
+        const bool pressed = ImGui::InvisibleButton("##welcome", ImVec2(1230 * scale_, 60 * scale_), kNav);
+        const ImGuiID id = ImGui::GetItemID();
+        ImGui::PopID();
+        if (page_focus_pending_ && row_index == 0) {
+            focus_last_item();
+            page_focus_pending_ = false;
+            focus_pending_ = false;
+        }
+        ++row_index;
+        int step = pressed ? 1 : 0;
+        if (ImGui::IsItemFocused()) {
+            for (ImGuiKey key : kStepKeys) ImGui::SetKeyOwner(key, id);
+            if (!value.empty()) {
+                for (int k = 0; k < 6; ++k)
+                    if (ImGui::IsKeyPressed(kStepKeys[k], ImGuiInputFlags_Repeat, id)) step = k % 2 ? 1 : -1;
+            }
+        }
+        const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+        if (ImGui::IsItemFocused() || ImGui::IsItemHovered()) {
+            draw->AddRectFilled(min, max, rgba(255, 152, 0, 0.18f), 10.0f * scale_);
+            draw->AddRect(min, max, rgba(255, 152, 0, 1.0f), 10.0f * scale_, 0, 3.0f * scale_);
+        }
+        draw->AddText(ui_font_, 32.0f * scale_, ImVec2(min.x + 24 * scale_, min.y + 12 * scale_), kInk, label);
+        if (!value.empty()) {
+            const std::string shown = "<  " + value + "  >";
+            const float width = font_->CalcTextSizeA(32.0f * scale_, FLT_MAX, 0.0f, shown.c_str()).x;
+            draw->AddText(font_, 32.0f * scale_, ImVec2(max.x - 24 * scale_ - width, min.y + 13 * scale_),
+                          rgba(232, 32, 24, 1.0f), shown.c_str());
+        }
+        return busy ? 0 : step;
+    };
+    auto option = [&](float y, const OptionRow& info) {
+        const std::optional<int64_t> value = setting(info.pointer);
+        const int count = static_cast<int>(info.values.size());
+        int index = 0;
+        while (value && index < count && info.values[index].first != *value) ++index;
+        const bool known = value && index < count;
+        const int step = row(y, info.label, known ? info.values[index].second : "n/a");
+        if (!step || !value) return;
+        const int64_t next = info.values[known ? (index + step + count) % count : 0].first;
+        if (gopher64_uwp_config_set_int(info.pointer, next)) {
+            sfx_.play(Sfx::Toggle);
+            settings_[info.pointer] = next;
+        } else {
+            notice_ = std::string("Cannot save ") + info.label + ": " + gopher64_uwp_last_error();
+        }
+    };
+
+    switch (welcome_step_) {
+    case 0:
+        if (mascot_.texture) draw->AddImage(texture_id(mascot_.texture), at(1490, 300), at(1709, 544));
+        draw->AddText(font_, 32.0f * scale_, at(504, 300), rgba(40, 52, 80, 0.9f),
+                      "Play your Nintendo 64 games on Xbox.\n\nThis short guide helps you add your games, choose how the "
+                      "picture looks and learn the controls.\n\nGopher 64 does not include games. You need your own ROM files.",
+                      nullptr, 940.0f * scale_);
+        if (row(660, "Start", "")) next_step = 1;
+        if (row(730, "Skip the guide", "")) finish = true;
+        break;
+    case 1: {
+        body(300, "Put your ROMs in a folder on a USB drive or on this device, then add that folder here. Subfolders are "
+                  "included.\n\nSupported files: .z64  .n64  .v64  .zip  .7z");
+        const std::vector<std::string> folders = library_.folders();
+        std::string found = "No folder added yet.";
+        if (!folders.empty()) {
+            found = folders.size() == 1 ? folders[0] : std::to_string(folders.size()) + " folders added";
+            found += library_.scanning() ? "\nLooking for games..."
+                                         : "\n" + std::to_string(games_.size()) + (games_.size() == 1 ? " game found." : " games found.");
+        }
+        draw->AddText(font_, 32.0f * scale_, at(504, 510), folders.empty() ? rgba(40, 52, 80, 0.6f) : rgba(16, 120, 48, 1.0f),
+                      found.c_str(), nullptr, 1220.0f * scale_);
+        if (row(660, folders.empty() ? "Add a ROM folder" : "Add another folder", "")) {
+            sfx_.play(Sfx::Confirm);
+            suppress_move_sfx_ = true;
+            open_browser(BrowserMode::AddFolder);
+            return;
+        }
+        if (row(730, folders.empty() ? "Do this later" : "Continue", "")) next_step = 2;
+        break;
+    }
+    case 2:
+        body(300, "The defaults work well. A higher resolution looks sharper but can slow down some games. You can change these "
+                  "during a game too.");
+        option(430, kVideoRows[0]);
+        option(500, kVideoRows[1]);
+        option(570, kVideoRows[2]);
+        if (row(730, "Continue", "")) next_step = 3;
+        break;
+    case 3: {
+        static const char* const kControls[][2] = {
+            {"Left stick / D-pad", "Control Stick / D-pad"}, {"A", "A"}, {"X", "B"}, {"Right stick", "C buttons"},
+            {"LT", "Z"}, {"LB / RB", "L / R"}, {"Menu", "Start"}};
+        draw->AddText(ui_font_, 28.0f * scale_, at(504, 290), rgba(232, 32, 24, 1.0f), "Xbox controller");
+        draw->AddText(ui_font_, 28.0f * scale_, at(850, 290), rgba(232, 32, 24, 1.0f), "Nintendo 64");
+        float y = 336;
+        for (const auto& control : kControls) {
+            draw->AddText(font_, 32.0f * scale_, at(504, y), kInk, control[0]);
+            draw->AddText(font_, 32.0f * scale_, at(850, y), kInk, control[1]);
+            y += 42;
+        }
+        draw->AddRectFilled(at(1250, 290), at(1728, 650), rgba(0, 55, 165, 0.10f), 14.0f * scale_);
+        draw->AddText(ui_font_, 30.0f * scale_, at(1274, 308), rgba(0, 55, 165, 1.0f), "During a game");
+        draw->AddText(font_, 30.0f * scale_, at(1274, 360), kInk,
+                      "View\nPause menu: save, load, settings and exit\n\nHold View + LB\nQuick save\n\nHold View + RB\nQuick load",
+                      nullptr, 430.0f * scale_);
+        if (row(730, "Continue", "")) next_step = 4;
+        break;
+    }
+    default:
+        body(300, games_.empty() ? "You have no games in the library yet. Choose Browse in the menu on the left whenever you want to "
+                                   "add a folder, or Open to play a single ROM."
+                                 : "Choose a game and press A to play.");
+        body(420, "In the library, press Y on a game for its details, cover and trophies.\n\nTo see this guide again, open "
+                  "Settings, then Library & System.");
+        if (row(730, "Go to my games", "")) finish = true;
+        break;
+    }
+    if (welcome_step_ > 0)
+        draw_hint_bar(draw, font_, at(500, 836), scale_, 1.0f, {{PadBtn::A, "Select"}, {PadBtn::B, "Previous"}});
+    else
+        draw_hint_bar(draw, font_, at(500, 836), scale_, 1.0f, {{PadBtn::A, "Select"}});
+    if (!busy && welcome_step_ > 0 && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) next_step = welcome_step_ - 1;
+
+    if (finish) {
+        sfx_.play(Sfx::Confirm);
+        suppress_move_sfx_ = true;
+        finish_welcome();
+    } else if (next_step != welcome_step_) {
+        sfx_.play(next_step > welcome_step_ ? Sfx::Confirm : Sfx::Back);
+        suppress_move_sfx_ = true;
+        welcome_step_ = next_step;
+        page_focus_pending_ = true;
+    }
 }
 
 void Shell::open_browser(BrowserMode mode) {
@@ -3226,8 +3441,8 @@ Action Shell::draw_browser(bool busy) {
             sfx_.play(Sfx::Confirm);
             library_.add_folder(row.path);
             notice_ = "Added " + row.path + " to the library.";
-            page_ = Page::Games;
-            focus_pending_ = true;
+            page_ = welcome_active_ ? Page::Welcome : Page::Games;
+            (welcome_active_ ? page_focus_pending_ : focus_pending_) = true;
             break;
         case Kind::Home:
         case Kind::Drive:
@@ -3282,6 +3497,9 @@ Action Shell::draw_browser(bool busy) {
                 page_focus_pending_ = true;
             } else if (browser_mode_ == BrowserMode::PickGbRom || browser_mode_ == BrowserMode::PickGbSave) {
                 page_ = Page::Input;
+                page_focus_pending_ = true;
+            } else if (welcome_active_) {
+                page_ = Page::Welcome;
                 page_focus_pending_ = true;
             } else {
                 page_ = Page::Games;

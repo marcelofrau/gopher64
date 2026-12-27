@@ -213,6 +213,10 @@ pub fn update_screen(device: &mut device::Device) {
         savestates::process_savestates(device);
     }
 
+    // UWP-PORT: pause menu over the current frame (D-45)
+    #[cfg(target_vendor = "uwp")]
+    ui::uwp::pause::maybe_run(device);
+
     if device.netplay.is_some() {
         device.netplay.as_mut().unwrap().inputs = netplay::process_requests(device);
     } else if paused {

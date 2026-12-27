@@ -551,3 +551,21 @@ A burst that ends in the state where it started, inside a loop limited to scalar
 ## D-44 - Separate hot and cold VR4300 code (2026-12-26, YODA, Xbox result pending)
 
 Generated cold stubs go to the second half of the dual-view arena so that code that normally runs is dense. The hypothesis is that instruction cache and TLB misses dominate on Xbox. Desktop boot traces showed no measurable gain. Probe mode `dynarec=2` restores the mixed layout for a live A/B run and flushes the block cache on each switch. Keep the split only if Xbox evidence supports it.
+
+## D-45 - Pause menu over the live frame, and a first-run guide (2026-12-27, YODA, Xbox untested)
+
+Tapping View used to leave the emulator, keep an in-RAM snapshot and rebuild the launcher. It now stops the emulator thread at the VI boundary, after pending savestates, and keeps presenting the last frame with a menu above it. The window, Vulkan device and guest state stay alive.
+
+**Structure.** `src/ui/uwp/pause.rs` owns the loop. `uwp/shell/pause_menu.cpp` owns navigation and drawing: ImGui draw lists are rasterised on the CPU only when something changes, and `uwp/compat/pause_overlay.h` blends the image in `render_frame`. This avoids a second renderer on the CoreWindow swapchain and an ImGui Vulkan backend inside Granite.
+
+**Actions.** Save, load, slot and reset are sent as the existing hotkey events and handled at the next field, so the dynarec sees the same path as before. Savestate files are unchanged. Exit to Library keeps the D-14 snapshot.
+
+**Settings.** Filter, CRT, integer scaling, widescreen and FPS apply at once. Resolution, SSAA and VSync need a new renderer: the host runs the same ROM again and restores the snapshot. If the new renderer cannot start, the snapshot is kept for Resume. Until then the in-memory config must keep the live values, because loading a state rebuilds `GFX_INFO` from it.
+
+**Cheats.** The menu lists the entries of upstream's `data/cheats.json` for the running ROM, matched by header CRC and country. The CRC is read from the ROM file because compatibility patches rewrite the header in memory. Changes are saved to the user's `cheats.json` and replace `device.cheats` when the menu closes. Loading a state or resuming keeps the current cheats instead of the ones stored in the state; netplay rollback is unchanged. Turning a cheat off stops its writes but does not undo values already in RAM.
+
+**Achievements.** `uwp/compat/pause_achievements.c` reads the core list from the live rcheevos client, with points and measured progress. The page filters by all, to do and unlocked.
+
+**Hardcore.** Upstream forbids pausing in RetroAchievements hardcore mode. View shows a warning and a second press within four seconds leaves the game.
+
+**First run.** With no ROM folder and no `shell-welcome.txt`, the shell shows a guide for ROM folders, picture options and controls. Settings > Library & System opens it again.

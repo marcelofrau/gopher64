@@ -420,7 +420,7 @@ pub extern "C" fn gopher64_uwp_config_reset() -> bool {
 
 // --- Cheats C ABI for the gamepad shell (P5) ---------------------------------
 
-fn cheats_db() -> &'static crate::cheats::Cheat {
+pub(crate) fn cheats_db() -> &'static crate::cheats::Cheat {
     static DB: std::sync::OnceLock<crate::cheats::Cheat> = std::sync::OnceLock::new();
     DB.get_or_init(|| {
         serde_json::from_slice::<crate::cheats::Cheat>(include_bytes!("../../../data/cheats.json"))
@@ -511,6 +511,15 @@ fn read_rom_header_bytes(path: &std::path::Path) -> Option<[u8; 64]> {
     }
 }
 
+/// The cheat key of a ROM file, before gopher64 applies compatibility patches to its header.
+pub(crate) fn rom_crc(path: &std::path::Path) -> Result<String, &'static str> {
+    let mut header = read_rom_header_bytes(path).ok_or("could not read N64 header from file")?;
+    if !normalize_n64_header(&mut header) {
+        return Err("unrecognized N64 ROM magic");
+    }
+    Ok(crate::ui::storage::get_game_crc(&header))
+}
+
 /// Extract the gopher64 CRC key ("{CRC1:08X}-{CRC2:08X}-C:{COUNTRY:02X}") from a staged ROM
 /// file (.z64, .v64, .n64, .bin, .zip, or .7z). Caller frees the result with
 /// `gopher64_uwp_string_free`. Returns null on failure.
@@ -524,15 +533,13 @@ pub unsafe extern "C" fn gopher64_uwp_rom_crc(path: *const c_char) -> *mut c_cha
         return std::ptr::null_mut();
     }
     let path_str = unsafe { CStr::from_ptr(path) }.to_string_lossy();
-    let Some(mut header) = read_rom_header_bytes(std::path::Path::new(path_str.as_ref())) else {
-        set_last_error("rom_crc: could not read N64 header from file".to_string());
-        return std::ptr::null_mut();
+    let crc = match rom_crc(std::path::Path::new(path_str.as_ref())) {
+        Ok(crc) => crc,
+        Err(err) => {
+            set_last_error(format!("rom_crc: {err}"));
+            return std::ptr::null_mut();
+        }
     };
-    if !normalize_n64_header(&mut header) {
-        set_last_error("rom_crc: unrecognized N64 ROM magic".to_string());
-        return std::ptr::null_mut();
-    }
-    let crc = crate::ui::storage::get_game_crc(&header);
     match CString::new(crc) {
         Ok(cstring) => cstring.into_raw(),
         Err(err) => {
@@ -707,6 +714,12 @@ pub extern "C" fn gopher64_uwp_has_resume() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn gopher64_uwp_request_resume() -> bool {
     super::resume::request_resume()
+}
+
+/// True once after the pause menu asked to restart the renderer (D-45).
+#[unsafe(no_mangle)]
+pub extern "C" fn gopher64_uwp_take_restart() -> bool {
+    super::pause::take_restart()
 }
 
 #[unsafe(no_mangle)]

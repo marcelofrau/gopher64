@@ -51,6 +51,7 @@ struct G64UwpGfxConfig {
 };
 
 void g64_uwp_note_gfx_config(const G64UwpGfxConfig &cfg);
+void g64_uwp_note_live_video(uint32_t scaling_filter, bool crt, bool integer_scaling, bool widescreen);
 void g64_uwp_note_emu_fps(uint32_t fps, uint32_t vis);
 uint32_t g64_uwp_effective_scaling_filter(uint32_t configured);
 uint64_t g64_uwp_qpc_now();

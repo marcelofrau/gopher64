@@ -59,7 +59,7 @@ private:
         SDL_Texture* texture = nullptr;
         float width = 0, height = 0;
     };
-    enum class Page { Games, Browser, Settings, Input, Cheats, RetroAchievements, About, GameDetails, GameTrophies };
+    enum class Page { Games, Browser, Settings, Input, Cheats, RetroAchievements, About, GameDetails, GameTrophies, Welcome };
     enum class BrowserMode { AddFolder, OpenRom, PickCover, PickGbRom, PickGbSave };
     enum class OskTarget { None, RaUsername, RaPassword };
     struct BrowserRow {
@@ -103,6 +103,9 @@ private:
     void load_cheats_for_selected();
     void draw_cheats(bool busy);
     void draw_page();
+    void open_welcome();
+    void finish_welcome();
+    void draw_welcome(bool busy);
     void open_browser(BrowserMode mode);
     void browse_to(const std::string& folder);
     Action draw_browser(bool busy);
@@ -186,6 +189,8 @@ private:
     ImGuiID last_nav_id_ = 0;
     bool suppress_move_sfx_ = true;
     Page page_ = Page::Games;
+    bool welcome_active_ = false;  // first-run guide in progress; the folder browser returns to it
+    int welcome_step_ = 0;
     bool focus_pending_ = true;
     // Canvas mapping: the 1920x1080 reference canvas of the concept art, letterboxed.
     float scale_ = 1.0f;

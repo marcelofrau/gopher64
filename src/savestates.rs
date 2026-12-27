@@ -341,8 +341,16 @@ fn apply_state(device: &mut device::Device, state: &SavestateData, run_cheats: b
 
     device.ui.savestate.last_rewind_saved = state.device.vi.elapsed_time;
 
+    // UWP-PORT: keep the player's current cheats instead of the ones stored in the state (D-45)
+    #[cfg(target_vendor = "uwp")]
+    let current_cheats = run_cheats.then(|| device.cheats.clone());
+
     // clone_from keeps the RDRAM allocation (same size), so its address does not change.
     device.clone_state(&state.device);
+    #[cfg(target_vendor = "uwp")]
+    if let Some(cheats) = current_cheats {
+        device.cheats = cheats;
+    }
     device.ui.storage.saves.copy_from(&state.saves);
 
     device::memory::init(device);

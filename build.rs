@@ -167,6 +167,8 @@ fn main() {
         rdp_build.file("uwp/compat/dozen_loader.cpp");
         rdp_build.file("uwp/compat/g64_granite_log.cpp");
         rdp_build.file("uwp/compat/g64_diag.cpp");
+        // UWP-PORT: achievement list for the pause menu (D-45).
+        retroachievements_build.file("uwp/compat/pause_achievements.c");
         for b in [
             &mut volk_build,
             &mut rdp_build,

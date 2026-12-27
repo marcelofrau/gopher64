@@ -55,6 +55,7 @@ pub(crate) fn initialize(ui: &mut ui::Ui) {
     START_PRESSED.store(false, Ordering::Relaxed);
     VIEW_HELD.store(false, Ordering::Relaxed);
     VIEW_COMBO_USED.store(false, Ordering::Relaxed);
+    super::pause::reset();
     let joysticks = ui::input::get_joysticks();
     let gamepads = joysticks
         .iter()
@@ -119,8 +120,8 @@ fn trace_start(    channel: usize,
         START_PRESSED.store(false, Ordering::Relaxed);
     }
 
-    // N64 has no Select/View button: tapping View alone exits back to the Gopher64 menu,
-    // while holding View + LB/RB/etc. still triggers save/load state combos without exiting.
+    // N64 has no Select/View button: tapping View alone opens the pause menu (D-45), while
+    // holding View + LB/RB/etc. still triggers save/load state combos without opening it.
     let view_pressed = !controller.is_null()
         && unsafe {
             sdl3_sys::gamepad::SDL_GetGamepadButton(
@@ -136,10 +137,7 @@ fn trace_start(    channel: usize,
     } else if VIEW_HELD.swap(false, Ordering::Relaxed) {
         let combo = VIEW_COMBO_USED.swap(false, Ordering::Relaxed);
         if !combo {
-            let mut event: sdl3_sys::events::SDL_Event = Default::default();
-            event.user.r#type = u32::from(sdl3_sys::events::SDL_EVENT_USER);
-            event.user.code = 3; // exit game
-            unsafe { sdl3_sys::events::SDL_PushEvent(&mut event) };
+            super::pause::request();
         }
     }
 }

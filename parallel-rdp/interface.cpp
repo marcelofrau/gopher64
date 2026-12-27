@@ -21,6 +21,7 @@
 #include "../uwp/compat/rdp_batch.h"
 #include "../uwp/compat/video_timing.h"
 #include "../uwp/compat/g64_sharp_bilinear_spirv.h"
+#include "../uwp/compat/pause_overlay.h"
 #include "thread_id.hpp"
 extern "C" PFN_vkGetInstanceProcAddr g64_uwp_dozen_loader();
 extern "C" void gopher64_uwp_log_native(const char *message);
@@ -806,7 +807,7 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
   {
     const char *title = g64_uwp_rdp_getenv("G64_GAME_TITLE");
     std::string hint = (title && *title) ? (std::string(title) + "\n") : std::string();
-    hint += "View: Menu  |  View + LB/RB: Save / Load";
+    hint += "View: Pause Menu  |  View + LB/RB: Save / Load";
     messages.push(Message{hint, static_cast<uint64_t>(MESSAGE_LONG), Vulkan::ImageHandle()});
   }
   {
@@ -1133,6 +1134,19 @@ static void render_frame(Vulkan::Device &device) {
       draw_fps(cmd, vp);
     }
 
+// UWP-PORT: pause menu above the picture and the OSD (D-45)
+#ifdef GOPHER64_UWP
+    int overlay_w = 0, overlay_h = 0;
+    SDL_GetWindowSizeInPixels(window, &overlay_w, &overlay_h);
+    g64_uwp_draw_pause_overlay(
+        device, *cmd,
+        device.request_program(vertex_spirv, sizeof(vertex_spirv),
+                               plain_fragment_spirv,
+                               sizeof(plain_fragment_spirv), &vertex_layout,
+                               &fragment_layout),
+        overlay_w, overlay_h);
+#endif
+
     cmd->end_render_pass();
   }
   device.submit(cmd);
@@ -1153,6 +1167,19 @@ void rdp_set_vi_register(uint32_t reg, uint32_t value) {
 // UWP-PORT: configure the port-owned final-scanout sampler before rdp_init (D-02)
 void rdp_set_scaling_filter(uint32_t scaling_filter) {
   g64_scaling_filter = scaling_filter;
+}
+
+// UWP-PORT: pause menu settings that only change the final blit (D-45)
+extern "C" void g64_uwp_set_live_video(bool crt, bool integer_scaling,
+                                       bool widescreen, bool show_fps) {
+  gfx_info.crt = crt;
+  gfx_info.integer_scaling = integer_scaling;
+  gfx_info.widescreen = widescreen;
+  display_fps = show_fps;
+  fragment_spirv = crt ? crt_fragment_spirv : plain_fragment_spirv;
+  fragment_size =
+      crt ? sizeof(crt_fragment_spirv) : sizeof(plain_fragment_spirv);
+  g64_uwp_note_live_video(g64_scaling_filter, crt, integer_scaling, widescreen);
 }
 #endif
 

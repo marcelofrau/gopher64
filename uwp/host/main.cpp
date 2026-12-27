@@ -20,6 +20,7 @@
 #include "host_log.h"
 #include "probe_server.h"
 #include "remote_control.h"
+#include "../shell/pause_menu.h"
 #include "../shell/shell.h"
 #include <vector>
 
@@ -28,6 +29,7 @@ extern "C" void gopher64_uwp_set_log_callback(void (*callback)(const char*));
 extern "C" int gopher64_uwp_main(int argc, char** argv);
 extern "C" bool gopher64_uwp_has_resume();
 extern "C" bool gopher64_uwp_request_resume();
+extern "C" bool gopher64_uwp_take_restart();
 extern "C" void gopher64_uwp_clear_resume();
 
 namespace {
@@ -407,6 +409,7 @@ int main(int, char**) {
         g64shell::ShellOptions shell_options;
         shell_options.local_root = root_path;
         if (const char* base = SDL_GetBasePath()) shell_options.assets_root = std::filesystem::u8path(base) / L"shell";
+        g64_pause_set_assets(utf8(shell_options.assets_root.wstring()).c_str());
         shell_options.version = "v" + pkg_ver_str + "-uwp";
         shell_options.intro = !after_game && !autoboot;
         shell_options.can_resume = !resumable_rom.empty() && gopher64_uwp_has_resume();
@@ -577,8 +580,19 @@ int main(int, char**) {
         if (!launch) break;
         remote_set_phase("game", utf8(resumable_title));
         result = run_rust(rom);
+        // The pause menu restarts the renderer for some settings and restores the game (D-45).
+        bool restarted = false;
+        while (result == 0 && gopher64_uwp_take_restart() && gopher64_uwp_request_resume()) {
+            log("Restarting the renderer with new settings");
+            restarted = true;
+            result = run_rust(rom);
+        }
         remote_set_phase("returning");
-        if (result == 0 && gopher64_uwp_has_resume()) {
+        if (result != 0 && restarted && gopher64_uwp_has_resume()) {
+            // The new renderer failed before the snapshot was used, so the game can still continue.
+            resumable_rom = rom;
+            status = "Cannot start with the new picture settings. Lower them, then select Resume.";
+        } else if (result == 0 && gopher64_uwp_has_resume()) {
             resumable_rom = rom;
             status = "Game paused. Select Resume to continue.";
         } else {

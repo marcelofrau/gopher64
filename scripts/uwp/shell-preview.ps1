@@ -73,14 +73,25 @@ foreach ($name in 'Alpha Racer', 'Blue Planet Odyssey', 'Castle Quest 64', 'Dino
 }
 Set-Content -LiteralPath (Join-Path $local 'shell-library.txt') -Value $roms -Encoding utf8NoBOM
 
-Get-ChildItem $out -Filter 'shell-*.*' | Remove-Item -Force
+Get-ChildItem $out -File | Where-Object Name -Match '^(shell|pause)-.*\.(bmp|png)$' | Remove-Item -Force
 & $exe $out $assets $local
 if ($LASTEXITCODE) { throw "shell_preview failed ($LASTEXITCODE)." }
+
+$pauseExe = Join-Path $out 'pause_menu_test.exe'
+$pauseSources = @('uwp/shell/tests/pause_menu_test.cpp', 'uwp/shell/pause_menu.cpp', 'out/uwp-deps/imgui/imgui.cpp',
+    'out/uwp-deps/imgui/imgui_draw.cpp', 'out/uwp-deps/imgui/imgui_tables.cpp', 'out/uwp-deps/imgui/imgui_widgets.cpp') |
+    ForEach-Object { Join-Path $root $_ }
+& $cc /nologo /std:c++17 /EHsc /O2 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DUNICODE /D_UNICODE /I $imgui `
+    @pauseSources "/Fo$out/obj/" "/Fe$pauseExe"
+if ($LASTEXITCODE) { throw 'pause_menu_test build failed.' }
+& $pauseExe $out $assets
+if ($LASTEXITCODE) { throw "pause_menu_test failed ($LASTEXITCODE)." }
+
 Add-Type -AssemblyName System.Drawing
-Get-ChildItem $out -Filter 'shell-*.bmp' | ForEach-Object {
+Get-ChildItem $out -Filter '*.bmp' | ForEach-Object {
     $image = [Drawing.Image]::FromFile($_.FullName)
     $image.Save([IO.Path]::ChangeExtension($_.FullName, '.png'), [Drawing.Imaging.ImageFormat]::Png)
     $image.Dispose()
     Remove-Item $_.FullName
 }
-Get-ChildItem $out -Filter 'shell-*.png' | ForEach-Object { Write-Host $_.FullName }
+Get-ChildItem $out -File | Where-Object Name -Match '^(shell|pause)-.*\.png$' | ForEach-Object { Write-Host $_.FullName }

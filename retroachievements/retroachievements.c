@@ -345,6 +345,11 @@ void ra_init_client(bool hardcore, bool challenge, bool leaderboard) {
 
 bool ra_get_hardcore() { return rc_client_get_hardcore_enabled(g_client); }
 
+// UWP-PORT: achievement list for the pause menu (D-45)
+#ifdef GOPHER64_UWP
+rc_client_t *g64_uwp_ra_client(void) { return g_client; }
+#endif
+
 void ra_shutdown_client() {
   if (g_client) {
     // Release resources associated to the client instance

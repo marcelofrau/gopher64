@@ -199,7 +199,7 @@ original two-mode criterion passed. Intel and Xbox validation remain separate.
 - [ ] Signed release zip (msix + cer + VCLibs + Install.ps1 + README)
 - [ ] Compatibility table (top 30 games) in the release README
 - [ ] RetroAchievements (rustls + webpki-roots; `internetClient`) — if Q-05/Q-10 are green
-- [ ] In-game overlay menu (OSD-based)
+- [ ] In-game pause menu (D-45: implemented, builds and passes offline tests; Xbox run pending)
 - [ ] Consider presenting option B (external images → D3D12) for HDR / pacing
 - [ ] Upstream contributions: `netplay`/`discord` Cargo features, generic Mesa fixes, SDL3-uwp WASAPI fix
 - [ ] Submit to the EmulationRevival hub

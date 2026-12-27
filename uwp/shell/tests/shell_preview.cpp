@@ -153,7 +153,7 @@ void gopher64_uwp_string_free(char* ptr) { std::free(ptr); }
 char* gopher64_uwp_rom_crc(const char*) { return _strdup("635A2BFF-8B022326-C:45"); }
 char* gopher64_uwp_cheats_for_crc(const char*) {
     return _strdup(
-        R"JSON([{"name":"Infinite\\Health","note":"Keeps health bar full at all times.","enabled":true,"selected":"","options":[]},{"name":"Infinite\\Lives","note":"Pick starting/locked life count.","enabled":true,"selected":"99 Lives","options":["3 Lives","99 Lives"]},{"name":"Moon Jump","note":"Hold L to jump higher.","enabled":false,"selected":"","options":[]}])JSON");
+        R"JSON([{"name":"Infinite\\Health","note":"Keeps the health bar full at all times. This note is deliberately long, like some in the real database: turn it on after the title screen, wait for the first level to load, then pause and resume the game once. Do not save while it is on, because some versions of the game store the changed value, and turn it off before the final battle or the ending will not play.","enabled":true,"selected":"","options":[]},{"name":"Infinite\\Lives","note":"Pick starting/locked life count.","enabled":true,"selected":"99 Lives","options":["3 Lives","99 Lives"]},{"name":"Moon Jump","note":"Hold L to jump higher.","enabled":false,"selected":"","options":[]}])JSON");
 }
 bool gopher64_uwp_cheat_set(const char*, const char*, const char*, bool) { return true; }
 bool gopher64_uwp_cheats_clear(const char*) { return true; }
@@ -318,7 +318,7 @@ int main(int argc, char** argv) {
         shell.ra().seed_preview_data(ra_user, sample_game, ra_game);
         // Boot timeline, then a scripted gamepad session: tile -> Y (Game Details) -> B -> sidebar ->
         // Browse -> a drive -> back -> Settings -> change Resolution -> next row -> back -> sidebar -> Input ->
-        // About -> Home scrolled -> Game Trophies -> RetroAchievements page.
+        // About -> Home scrolled -> Game Trophies -> RetroAchievements page -> Cheats.
         struct Capture { float t; const char* name; };
         struct Press { float t; ImGuiKey key; };
         const Capture captures[] = {{0.50f, "boot-black"}, {1.45f, "boot-fade"}, {2.35f, "boot-spin"},
@@ -327,7 +327,7 @@ int main(int argc, char** argv) {
                                     {8.45f, "game-details"}, {9.35f, "browser-root"}, {10.15f, "browser-drive"},
                                     {11.75f, "settings"}, {12.35f, "settings-changed"}, {13.25f, "input"},
                                     {14.45f, "about"}, {15.75f, "home-scrolled"}, {16.85f, "game-trophies"},
-                                    {18.15f, "retroachievements"}};
+                                    {18.15f, "retroachievements"}, {19.45f, "cheats"}};
         const Press presses[] = {{8.25f, ImGuiKey_GamepadFaceUp}, {8.55f, ImGuiKey_GamepadFaceRight},
                                  {8.75f, ImGuiKey_GamepadDpadLeft}, {8.95f, ImGuiKey_GamepadFaceDown},
                                  {9.55f, ImGuiKey_GamepadDpadDown}, {9.75f, ImGuiKey_GamepadFaceDown},
@@ -346,7 +346,9 @@ int main(int argc, char** argv) {
                                  {16.35f, ImGuiKey_GamepadFaceUp}, {16.55f, ImGuiKey_GamepadFaceDown},
                                  {17.05f, ImGuiKey_GamepadFaceRight}, {17.25f, ImGuiKey_GamepadFaceRight},
                                  {17.45f, ImGuiKey_GamepadDpadLeft}, {17.65f, ImGuiKey_GamepadDpadUp},
-                                 {17.85f, ImGuiKey_GamepadFaceDown}};
+                                 {17.85f, ImGuiKey_GamepadFaceDown}, {18.35f, ImGuiKey_GamepadFaceRight},
+                                 {18.55f, ImGuiKey_GamepadDpadLeft}, {18.70f, ImGuiKey_GamepadDpadUp},
+                                 {18.85f, ImGuiKey_GamepadFaceDown}, {19.10f, ImGuiKey_GamepadDpadDown}};
         Frame frame;
         size_t next = 0, press = 0;
         ImGuiKey held = ImGuiKey_None;
@@ -374,6 +376,89 @@ int main(int argc, char** argv) {
                 ++next;
             }
         }
-    }    ImGui::DestroyContext();
+    }
+    ImGui::DestroyContext();
+
+    // First run: an empty LocalState shows the welcome guide.
+    ImGui::CreateContext();
+    ImGuiIO& first_io = ImGui::GetIO();
+    first_io.DisplaySize = ImVec2(kW, kH);
+    first_io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    first_io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_HasGamepad;
+    first_io.IniFilename = nullptr;
+    first_io.DeltaTime = 1.0f / 60.0f;
+    {
+        const auto local = std::filesystem::u8path(argv[3]).parent_path() / L"local-first-run";
+        const auto roms = local.parent_path() / L"roms";
+        const auto marker = local / L"shell-welcome.txt";
+        std::filesystem::remove_all(local);
+        std::filesystem::create_directories(local);
+        if (FILE* state = _wfopen((local / L"shell-browser.txt").c_str(), L"wb")) {
+            const std::string folder = roms.u8string();
+            std::fwrite(folder.data(), 1, folder.size(), state);
+            std::fclose(state);
+        }
+        g64shell::ShellOptions options;
+        options.assets_root = std::filesystem::u8path(argv[2]);
+        options.local_root = local;
+        options.enable_network = false;
+        options.intro = false;
+        g64shell::Shell shell(nullptr, options);
+        Frame frame;
+        auto run = [&](int frames) {
+            for (int i = 0; i < frames; ++i) {
+                fake_ticks += 16;
+                ImGui::NewFrame();
+                shell.frame("", false);
+                ImGui::Render();
+                update_textures();
+            }
+        };
+        auto press_key = [&](ImGuiKey key) {
+            first_io.AddKeyEvent(key, true);
+            run(2);
+            first_io.AddKeyEvent(key, false);
+            run(3);
+        };
+        auto capture = [&](const char* name) {
+            frame.draw(ImGui::GetDrawData());
+            if (!frame.save_bmp(argv[1] + std::string("/shell-welcome-") + name + ".bmp")) ++failures;
+        };
+        auto expect = [&](bool ok, const char* what) {
+            if (ok) return;
+            std::fprintf(stderr, "FAIL: welcome: %s\n", what);
+            ++failures;
+        };
+        run(5);
+        capture("1-start");
+        press_key(ImGuiKey_GamepadFaceDown);
+        capture("2-games");
+        press_key(ImGuiKey_GamepadFaceDown);  // browser, opened on the fake ROM folder
+        press_key(ImGuiKey_GamepadDpadDown);
+        press_key(ImGuiKey_GamepadFaceDown);  // add this folder
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        run(250);  // let the toast fade
+        expect(shell.library().folders().size() == 1, "folder added");
+        capture("3-games-added");
+        press_key(ImGuiKey_GamepadDpadDown);
+        press_key(ImGuiKey_GamepadFaceDown);
+        press_key(ImGuiKey_GamepadDpadRight);
+        expect(fake_config["/video/upscale"] != 1, "resolution changed");
+        capture("4-picture");
+        for (int i = 0; i < 3; ++i) press_key(ImGuiKey_GamepadDpadDown);
+        press_key(ImGuiKey_GamepadFaceDown);
+        capture("5-controls");
+        press_key(ImGuiKey_GamepadFaceRight);
+        for (int i = 0; i < 3; ++i) press_key(ImGuiKey_GamepadDpadDown);
+        press_key(ImGuiKey_GamepadFaceDown);
+        press_key(ImGuiKey_GamepadFaceDown);
+        capture("6-ready");
+        expect(!std::filesystem::exists(marker), "marker is only written at the end");
+        press_key(ImGuiKey_GamepadFaceDown);
+        run(30);
+        expect(std::filesystem::exists(marker), "guide finished");
+        capture("7-library");
+    }
+    ImGui::DestroyContext();
     return failures ? 1 : 0;
 }
