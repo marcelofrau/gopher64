@@ -26,6 +26,7 @@
 #include "thread_id.hpp"
 extern "C" PFN_vkGetInstanceProcAddr g64_uwp_dozen_loader();
 extern "C" void gopher64_uwp_log_native(const char *message);
+extern "C" bool gopher64_uwp_netplay_in_game();
 extern "C" void g64_uwp_install_granite_logger();
 static bool g64_first_swapchain_frame = false;
 #endif
@@ -808,7 +809,8 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
   {
     const char *title = g64_uwp_rdp_getenv("G64_GAME_TITLE");
     std::string hint = (title && *title) ? (std::string(title) + "\n") : std::string();
-    hint += "View: Pause Menu  |  View + LB/RB: Save / Load";
+    hint += gopher64_uwp_netplay_in_game() ? "Press View twice to leave the game"
+                                           : "Press View to open the menu";
     messages.push(Message{hint, static_cast<uint64_t>(MESSAGE_LONG), Vulkan::ImageHandle()});
   }
   {

@@ -419,6 +419,12 @@ pub extern "C" fn gopher64_uwp_netplay_arm() {
     session(|session| session.armed = session.launch.is_some());
 }
 
+/// The running game belongs to a room, so View leaves it instead of opening the pause menu.
+#[unsafe(no_mangle)]
+pub extern "C" fn gopher64_uwp_netplay_in_game() -> bool {
+    session(|session| session.armed)
+}
+
 /// The game could not start on this console.
 ///
 /// # Safety
