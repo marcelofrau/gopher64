@@ -9,6 +9,19 @@ Gopher64 is a cross-platform N64 emulator. Some notable features:
 * Savestates
 * RetroAchievements
 
+## xbox / uwp port (this fork)
+
+This fork adds an experimental port for Xbox Series consoles in Dev Mode, with an interface made for the gamepad. It is not affiliated with the upstream project: please do not report problems with the port to upstream. The downloads below are upstream's and do not include it. Netplay is not available in the port yet. See the [port documentation](docs/xbox-port/README.md).
+
+| | |
+|---|---|
+| ![Game library](docs/assets/screenshots/library.png)<br>Game library | ![Pause menu over a running game](docs/assets/screenshots/pause-menu.png)<br>Pause menu: save, load and settings without leaving the game |
+| ![Cheats in the pause menu](docs/assets/screenshots/pause-cheats.png)<br>Cheats matched to the game, switched while you play | ![Achievements in the pause menu](docs/assets/screenshots/pause-achievements.png)<br>RetroAchievements progress during the game |
+| ![Game details](docs/assets/screenshots/game-details.png)<br>Game details and covers | ![Trophies of a game](docs/assets/screenshots/trophies.png)<br>Trophies for each game |
+| ![Video settings](docs/assets/screenshots/settings.png)<br>Settings | ![Welcome guide](docs/assets/screenshots/welcome.png)<br>First-run guide |
+
+Rendered by the interface tests with made-up games.
+
 ## download
 
 <a href="https://loganmc10.itch.io/gopher64"><img src="https://static.itch.io/images/badge.svg" width="200" ></a>
