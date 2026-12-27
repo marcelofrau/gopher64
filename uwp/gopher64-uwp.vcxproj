@@ -59,6 +59,8 @@
     <Link>
       <AdditionalDependencies>$(Gopher64Root)target\x86_64-uwp-windows-msvc\$(RustProfile)\deps\gopher64.lib;$(Gopher64Root)out\uwp-deps\lib\SDL3.lib;$(Gopher64Root)out\uwp-deps\lib\SDL3_ttf.lib;ntdll.lib;userenv.lib;ws2_32.lib;dbghelp.lib;windowsapp.lib;windowscodecs.lib;ole32.lib;xaudio2.lib;d3d12.lib;dxgi.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SubSystem>Windows</SubSystem>
+      <!-- Loading a savestate overflows the default 1 MB; same size as .cargo/config.toml. -->
+      <StackReserveSize>8388608</StackReserveSize>
       <GenerateWindowsMetadata>false</GenerateWindowsMetadata>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
