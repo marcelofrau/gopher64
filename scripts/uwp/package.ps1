@@ -89,7 +89,7 @@ https://github.com/marcelofrau/gopher64 (do not report port issues upstream).
      ``icacls E:\ /grant "*S-1-15-2-1:(OI)(CI)F" /T`` (replace ``E:`` with your drive letter).
    - App data, saves, savestates, and logs live in ``LocalState`` (accessible via Device Portal File Explorer under
      ``LocalAppData\<PackageFamilyName>\LocalState\``).
-6. Navigation is gamepad-first: **A** selects, **B** goes back, and **L3 + R3** (or **View + Menu**) opens the in-game pause menu.
+6. Navigation is gamepad-first: **A** selects, **B** goes back, and tapping **View** opens the in-game pause menu.
 
 ## Windows 10/11 (PC)
 

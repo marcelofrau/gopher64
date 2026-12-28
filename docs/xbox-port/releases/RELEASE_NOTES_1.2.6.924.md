@@ -13,7 +13,7 @@ First public release of the **Gopher64** Nintendo 64 emulator port for **Xbox Se
 
 ## Highlights
 
-- **Gamepad-First Console Shell:** Game library with region-matched box art, game details, first-run welcome guide, and an in-game pause menu (`L3 + R3` or `View + Menu`) for savestates, cheats, RetroAchievements progress, and video/audio settings without leaving the game.
+- **Gamepad-First Console Shell:** Game library with region-matched box art, game details, first-run welcome guide, and an in-game pause menu (tap **View**) for savestates, cheats, RetroAchievements progress, and video/audio settings without leaving the game.
 - **paraLLEl-RDP on Xbox via Mesa Dozen:** Hardware-accurate Vulkan RDP running on Direct3D 12 via our custom [mesa-uwp](https://github.com/marcelofrau/mesa-uwp) Dozen build, with **Sharp Bilinear** (default), **Bilinear**, **Nearest**, and optional **CRT** scanout shaders.
 - **x86_64 VR4300 + RSP Dynarec:** Dual-view RW/RX JIT verified on retail Xbox Series hardware with multi-game differential lockstep testing.
 - **XAudio2 Audio Backend:** Low-latency Xbox/UWP audio with drift control and short-gap recovery.

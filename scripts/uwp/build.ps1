@@ -114,6 +114,7 @@ $artifact = @(
     Get-Item -LiteralPath (Join-Path $profileDir 'gopher64.lib') -ErrorAction SilentlyContinue
 ) | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
 if (-not $artifact) { throw "Cargo succeeded but no gopher64 static library was found in: $profileDir" }
+New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
 $alias = Join-Path $artifactDir 'gopher64.lib'
 $tempAlias = "$alias.tmp"
 Copy-Item -LiteralPath $artifact.FullName -Destination $tempAlias -Force
