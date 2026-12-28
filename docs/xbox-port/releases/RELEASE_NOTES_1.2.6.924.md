@@ -1,34 +1,69 @@
-## Gopher64 UWP 1.2.6.924 (x64)
+# Gopher64 UWP 1.2.6.924 (x64)
 
 First public release of the **Gopher64** Nintendo 64 emulator port for **Xbox Series X|S (Dev Mode)** and **Windows 10/11 (UWP)**, based on upstream [gopher64](https://github.com/gopher64/gopher64) `1.2.6`.
 
-> **Independent fork:** This Xbox/UWP port is not affiliated with upstream Gopher64. Please report UWP/Xbox issues on [marcelofrau/gopher64](https://github.com/marcelofrau/gopher64), not upstream.
+> **Independent Xbox/UWP fork:** This port is not affiliated with upstream Gopher64. Please report Xbox/UWP issues on [marcelofrau/gopher64](https://github.com/marcelofrau/gopher64/issues) — do not report port issues upstream.
 
-### Highlights
+| | |
+|---|---|
+| ![Game Library](https://raw.githubusercontent.com/marcelofrau/gopher64/uwp-v1.2.6.924/docs/assets/screenshots/library.png)<br>**Game Library** | ![Pause Menu](https://raw.githubusercontent.com/marcelofrau/gopher64/uwp-v1.2.6.924/docs/assets/screenshots/pause-menu.png)<br>**In-Game Pause Menu** |
+| ![Game Details](https://raw.githubusercontent.com/marcelofrau/gopher64/uwp-v1.2.6.924/docs/assets/screenshots/game-details.png)<br>**Game Details & Covers** | ![Netplay Rooms](https://raw.githubusercontent.com/marcelofrau/gopher64/uwp-v1.2.6.924/docs/assets/screenshots/netplay-room.png)<br>**Netplay Rooms (2–4 Players)** |
 
-- **Gamepad-first Xbox UI:** Game library with region-matched cover art, game details, first-run welcome guide, in-game pause menu with cheats, savestates, RetroAchievements trophies/progress, and video/audio settings without leaving the game.
-- **paraLLEl-RDP on Xbox via Mesa Dozen:** Hardware-accurate Vulkan RDP running over Direct3D 12 using our custom [mesa-uwp](https://github.com/marcelofrau/mesa-uwp) Dozen fork, with Sharp Bilinear (default), Bilinear, Nearest, and optional CRT scanout shaders.
-- **x86_64 VR4300 + RSP Dynarec:** Dual-view RW/RX JIT verified on retail Xbox Series hardware with differential lockstep testing.
-- **XAudio2 audio backend:** Clean low-latency audio with drift control and short-gap recovery.
-- **Port-to-port Netplay (2–4 players):** Local network and short-code rooms with QR invitations, host approval, and rollback netplay (compatible between copies of this UWP port running the exact same version and ROM).
+---
 
-### Installation
+## Highlights
 
-Download `gopher64-uwp_1.2.6.924_x64.zip` and follow `INSTALL.md` inside the archive:
+- **Gamepad-First Console Shell:** Game library with region-matched box art, game details, first-run welcome guide, and an in-game pause menu (`L3 + R3` or `View + Menu`) for savestates, cheats, RetroAchievements progress, and video/audio settings without leaving the game.
+- **paraLLEl-RDP on Xbox via Mesa Dozen:** Hardware-accurate Vulkan RDP running on Direct3D 12 via our custom [mesa-uwp](https://github.com/marcelofrau/mesa-uwp) Dozen build, with **Sharp Bilinear** (default), **Bilinear**, **Nearest**, and optional **CRT** scanout shaders.
+- **x86_64 VR4300 + RSP Dynarec:** Dual-view RW/RX JIT verified on retail Xbox Series hardware with multi-game differential lockstep testing.
+- **XAudio2 Audio Backend:** Low-latency Xbox/UWP audio with drift control and short-gap recovery.
+- **Port-to-Port Rollback Netplay (2–4 Players):** Local network discovery and short-code rooms with QR invitations and host approval (compatible between copies of this UWP port running the exact same release and ROM).
+- **RetroAchievements:** Login, trophy list, and in-game achievement progress directly from the shell and pause menu.
 
-1. **Xbox Series (Dev Mode):** Open Xbox Device Portal (`https://<xbox-ip>:11443`) -> *My games & apps* -> **Add** -> select `gopher64-uwp_1.2.6.924_x64.msix` -> **Next** -> add `Dependencies\x64\Microsoft.VCLibs.x64.14.00.appx` -> **Start**.
-2. **Important:** In Xbox Dev Home, highlight **Gopher64** -> press **View** -> *View details* -> set **App type: Game** (App mode restricts RAM and GPU resources).
-3. **Windows 10/11 (PC):** Enable Developer Mode, extract the ZIP, and run `Install.ps1` with PowerShell (installs the signing certificate, VCLibs dependency, and app).
+---
 
-### Known Limitations & Untested Scenarios
+## Installation
 
-The following scenarios have **not** yet been verified on Xbox hardware in this release and may need follow-up fixes:
+Download **`gopher64-uwp_1.2.6.924_x64.zip`** below and follow `INSTALL.md` inside the archive.
 
-- The redesigned Netplay pages and newly updated menu/netplay/player icons on Xbox (verified on PC; Xbox-to-PC Netplay was previously verified on an earlier UI layout).
-- A complete end-to-end Netplay match using the new Netplay pages, Player 2 input from PC to Xbox, 3- or 4-player rooms, Xbox-to-Xbox sessions, cross-device LAN room discovery, and scanning the QR code invitation.
-- GPU direct hidden-RDRAM savestate copy speedup measurement on Xbox (verified data-identical and faster on PC).
-- Netplay requires **all players to run the exact same Gopher64 UWP release** and the exact same ROM file.
+### Xbox Series X|S (Dev Mode)
 
-### Credits & Licenses
+1. Open the Xbox Device Portal in a browser: `https://<xbox-ip>:11443` (enable *Remote Access* in Dev Home).
+2. Go to **Home** -> **My games & apps** -> **Add** -> select `gopher64-uwp_1.2.6.924_x64.msix` -> **Next**.
+3. Under dependencies, add `Dependencies\x64\Microsoft.VCLibs.x64.14.00.appx` -> click **Start**.
+4. **Required:** In Dev Home, highlight **Gopher64** -> press **View** -> **View details** -> set **App type: Game**.
+   *(The default `App` mode severely limits RAM and GPU resources.)*
+5. Launch **Gopher64** and follow the first-run guide to choose your ROM folder.
+   - For external NTFS USB drives, grant UWP permissions from an Administrator PowerShell prompt on PC:
+     ```powershell
+     icacls E:\ /grant "*S-1-15-2-1:(OI)(CI)F" /T
+     ```
+     *(Replace `E:` with your USB drive letter.)*
 
-Licensed under **GPL-3.0**. Includes third-party components (Mesa Dozen, DirectXShaderCompiler/DXIL, SDL3-uwp, SDL3_ttf, Dear ImGui, paraLLEl-RDP/Granite, rcheevos). See `LICENSE` and `THIRD_PARTY_LICENSES.md` inside the release archive.
+### Windows 10/11 (PC)
+
+1. Enable **Developer Mode** (*Settings* -> *System* -> *For developers*).
+2. Extract `gopher64-uwp_1.2.6.924_x64.zip` to a folder.
+3. Right-click **`Install.ps1`** -> **Run with PowerShell** (installs the signing certificate, `Microsoft.VCLibs`, and the app).
+4. Launch **Gopher64** from the Start menu.
+
+---
+
+## Known Limitations & Untested Scenarios
+
+The following scenarios have **not** yet been verified end-to-end on Xbox hardware in this release:
+
+- The redesigned Netplay pages and newly updated menu/netplay/player icons on Xbox (verified on PC; Xbox-to-PC Netplay was previously verified with 0 desyncs on an earlier UI layout).
+- A complete Netplay session using the new UI, Player 2 input from PC to Xbox, 3- or 4-player rooms, Xbox-to-Xbox sessions, cross-device LAN room listing, and scanning the QR code invitation.
+- GPU direct hidden-RDRAM savestate copy speedup measurement on Xbox (verified faster and data-identical on PC).
+- Netplay requires **every player to run the exact same Gopher64 UWP release** and the exact same ROM file.
+
+---
+
+## Package Contents & Licenses
+
+- `gopher64-uwp_1.2.6.924_x64.msix` + `.cer` (package identity `Gopher64.UWP`)
+- `Dependencies\x64\Microsoft.VCLibs.x64.14.00.appx`
+- `Install.ps1`, `Add-AppDevPackage.ps1`, `INSTALL.md`
+- `LICENSE` (GPL-3.0) and `THIRD_PARTY_LICENSES.md` (Mesa Dozen, DirectXShaderCompiler/DXIL, SDL3-uwp, SDL3_ttf, Dear ImGui, paraLLEl-RDP/Granite, rcheevos)
+- `gopher64-uwp_1.2.6.924_x64_symbols.zip` (optional debug symbols for crash analysis)

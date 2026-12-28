@@ -8,10 +8,10 @@ name: UWP (Xbox)
 
 on:
   push:
-    branches: ['uwp/**']
+    branches: ['main', 'uwp/**']
     tags: ['uwp-v*']
   pull_request:
-    branches: ['uwp/**']
+    branches: ['main', 'uwp/**']
   workflow_dispatch:
     inputs:
       release:
