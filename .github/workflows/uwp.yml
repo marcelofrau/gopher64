@@ -221,8 +221,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: uwp-v${{ needs.build.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
-          $raw = gh release view $env:TAG_NAME --json isDraft 2>$null
+          $raw = gh release view $env:TAG_NAME --repo $env:REPO --json isDraft 2>$null
           if ($LASTEXITCODE -eq 0 -and $raw) {
             $rel = $raw | ConvertFrom-Json
             if (-not $rel.isDraft) {
@@ -232,6 +233,7 @@ jobs:
             }
           }
           "skip=false" >> $env:GITHUB_OUTPUT
+          exit 0
 
       - name: Prepare release notes
         if: steps.existing.outputs.skip != 'true'
