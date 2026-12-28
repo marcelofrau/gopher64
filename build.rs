@@ -386,6 +386,13 @@ fn main() {
             .compile("simd");
     }
 
+    // UWP-PORT: rerun build.rs when git HEAD or tags move so GIT_DESCRIBE stays fresh for netplay (D-46).
+    if uwp {
+        #[path = "uwp/compat/git_rerun.rs"]
+        mod uwp_git_rerun;
+        uwp_git_rerun::emit();
+    }
+
     let mut git_output = std::process::Command::new("git");
     git_output.args(["describe", "--dirty"]);
 
