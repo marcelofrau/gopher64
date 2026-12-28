@@ -66,20 +66,13 @@ static void test_title_and_libretro() {
     assert(clean_game_title("SUPER_MARIO_64") == "Super Mario 64");
     assert(clean_game_title("Legend of Zelda, The - Ocarina of Time (USA) (Rev 2)") ==
            "Legend of Zelda, The - Ocarina of Time");
-    assert(libretro_sanitize("007: GoldenEye / A&B") == "007_ GoldenEye _ A_B");
 
     Game g;
     g.title = "Mario Kart 64 (USA)";
     g.cart_id = "NKTE";
     g.region = "USA";
     g.internal_name = "MARIOKART64";
-    const auto cands = build_libretro_candidates(g);
-    assert(!cands.empty());
-    assert(cands[0] == "Mario Kart 64 (USA)");
-    // Ensure no duplicates
-    for (size_t i = 0; i < cands.size(); ++i) {
-        for (size_t j = i + 1; j < cands.size(); ++j) assert(cands[i] != cands[j]);
-    }
+    assert(find_boxart_name(g) == "Mario Kart 64 (USA)");
 }
 
 static void test_wikipedia_and_players() {
@@ -178,28 +171,33 @@ void test_wikitext_players_and_rating() {
     const std::string ign_only_wt = "| IGN = N64: 8.6/10<ref/>\n";
     assert(guess_rating_from_wikitext(ign_only_wt) == 9);
 
-    // Multi-language USA/Europe boxart tags must appear BEFORE Japan so Diddy Kong Racing & ISS 2000 get US covers.
-    Game dkr;
-    dkr.title = "Diddy Kong Racing (U) [!]";
-    dkr.region = "USA";
-    const auto dkr_cands = build_libretro_candidates(dkr);
-    const auto it_us_enfr = std::find(dkr_cands.begin(), dkr_cands.end(), "Diddy Kong Racing (USA) (En,Fr)");
-    const auto it_jp = std::find(dkr_cands.begin(), dkr_cands.end(), "Diddy Kong Racing (Japan)");
-    assert(it_us_enfr != dkr_cands.end() && it_jp != dkr_cands.end() && it_us_enfr < it_jp);
+    // The cover follows the region of the ROM, whatever languages or subtitle its file name has.
+    const auto boxart = [](const char* title, const char* region, const char* internal = "") {
+        Game game;
+        game.title = title;
+        game.region = region;
+        game.internal_name = internal;
+        return find_boxart_name(game);
+    };
+    assert(boxart("Diddy Kong Racing (U) (M2) (V1.1) [!]", "USA") == "Diddy Kong Racing (USA) (En,Fr)");
+    assert(boxart("Wetrix (U) [!]", "USA") == "Wetrix (USA) (En,Fr,De,Es,It,Nl)");
+    assert(boxart("Wetrix (J)", "Japan") == "Wetrix (Japan)");
+    assert(boxart("Wetrix (E)", "Europe") == "Wetrix (Europe) (En,Fr,De,Es,It,Nl)");
+    assert(boxart("Wave Race 64 (U) (V1.1) [!]", "USA") == "Wave Race 64 - Kawasaki Jet Ski (USA)");
+    assert(boxart("World Cup 98 (U) [!]", "USA") == "World Cup 98 (USA) (En,Fr,De,Es,It,Nl,Sv,Da)");
+    assert(boxart("Mission Impossible (U) [!]", "USA") == "Mission - Impossible (USA)");
+    assert(boxart("Starfox 64 1.1 (U)", "USA", "STARFOX64") == "Star Fox 64 (USA)");
+    assert(boxart("Pokemon Stadium - Kiosk (U) (V1.1) [!]", "USA") == "Pokemon Stadium (USA)");
+    assert(boxart("Glover (U) [!]", "USA") == "Glover (USA)");
+    assert(boxart("A homebrew nobody knows", "USA").empty());
 
-    Game iss;
-    iss.title = "International Superstar Soccer 2000 (U) [!]";
-    iss.region = "USA";
-    const auto iss_cands = build_libretro_candidates(iss);
-    assert(std::find(iss_cands.begin(), iss_cands.end(), "International Superstar Soccer 2000 (USA) (En,Es)") !=
-           iss_cands.end());
-
-    Game mi;
-    mi.title = "Mission Impossible (U) [!]";
-    mi.region = "USA";
-    const auto mi_cands = build_libretro_candidates(mi);
-    assert(std::find(mi_cands.begin(), mi_cands.end(), "Mission - Impossible (USA)") != mi_cands.end());
-
+    // A cover of another region saved by an older version is replaced; any other file is kept.
+    Game wetrix;
+    wetrix.title = "Wetrix (U) [!]";
+    wetrix.region = "USA";
+    assert(is_wrong_boxart(wetrix, 574250));
+    assert(!is_wrong_boxart(wetrix, 352983));
+    assert(!is_wrong_boxart(wetrix, 123456));
     // N64 article filter: reject disambiguation & series pages, accept real game infoboxes.
     assert(!is_n64_game_article("Bomberman 64 may refer to: Bomberman 64 (1997 Nintendo 64 game)...",
                                 "{{disambiguation}} [[Nintendo 64]]"));

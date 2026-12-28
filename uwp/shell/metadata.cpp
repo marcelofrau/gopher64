@@ -488,20 +488,6 @@ std::string clean_game_title(const std::string& raw) {
     return out;
 }
 
-std::string libretro_sanitize(const std::string& name) {
-    std::string out;
-    out.reserve(name.size());
-    for (const char ch : name) {
-        if (ch == '&' || ch == '*' || ch == '/' || ch == ':' || ch == '`' || ch == '<' || ch == '>' || ch == '?' ||
-            ch == '\\' || ch == '|' || ch == '"') {
-            out.push_back('_');
-        } else {
-            out.push_back(ch);
-        }
-    }
-    return out;
-}
-
 std::string url_encode(const std::string& text) {
     static const char kHex[] = "0123456789ABCDEF";
     std::string out;
@@ -518,114 +504,103 @@ std::string url_encode(const std::string& text) {
     return out;
 }
 
-std::vector<std::string> build_libretro_candidates(const Game& game) {
-    std::vector<std::string> result;
-    auto push_unique = [&](const std::string& candidate) {
-        if (candidate.empty()) return;
-        const std::string s = libretro_sanitize(candidate);
-        if (std::find(result.begin(), result.end(), s) == result.end()) result.push_back(s);
+namespace {
+struct Boxart {
+    const char* name;
+    uint32_t size;
+};
+constexpr Boxart kBoxarts[] = {
+#include "boxart_names.inc"
+};
+
+// Letters and digits only, so "Starfox 64" matches "Star Fox 64" and "Zelda, The" matches "The Zelda".
+std::string title_key(const std::string& title) {
+    std::string out, word;
+    const auto flush = [&] {
+        if (word != "the" && word != "and") out += word;
+        word.clear();
     };
-
-    // 1. Exact ROM stem if it already looks like a No-Intro name (e.g. "Super Mario 64 (USA)").
-    if (game.title.find('(') != std::string::npos) {
-        // Strip GoodTools "[!]" tags if present, keeping "(USA)" etc.
-        std::string no_brackets;
-        int br = 0;
-        for (char c : game.title) {
-            if (c == '[') ++br;
-            else if (c == ']' && br > 0) --br;
-            else if (br == 0) no_brackets.push_back(c);
-        }
-        while (!no_brackets.empty() && no_brackets.back() == ' ') no_brackets.pop_back();
-        push_unique(no_brackets);
+    for (const unsigned char c : title) {
+        if (std::isalnum(c)) word.push_back(static_cast<char>(std::tolower(c)));
+        else if (c != '\'') flush();
     }
-
-    auto add_title_variants = [&](const std::string& base, bool include_japan_last) {
-        if (base.empty()) return;
-        std::vector<std::string> names = {base};
-        // No-Intro / Libretro replaces ":" subtitles with " - " (e.g. "Mission: Impossible" -> "Mission - Impossible").
-        if (const size_t colon = base.find(": "); colon != std::string::npos) {
-            std::string dashed = base;
-            dashed.replace(colon, 2, " - ");
-            names.push_back(dashed);
-        } else if (const size_t colon2 = base.find(':'); colon2 != std::string::npos) {
-            std::string dashed = base;
-            dashed.replace(colon2, 1, " - ");
-            names.push_back(dashed);
-        }
-        // Also handle "Mission Impossible" (missing dash) -> "Mission - Impossible" for common two-word subtitle patterns.
-        if (base.find(" - ") == std::string::npos && base.find(':') == std::string::npos) {
-            const size_t sp = base.find(' ');
-            if (sp != std::string::npos && base.find(' ', sp + 1) == std::string::npos) {
-                names.push_back(base.substr(0, sp) + " - " + base.substr(sp + 1));
-            }
-        }
-        // Split CamelCase words (e.g. "StarFox 64" -> "Star Fox 64", "WaveRace" -> "Wave Race").
-        {
-            std::string split;
-            split.reserve(base.size() + 4);
-            for (size_t i = 0; i < base.size(); ++i) {
-                if (i > 0 && std::islower(static_cast<unsigned char>(base[i - 1])) &&
-                    std::isupper(static_cast<unsigned char>(base[i]))) {
-                    split.push_back(' ');
-                }
-                split.push_back(base[i]);
-            }
-            if (split != base) names.push_back(split);
-        }
-        // Hyphenate "Multi " -> "Multi-" (e.g. "MRC - Multi Racing Championship" -> "MRC - Multi-Racing Championship").
-        if (const size_t mp = base.find("Multi "); mp != std::string::npos) {
-            std::string hyph = base;
-            hyph.replace(mp, 6, "Multi-");
-            names.push_back(hyph);
-        }
-        // Known GoodN64 / internal-header aliases whose No-Intro boxart uses a different canonical title.
-        {
-            const std::string low = to_lower_ascii(base);
-            if (low == "mrc" || low == "multi racing championship" || low == "multi-racing championship" ||
-                low == "mrc - multi racing championship") {
-                names.push_back("MRC - Multi-Racing Championship");
-            } else if (low == "starfox64" || low == "starfox 64") {
-                names.push_back("Star Fox 64");
-            }
-        }
-
-        // Preferred region suffixes: USA & multi-language USA/Europe BEFORE Japan so US/EU ROMs never fall back to Japan boxart.
-        static const char* const kUsaTags[] = {"(USA)", "(USA) (En,Fr)", "(USA) (En,Es)", "(USA) (En,Fr,Es)",
-                                               "(USA) (En,Ja)", "(USA, Europe)"};
-        static const char* const kEuTags[] = {"(Europe)", "(Europe) (En,Fr,De)", "(Europe) (En,Fr,De,Es)",
-                                              "(Europe) (En,Fr,De,Es,It)", "(Europe) (En,De)", "(Europe) (En,Fr,Es)"};
-        const bool is_jp = (_stricmp(game.region.c_str(), "Japan") == 0);
-        const bool is_eu = (_stricmp(game.region.c_str(), "Europe") == 0);
-
-        for (const std::string& n : names) {
-            if (is_jp) {
-                push_unique(n + " (Japan)");
-                for (const char* tag : kUsaTags) push_unique(n + " " + tag);
-                for (const char* tag : kEuTags) push_unique(n + " " + tag);
-            } else if (is_eu) {
-                for (const char* tag : kEuTags) push_unique(n + " " + tag);
-                for (const char* tag : kUsaTags) push_unique(n + " " + tag);
-                if (include_japan_last) push_unique(n + " (Japan)");
-            } else {
-                for (const char* tag : kUsaTags) push_unique(n + " " + tag);
-                for (const char* tag : kEuTags) push_unique(n + " " + tag);
-                if (include_japan_last) push_unique(n + " (Japan)");
-            }
-        }
-    };
-
-    const std::string clean = clean_game_title(game.title);
-    add_title_variants(clean, /*include_japan_last=*/true);
-
-    const std::string internal = clean_game_title(game.internal_name);
-    if (!internal.empty() && _stricmp(internal.c_str(), clean.c_str()) != 0) {
-        add_title_variants(internal, /*include_japan_last=*/false);
-    }
-
-    return result;
+    flush();
+    return out;
 }
 
+struct BoxartKey {
+    std::string full, base;  // base: without the subtitle, "Wave Race 64 - Kawasaki Jet Ski"
+    int region;              // 0 = USA, 1 = Europe and Australia, 2 = Japan and the rest of Asia
+    int extra;               // revisions, other countries and special editions come last
+};
+
+const std::vector<BoxartKey>& boxart_keys() {
+    static const std::vector<BoxartKey> keys = [] {
+        std::vector<BoxartKey> out;
+        for (const Boxart& art : kBoxarts) {
+            const std::string name = art.name;
+            const size_t paren = name.find(" (");
+            const std::string title = name.substr(0, paren), tags = paren == std::string::npos ? "" : name.substr(paren);
+            const auto has = [&](const char* tag) { return tags.find(tag) != std::string::npos; };
+            const int region = has("USA") || has("World") ? 0 : has("Japan") || has("China") || has("Korea") || has("Asia") ? 2 : 1;
+            const bool special = has("Limited Run") || has("LodgeNet") || has("Piko") || has("Shindou") || has("(Unl") || has("(v");
+            const int extra = (has("(Rev") ? 1 : 0) + (special ? 4 : 0) + (has("(USA") || has("(Europe") || has("(Japan") || has("(World") ? 0 : 2);
+            const size_t dash = title.find(" - ");
+            out.push_back({title_key(title), dash == std::string::npos ? "" : title_key(title.substr(0, dash)), region, extra});
+        }
+        return out;
+    }();
+    return keys;
+}
+
+int find_boxart(const Game& game) {
+    const auto& keys = boxart_keys();
+    static constexpr int kOrder[3][3] = {{0, 1, 2}, {1, 0, 2}, {2, 0, 1}};
+    const int* order = kOrder[_stricmp(game.region.c_str(), "Japan") == 0 ? 2 : _stricmp(game.region.c_str(), "Europe") == 0 ? 1 : 0];
+
+    std::vector<std::string> titles;
+    const std::string clean = clean_game_title(game.title);
+    titles.push_back(title_key(clean));
+    if (titles[0] == "mrc") titles[0] = "mrcmultiracingchampionship";
+    titles.push_back(title_key(clean_game_title(game.internal_name)));
+    // "Pokemon Stadium - Kiosk": a subtitle the cover does not have.
+    if (const size_t dash = clean.find(" - "); dash != std::string::npos) titles.push_back(title_key(clean.substr(0, dash)));
+
+    for (const std::string& title : titles) {
+        if (title.empty()) continue;
+        // The region matters more than an exact title: the American cover may have a subtitle.
+        for (int r = 0; r < 3; ++r) {
+            for (const bool exact : {true, false}) {
+                int best = -1;
+                bool ambiguous = false;
+                for (size_t i = 0; i < keys.size(); ++i) {
+                    const BoxartKey& key = keys[i];
+                    if (key.region != order[r] || (exact ? key.full : key.base) != title) continue;
+                    if (best >= 0 && keys[best].full != key.full) ambiguous = true;
+                    if (best < 0 || key.extra < keys[best].extra) best = static_cast<int>(i);
+                }
+                if (best >= 0 && !ambiguous) return best;
+            }
+        }
+    }
+    return -1;
+}
+}  // namespace
+
+std::string find_boxart_name(const Game& game) {
+    const int found = find_boxart(game);
+    return found < 0 ? "" : kBoxarts[found].name;
+}
+
+bool is_wrong_boxart(const Game& game, uint64_t file_size) {
+    const int found = find_boxart(game);
+    if (found < 0 || kBoxarts[found].size == file_size) return false;
+    const auto& keys = boxart_keys();
+    const auto family = [&](size_t i) { return keys[i].base.empty() ? keys[i].full : keys[i].base; };
+    for (size_t i = 0; i < keys.size(); ++i)
+        if (kBoxarts[i].size == file_size && family(i) == family(found)) return true;
+    return false;
+}
 int guess_players_from_text(const std::string& text) {
     if (text.empty()) return 0;
     const std::string low = to_lower_ascii(text);
@@ -1376,6 +1351,16 @@ std::filesystem::path MetadataStore::find_cover_locked(const Game& game) const {
     return {};
 }
 
+// True when there is a cover and it is not one an older version picked from another region.
+bool MetadataStore::has_good_cover_locked(const Game& game) const {
+    const auto path = find_cover_locked(game);
+    if (path.empty()) return false;
+    if (path.stem().wstring() != widen(sanitize_filename(metadata_key(game)))) return true;  // chosen by the user
+    std::error_code ec;
+    const uint64_t size = std::filesystem::file_size(path, ec);
+    return ec || !is_wrong_boxart(game, size);
+}
+
 std::filesystem::path MetadataStore::find_cover_path(const Game& game) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return find_cover_locked(game);
@@ -1388,9 +1373,9 @@ void MetadataStore::request_scrape(const Game& game, bool force) {
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        const bool has_cover = !find_cover_locked(game).empty();
         if (!force) {
             if (attempted_keys_.count(key)) return;
+            const bool has_cover = has_good_cover_locked(game);
             auto it = entries_.find(key);
             const bool already_scraped = it != entries_.end() && it->second.scraped;
             const bool meta_ok =
@@ -1487,7 +1472,7 @@ void MetadataStore::scrape_one(const ScrapeJob& job, void* http_client) {
     bool user_edited = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        has_cover = !find_cover_locked(job.game).empty();
+        has_cover = has_good_cover_locked(job.game);
         auto it = entries_.find(key);
         if (it != entries_.end()) user_edited = it->second.user_edited;
     }
@@ -1495,15 +1480,14 @@ void MetadataStore::scrape_one(const ScrapeJob& job, void* http_client) {
     // 1. Boxart strictly from Libretro Thumbnails GitHub (Named_Boxarts — never logos/marquees).
     // Write atomically and notify Shell immediately so covers pop in live without waiting for Wikipedia.
     if (!has_cover || job.force) {
-        const auto candidates = build_libretro_candidates(job.game);
-        for (const std::string& cand : candidates) {
-            if (stop_.load()) return;
+        // Only this one: when it fails, the next launch tries again instead of keeping another region.
+        if (const std::string name = find_boxart_name(job.game); !name.empty()) {
             const std::string url =
                 "https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Nintendo_64/master/Named_Boxarts/" +
-                url_encode(cand) + ".png";
+                url_encode(name) + ".png";
             const auto bytes = http_get_bytes(client, url);
-            if (!bytes) continue;
-            if (const char* ext = sniff_image_ext(*bytes)) {
+            const char* ext = bytes ? sniff_image_ext(*bytes) : nullptr;
+            if (ext) {
                 const auto dest = covers_dir_ / (widen(sanitize_filename(key)) + widen(ext));
                 const auto tmp = dest.wstring() + L".tmp";
                 std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
@@ -1517,7 +1501,6 @@ void MetadataStore::scrape_one(const ScrapeJob& job, void* http_client) {
                             updated_cover_keys_.push_back(key);
                         }
                         ++generation_;
-                        break;
                     }
                 }
             }

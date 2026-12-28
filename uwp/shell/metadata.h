@@ -36,9 +36,11 @@ struct GameMetadata {
 std::string metadata_key(const Game& game);
 std::string sanitize_filename(const std::string& name);
 std::string clean_game_title(const std::string& raw);
-std::string libretro_sanitize(const std::string& name);
 std::string url_encode(const std::string& text);
-std::vector<std::string> build_libretro_candidates(const Game& game);
+// The Libretro cover for this title, first in the region of the ROM. Empty when there is none.
+std::string find_boxart_name(const Game& game);
+// True when a file of this size is another cover of the same game.
+bool is_wrong_boxart(const Game& game, uint64_t file_size);
 bool is_n64_game_article(const std::string& extract, const std::string& wikitext);
 std::string extract_infobox_field(const std::string& wikitext, const std::string& field_name);
 int guess_players_from_text(const std::string& text);
@@ -95,6 +97,7 @@ private:
     void load_from_disk();
     void save_to_disk_locked() const;
     std::filesystem::path find_cover_locked(const Game& game) const;
+    bool has_good_cover_locked(const Game& game) const;
     void worker_loop();
     void scrape_one(const ScrapeJob& job, void* http_client);
 
