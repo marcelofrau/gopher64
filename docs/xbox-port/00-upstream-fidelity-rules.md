@@ -160,7 +160,7 @@ Every file below differs from `main`. Counts are insertions/deletions from `git 
 | `.cargo/config.toml` | UWP compiler target (D-05, D-14) | 10 / 0 |
 | `.gitignore` | Generated output and local `.env` exclusions (D-02, D-29) | 7 / 0 |
 | `Cargo.toml` | UWP dependency tables (D-05, D-09, D-11, D-15, D-46) | 43 / 9 |
-| `README.md` | Port section and screenshots (not gated, documentation only) | 13 / 0 |
+| `README.md` | Port section and screenshots (not gated, documentation only) | 22 / 0 |
 | `build.rs` | UWP native build, Dozen, XAudio2, VI allocation and frame timing wrappers, pause menu achievements (D-02, D-07, D-08, D-14, D-32, D-33, D-45) | 117 / 14 |
 | `parallel-rdp/interface.cpp` | Dozen, scanout, OSD, probes, inactive renderer guard, Vulkan timing scopes, RDRAM command copy, pause menu overlay and savestate copy (D-02, D-04, D-07, D-12, D-18, D-30, D-45, D-46) | 381 / 2 |
 | `parallel-rdp/interface.hpp` | UWP scanout API (D-07) | 4 / 0 |

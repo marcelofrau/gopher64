@@ -20,6 +20,15 @@ This fork adds an experimental port for Xbox Series consoles in Dev Mode, with a
 | ![Game details](docs/assets/screenshots/game-details.png)<br>Game details and covers | ![Trophies of a game](docs/assets/screenshots/trophies.png)<br>Trophies for each game |
 | ![Video settings](docs/assets/screenshots/settings.png)<br>Settings | ![Welcome guide](docs/assets/screenshots/welcome.png)<br>First-run guide |
 
+Netplay in the port, for two to four players:
+
+| | |
+|---|---|
+| ![Netplay start page](docs/assets/screenshots/netplay.png)<br>Create a room or join one | ![Creating a room](docs/assets/screenshots/netplay-create.png)<br>Pick the game and who can join |
+| ![Joining a room](docs/assets/screenshots/netplay-join.png)<br>Rooms on your network, or a code from a friend | ![Looking for a room](docs/assets/screenshots/netplay-searching.png)<br>Looking for the room |
+| ![Waiting for the host](docs/assets/screenshots/netplay-waiting.png)<br>Knocking on the door | ![A player asks to join](docs/assets/screenshots/netplay-request.png)<br>The host accepts or declines each player |
+| ![Room ready to start](docs/assets/screenshots/netplay-room.png)<br>The room, with an invitation to scan | ![Room closed](docs/assets/screenshots/netplay-closed.png)<br>The host closed the room |
+
 Rendered by the interface tests with made-up games.
 
 ## download

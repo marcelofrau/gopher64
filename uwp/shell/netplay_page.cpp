@@ -363,6 +363,16 @@ int Shell::netplay_row(const NetplayRow& row, bool& focused) {
     return result;
 }
 
+// Fits the picture in the box, keeping its shape.
+void Shell::netplay_icon(NetplayIcon icon, float center_x, float center_y, float width, float height) {
+    const Texture& art = netplay_icons_[icon];
+    if (!art.texture) return;
+    const float k = std::min(width / art.width, height / art.height) * 0.5f;
+    ImGui::GetWindowDrawList()->AddImage(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(art.texture)),
+                                         at(center_x - art.width * k, center_y - art.height * k),
+                                         at(center_x + art.width * k, center_y + art.height * k));
+}
+
 void Shell::netplay_spinner(float x, float y, float radius, ImU32 color) {
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const float start = static_cast<float>(SDL_GetTicks() % 1000) / 1000.0f * 6.2832f;
@@ -540,7 +550,7 @@ void Shell::draw_netplay_page(bool busy) {
     if (page.view == NetplayPage::View::Landing) {
         draw->AddText(ui_font_, 54.0f * scale_, at(500, 200), kInk, "Netplay");
         draw->AddText(font_, 30.0f * scale_, at(504, 268), soft,
-                      "Play multiplayer games with friends, each on their own Xbox or PC and their own TV.");
+                      "Play with friends, each on their own Xbox or PC.");
         // Two big choices, side by side.
         const auto card = [&](const char* id, int column, ImU32 color, const char* title, const char* text, const std::string& badge) {
             const float x = 500.0f + column * 624.0f;
@@ -550,31 +560,23 @@ void Shell::draw_netplay_page(bool busy) {
             const ImU32 tint = color & ~IM_COL32_A_MASK;
             draw->AddRectFilled(min, max, tint | IM_COL32(0, 0, 0, focused ? 40 : 20), round);
             draw->AddRect(min, max, focused ? rgba(255, 152, 0, 1.0f) : (tint | IM_COL32(0, 0, 0, 90)), round, 0, (focused ? 5.0f : 2.0f) * scale_);
-            const ImVec2 c = at(x + 68, 392);
-            const float r = 40.0f * scale_, bar = 5.0f * scale_, arm = 19.0f * scale_;
-            draw->AddCircleFilled(c, r, color, 48);
-            draw->AddRectFilled(ImVec2(c.x - arm, c.y - bar), ImVec2(c.x + arm * (column ? 0.35f : 1.0f), c.y + bar), IM_COL32_WHITE, 2.0f * scale_);
-            if (column) {
-                draw->AddTriangleFilled(ImVec2(c.x + arm * 0.1f, c.y - arm * 0.85f), ImVec2(c.x + arm * 1.15f, c.y), ImVec2(c.x + arm * 0.1f, c.y + arm * 0.85f), IM_COL32_WHITE);
-            } else {
-                draw->AddRectFilled(ImVec2(c.x - bar, c.y - arm), ImVec2(c.x + bar, c.y + arm), IM_COL32_WHITE, 2.0f * scale_);
-            }
-            draw->AddText(ui_font_, 40.0f * scale_, at(x + 128, 346), color, title);
-            draw->AddText(font_, 28.0f * scale_, at(x + 128, 396), kInk, text, nullptr, 456.0f * scale_);
+            netplay_icon(column ? kIconJoin : kIconCreate, x + 114, 419, 184, 168);
+            draw->AddText(ui_font_, 42.0f * scale_, at(x + 226, 350), color, title);
+            draw->AddText(font_, 28.0f * scale_, at(x + 226, 404), kInk, text, nullptr, 366.0f * scale_);
             if (!badge.empty()) {
-                const float width = font_->CalcTextSizeA(26.0f * scale_, FLT_MAX, 0.0f, badge.c_str()).x;
-                draw->AddRectFilled(at(x + 126, 478), ImVec2(at(x + 156, 0).x + width, at(0, 514).y), green, 18.0f * scale_);
-                draw->AddText(font_, 26.0f * scale_, at(x + 141, 483), IM_COL32_WHITE, badge.c_str());
+                const float width = font_->CalcTextSizeA(24.0f * scale_, FLT_MAX, 0.0f, badge.c_str()).x;
+                draw->AddRectFilled(at(x + 224, 470), ImVec2(at(x + 252, 0).x + width, at(0, 504).y), green, 17.0f * scale_);
+                draw->AddText(font_, 24.0f * scale_, at(x + 238, 475), IM_COL32_WHITE, badge.c_str());
             }
             return action == 1 && !busy;
         };
-        if (card("create", 0, red, "Create a room", "You pick the game and choose who may join.", "")) {
+        if (card("create", 0, red, "Create a room", "Pick a game and invite friends.", "")) {
             page.game_picked = false;
             open(NetplayPage::View::PickGame, true);
         }
         if (focused) help = "You are the host and player 1. The room runs on this device, with no account.";
         const std::string nearby = !room_count ? "" : room_count == 1 ? "1 room on this network" : std::to_string(room_count) + " rooms on this network";
-        if (card("join", 1, blue, "Join a room", "A friend already has a room open.", nearby)) open(NetplayPage::View::Join, true);
+        if (card("join", 1, blue, "Join a room", "Enter a code or pick a room nearby.", nearby)) open(NetplayPage::View::Join, true);
         if (focused) help = "Pick a room of your network, or type the code a friend gave you.";
         if (netplay_row({"name", 500, 546, 1228, 1, "Your name", page.name, red}, focused) == 1 && !busy) {
             sfx_.play(Sfx::Confirm);
@@ -582,21 +584,18 @@ void Shell::draw_netplay_page(bool busy) {
         }
         if (focused) help = "The other players see this name.";
 
-        static const char* const kSteps[3] = {"One player creates a room and picks the game.", "Friends join: they see the room, or type its code.",
-                                              "The host lets them in and starts the game."};
-        static constexpr int kColors[3][3] = {{232, 32, 24}, {0, 55, 165}, {16, 140, 56}};
-        draw->AddText(ui_font_, 28.0f * scale_, at(504, 622), soft, "How it works");
+        // How it works, in one glance.
+        static const char* const kSteps[3][2] = {{"Pick a game", "The host opens a room."}, {"Invite friends", "Send them the room code."},
+                                                 {"Play together", "The host starts the game."}};
         for (int i = 0; i < 3; ++i) {
-            const float x = 500.0f + i * 414.0f;
-            const int* c = kColors[i];
-            draw->AddCircleFilled(at(x + 22, 688), 18.0f * scale_, rgba(c[0], c[1], c[2], 1.0f), 32);
-            const char number[2] = {static_cast<char>('1' + i), 0};
-            const float nw = ui_font_->CalcTextSizeA(24.0f * scale_, FLT_MAX, 0.0f, number).x;
-            draw->AddText(ui_font_, 24.0f * scale_, ImVec2(at(x + 22, 0).x - nw * 0.5f, at(0, 675).y), IM_COL32_WHITE, number);
-            draw->AddText(font_, 26.0f * scale_, at(x + 52, 664), kInk, kSteps[i], nullptr, 340.0f * scale_);
+            const float x = 512.0f + i * 420.0f;
+            netplay_icon(static_cast<NetplayIcon>(kIconPick + i), x + 62, 696, 124, 112);
+            draw->AddText(ui_font_, 30.0f * scale_, at(x + 142, 650), kInk, kSteps[i][0]);
+            draw->AddText(font_, 25.0f * scale_, at(x + 142, 690), soft, kSteps[i][1], nullptr, 210.0f * scale_);
+            if (i == 2) continue;
+            const ImVec2 arrow[3] = {at(x + 372, 682), at(x + 386, 696), at(x + 372, 710)};
+            draw->AddPolyline(arrow, 3, rgba(255, 152, 0, 1.0f), 0, 5.0f * scale_);
         }
-        draw->AddText(font_, 25.0f * scale_, at(504, 754), soft,
-                      "Everyone needs the same game file and the same version of Gopher 64. A network cable works best.");
         draw_help(draw, font_, at(500, 796), scale_, help);
         draw_hint_bar(draw, font_, at(500, 846), scale_, 1.0f, {{PadBtn::DPad, "Move"}, {PadBtn::A, "Select"}, {PadBtn::B, "Back"}});
         if (back && !busy) {
@@ -674,9 +673,9 @@ void Shell::draw_netplay_page(bool busy) {
                       failed ? error.c_str()
                       : page.internet
                           ? "Players connect directly to each other, so they can see each other's internet address. Public relays only help "
-                            "them meet, and everything they carry is encrypted with the room code.\nYour cheats and emulation settings are used by everyone."
+                            "them meet, and everything they carry is encrypted with the room code.\nEveryone needs the same game file and version of Gopher 64. Your cheats and settings are used by all."
                           : "Friends on this network find the room by themselves in Netplay, Join a room.\n"
-                            "Your cheats and emulation settings are used by everyone.",
+                            "Everyone needs the same game file and version of Gopher 64. Your cheats and settings are used by all.",
                       nullptr, 1180.0f * scale_);
     } else {
         draw->AddText(ui_font_, 54.0f * scale_, at(500, 200), kInk, "Join a room");
@@ -723,8 +722,8 @@ void Shell::draw_netplay_page(bool busy) {
             draw->AddRectFilled(at(500, y + 10), at(1728, y + 142), rgba(0, 55, 165, 0.07f), 14.0f * scale_);
             draw->AddText(ui_font_, 28.0f * scale_, at(524, y + 22), blue, "Good to know");
             draw->AddText(font_, 27.0f * scale_, at(524, y + 58), kInk,
-                          "The host has to let you in. You need the same game file in your library: it is found by its content, so the "
-                          "file name does not matter.",
+                          "The host has to let you in. You need the same version of Gopher 64 and the same game file in your library. "
+                          "The file name does not matter.",
                           nullptr, 1180.0f * scale_);
         }
     }
@@ -762,11 +761,7 @@ void Shell::draw_netplay_request(const NetplayView& view, bool busy) {
     draw->AddRectFilled(at(709, 328), at(1529, 748), rgba(0, 0, 0, 0.30f), 20.0f * scale_);
     draw->AddRectFilled(at(703, 320), at(1523, 740), rgba(250, 251, 255, 1.0f), 20.0f * scale_);
     draw->AddRectFilled(at(703, 320), at(1523, 332), rgba(248, 184, 0, 1.0f), 20.0f * scale_, ImDrawFlags_RoundCornersTop);
-    // A little person.
-    draw->AddCircleFilled(at(1113, 396), 40.0f * scale_, rgba(0, 55, 165, 1.0f), 48);
-    draw->AddCircleFilled(at(1113, 385), 12.0f * scale_, IM_COL32_WHITE, 32);
-    draw->PathArcTo(at(1113, 420), 20.0f * scale_, 3.1416f, 6.2832f);
-    draw->PathFillConvex(IM_COL32_WHITE);
+    netplay_icon(kIconKnock, 1113, 360, 220, 172);
     netplay_centered(ui_font_, 46, 450, kInk, shorten(ui_font_, 46.0f * scale_, 740.0f * scale_, std::string(member.name) + " wants to join"), 760);
     netplay_centered(font_, 28, 512, rgba(40, 52, 80, 0.85f),
                      full ? "Every place in this room is taken." : "Only accept people you know.", 740);
@@ -823,9 +818,7 @@ void Shell::draw_netplay_room(const NetplayView& view, bool busy) {
     if (view.phase == kNetplayEnded) {
         draw->AddText(ui_font_, 54.0f * scale_, at(500, 200), kInk, "Room closed");
         draw->AddRectFilled(at(703, 330), at(1523, 720), rgba(40, 52, 80, 0.06f), 18.0f * scale_);
-        draw->AddCircleFilled(at(1113, 416), 44.0f * scale_, amber, 48);
-        draw->AddRectFilled(at(1108, 390), at(1118, 424), IM_COL32_WHITE, 3.0f * scale_);
-        draw->AddRectFilled(at(1108, 432), at(1118, 442), IM_COL32_WHITE, 3.0f * scale_);
+        netplay_icon(kIconClosed, 1113, 410, 200, 140);
         netplay_centered(font_, 34, 486, kInk, view.message[0] ? view.message : "You left the room.", 740);
         const bool done = netplay_row({"done", 743, 632, 740, 0, "Back to Netplay", "", red, false, blue}, focused) == 1;
         draw_hint_bar(draw, font_, at(500, 846), scale_, 1.0f, {{PadBtn::A, "Back to Netplay"}});
@@ -849,7 +842,8 @@ void Shell::draw_netplay_room(const NetplayView& view, bool busy) {
         const bool searching = view.phase == kNetplaySearching, offline = searching && view.internet == kNetplayFailed;
         draw->AddText(ui_font_, 54.0f * scale_, at(500, 200), kInk, "Join a room");
         draw->AddRectFilled(at(703, 310), at(1523, 740), rgba(0, 55, 165, 0.07f), 18.0f * scale_);
-        netplay_spinner(1113, 390, 34, offline ? amber : blue);
+        netplay_icon(searching ? kIconSearch : kIconKnock, 1113, 386, 200, 128);
+        if (!offline) netplay_spinner(1244, 386, 16, blue);
         float y = netplay_centered(ui_font_, 40, 454, kInk,
                                    searching ? "Looking for the room " + pretty_code(view.code) : "Waiting for " + host_name + " to let you in", 760);
         if (view.game[0]) y = netplay_centered(font_, 30, y + 6, red, shorten(font_, 30.0f * scale_, 740.0f * scale_, view.game), 760);
@@ -899,22 +893,23 @@ void Shell::draw_netplay_room(const NetplayView& view, bool busy) {
     const float status_height = font_->CalcTextSizeA(status_size, FLT_MAX, 0.0f, status.c_str()).y;
     draw->AddText(font_, status_size, ImVec2(at(556, 0).x, at(0, 326).y - status_height * 0.5f), status_color, status.c_str());
 
-    // Four places, in the colors of the N64 logo.
-    static constexpr int kPlayer[4][3] = {{232, 32, 24}, {0, 55, 165}, {16, 140, 56}, {216, 150, 0}};
+    // Four places, in the colors of the controller icons.
+    static constexpr int kPlayer[4][3] = {{36, 92, 204}, {232, 48, 44}, {36, 150, 84}, {232, 176, 16}};
     bool on_player = false;
     for (int i = 0; i < view.max; ++i) {
         const float x = 500.0f + (i % 2) * 388.0f, y = 368.0f + (i / 2) * 98.0f, w = 378.0f, h = 88.0f;
         const int* c = kPlayer[i % 4];
-        const std::string number = "P" + std::to_string(i + 1);
         const auto badge = [&](float alpha) {
-            draw->AddCircleFilled(at(x + 46, y + 44), 27.0f * scale_, rgba(c[0], c[1], c[2], alpha), 40);
-            const ImVec2 extent = ui_font_->CalcTextSizeA(27.0f * scale_, FLT_MAX, 0.0f, number.c_str());
-            draw->AddText(ui_font_, 27.0f * scale_, ImVec2(at(x + 46, 0).x - extent.x * 0.5f, at(0, y + 44).y - extent.y * 0.5f), IM_COL32_WHITE, number.c_str());
+            const Texture& icon = player_icons_[i % 4];
+            if (!icon.texture) return;
+            const float height = 66.0f, width = height * icon.width / icon.height;
+            draw->AddImage(static_cast<ImTextureID>(reinterpret_cast<intptr_t>(icon.texture)), at(x + 50 - width * 0.5f, y + 11),
+                           at(x + 50 + width * 0.5f, y + 11 + height), ImVec2(0, 0), ImVec2(1, 1), rgba(255, 255, 255, alpha));
         };
         if (i >= view.member_count) {
             draw->AddRect(at(x, y), at(x + w, y + h), rgba(40, 52, 80, 0.20f), 12.0f * scale_, 0, 2.0f * scale_);
-            badge(0.28f);
-            draw->AddText(font_, 28.0f * scale_, at(x + 88, y + 29), rgba(40, 52, 80, 0.55f), "Free place");
+            badge(0.30f);
+            draw->AddText(font_, 28.0f * scale_, at(x + 100, y + 29), rgba(40, 52, 80, 0.55f), "Free place");
             continue;
         }
         const NetplayMember& member = view.members[i];
@@ -943,8 +938,8 @@ void Shell::draw_netplay_room(const NetplayView& view, bool busy) {
                 color = amber;
             }
         }
-        draw->AddText(ui_font_, 31.0f * scale_, at(x + 88, y + 11), kInk, shorten(ui_font_, 31.0f * scale_, 220.0f * scale_, member.name).c_str());
-        draw->AddText(font_, 26.0f * scale_, at(x + 88, y + 49), color, value.c_str());
+        draw->AddText(ui_font_, 31.0f * scale_, at(x + 100, y + 11), kInk, shorten(ui_font_, 31.0f * scale_, 208.0f * scale_, member.name).c_str());
+        draw->AddText(font_, 26.0f * scale_, at(x + 100, y + 49), color, value.c_str());
         for (int b = 0; bars && b < 3; ++b)
             draw->AddRectFilled(at(x + w - 54 + b * 13, y + 52 - (b + 1) * 10), at(x + w - 45 + b * 13, y + 52), b < bars ? color : rgba(40, 52, 80, 0.18f), 2.0f * scale_);
         if (focused) {

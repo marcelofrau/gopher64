@@ -127,6 +127,8 @@ private:
     int netplay_spot(const char* id, ImVec2 pos, ImVec2 size, int line, int column, bool stepped, bool& focused);
     void netplay_end_spots();
     int netplay_row(const NetplayRow& row, bool& focused);
+    enum NetplayIcon { kIconCreate, kIconJoin, kIconPick, kIconInvite, kIconPlay, kIconKnock, kIconSearch, kIconClosed };
+    void netplay_icon(NetplayIcon icon, float center_x, float center_y, float width, float height);
     void netplay_spinner(float x, float y, float radius, ImU32 color);
     float netplay_centered(ImFont* font, float size, float y, ImU32 color, const std::string& text, float width);
     void draw_netplay_request(const NetplayView& view, bool busy);
@@ -171,6 +173,7 @@ private:
     ImFont* font_ = nullptr;     // ChiKareGo2: descriptions, details card, hints
     ImFont* ui_font_ = nullptr;  // contm: sidebar menu, page titles, headers, row labels
     Texture background_, sidebar_, mascot_, wordmark_, resume_icon_;
+    Texture player_icons_[4], netplay_icons_[8];
     std::vector<Texture> icons_;
     std::map<std::string, Texture> tela_;  // Tela icon theme (orange), file browser icons
     std::map<std::string, std::optional<int64_t>> settings_;  // config.json values, read once per page visit

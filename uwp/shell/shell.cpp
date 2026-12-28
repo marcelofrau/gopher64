@@ -335,6 +335,9 @@ Shell::Shell(SDL_Renderer* renderer, ShellOptions options)
     mascot_ = load(root / L"gopher-mascot.png");
     wordmark_ = load(root / L"gopher-text.png");
     resume_icon_ = load(root / L"icons" / L"resume-button.png");
+    for (int i = 0; i < 4; ++i) player_icons_[i] = load(root / L"icons" / (L"player-" + std::to_wstring(i + 1) + L".png"));
+    static const wchar_t* const kNetplayIcons[] = {L"create", L"join", L"pick", L"invite", L"play", L"knock", L"search", L"closed"};
+    for (int i = 0; i < 8; ++i) netplay_icons_[i] = load(root / L"netplay" / (std::wstring(kNetplayIcons[i]) + L".png"));
     for (const MenuItem& item : kMenu) icons_.push_back(load(root / L"icons" / (widen(item.icon) + L".png")));
     for (const char* name : {"folder", "folder-games", "home", "drive", "rom", "archive", "computer", "go-up"})
         tela_[name] = load(root / L"browser" / (widen(name) + L".png"));
@@ -387,6 +390,8 @@ Shell::~Shell() {
     destroy(wordmark_);
     for (auto& entry : tela_) destroy(entry.second);
     for (auto& icon : icons_) destroy(icon);
+    for (auto& icon : player_icons_) destroy(icon);
+    for (auto& icon : netplay_icons_) destroy(icon);
     for (auto& entry : covers_) destroy(entry.second);
     for (auto& entry : badges_) destroy(entry.second);
 }
