@@ -88,64 +88,6 @@ constexpr float kGridX = 432, kGridY = 68, kGridW = 1372, kGridH = 597, kGridFad
 constexpr float kTileW = 300, kTileH = 207, kStepX = 335, kStepY = 236, kTilePadX = 24, kTilePadY = 22;
 constexpr int kColumns = 4;
 
-// Procedural Xbox controller button glyphs (mirrors Ymir's glossy disc/d-pad legend style).
-float draw_pad_btn(ImDrawList* draw, ImFont* font, ImVec2 pos, float h, PadBtn btn, float alpha) {
-    const ImU32 dark_rim = IM_COL32(28, 34, 52, static_cast<int>(240 * alpha));
-    const ImU32 shine = IM_COL32(255, 255, 255, static_cast<int>(95 * alpha));
-    const ImU32 white = IM_COL32(255, 255, 255, static_cast<int>(255 * alpha));
-    const ImU32 dark_ink = IM_COL32(40, 30, 0, static_cast<int>(255 * alpha));
-
-    if (btn == PadBtn::LB || btn == PadBtn::RB) {
-        const float w = h * 1.55f;
-        const ImVec2 p0(pos.x, pos.y + h * 0.08f);
-        const ImVec2 p1(pos.x + w, pos.y + h * 0.92f);
-        draw->AddRectFilled(p0, p1, IM_COL32(55, 64, 86, static_cast<int>(255 * alpha)), h * 0.35f);
-        draw->AddRect(p0, p1, dark_rim, h * 0.35f, 0, 1.5f);
-        const char* txt = btn == PadBtn::LB ? "LB" : "RB";
-        const float fsz = h * 0.56f;
-        const ImVec2 tsz = font->CalcTextSizeA(fsz, FLT_MAX, 0.0f, txt);
-        draw->AddText(font, fsz, ImVec2((p0.x + p1.x - tsz.x) * 0.5f, (p0.y + p1.y - tsz.y) * 0.5f), white, txt);
-        return w;
-    }
-
-    if (btn == PadBtn::DPad || btn == PadBtn::LeftRight) {
-        const float w = h;
-        const ImVec2 c(pos.x + w * 0.5f, pos.y + h * 0.5f);
-        const float arm = h * 0.44f;
-        const float thick = h * 0.17f;
-        const ImU32 body = IM_COL32(55, 64, 86, static_cast<int>(255 * alpha));
-        const ImU32 hi = IM_COL32(248, 184, 0, static_cast<int>(255 * alpha));
-        draw->AddRectFilled(ImVec2(c.x - arm, c.y - thick), ImVec2(c.x + arm, c.y + thick),
-                            btn == PadBtn::LeftRight ? hi : body, thick * 0.45f);
-        draw->AddRectFilled(ImVec2(c.x - thick, c.y - arm), ImVec2(c.x + thick, c.y + arm), body, thick * 0.45f);
-        draw->AddRect(ImVec2(c.x - arm, c.y - thick), ImVec2(c.x + arm, c.y + thick), dark_rim, thick * 0.45f, 0, 1.5f);
-        draw->AddRect(ImVec2(c.x - thick, c.y - arm), ImVec2(c.x + thick, c.y + arm), dark_rim, thick * 0.45f, 0, 1.5f);
-        draw->AddCircleFilled(c, thick * 0.55f, IM_COL32(34, 40, 56, static_cast<int>(255 * alpha)));
-        return w;
-    }
-
-    const float r = h * 0.48f;
-    const ImVec2 c(pos.x + r, pos.y + h * 0.5f);
-    ImU32 fill = IM_COL32(60, 178, 72, static_cast<int>(255 * alpha));
-    ImU32 text_col = white;
-    const char* letter = "A";
-    switch (btn) {
-    case PadBtn::A: fill = IM_COL32(52, 168, 64, static_cast<int>(255 * alpha)); letter = "A"; break;
-    case PadBtn::B: fill = IM_COL32(220, 48, 42, static_cast<int>(255 * alpha)); letter = "B"; break;
-    case PadBtn::X: fill = IM_COL32(38, 118, 224, static_cast<int>(255 * alpha)); letter = "X"; break;
-    case PadBtn::Y: fill = IM_COL32(246, 190, 18, static_cast<int>(255 * alpha)); letter = "Y"; text_col = dark_ink; break;
-    default: break;
-    }
-    draw->AddCircleFilled(ImVec2(c.x, c.y + 1.5f), r, IM_COL32(0, 0, 0, static_cast<int>(60 * alpha)));
-    draw->AddCircleFilled(c, r, fill);
-    draw->AddCircleFilled(ImVec2(c.x, c.y - r * 0.28f), r * 0.62f, shine);
-    draw->AddCircle(c, r, dark_rim, 0, 1.6f);
-    const float fsz = h * 0.68f;
-    const ImVec2 tsz = font->CalcTextSizeA(fsz, FLT_MAX, 0.0f, letter);
-    draw->AddText(font, fsz, ImVec2(c.x - tsz.x * 0.5f, c.y - tsz.y * 0.52f), text_col, letter);
-    return r * 2.0f;
-}
-
 }  // namespace
 
 void draw_hint_bar(ImDrawList* draw, ImFont* font, ImVec2 pos, float scale, float alpha,
@@ -312,15 +254,15 @@ void draw_help(ImDrawList* draw, ImFont* font, ImVec2 pos, float scale, const ch
     std::string text = help;
     std::replace(text.begin(), text.end(), '\n', ' ');
     float size = 24.0f * scale;
-    ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str());
+    ImVec2 extent = rich_text_size(font, size, text.c_str());
     if (extent.x > wrap) {
         size = 19.0f * scale;
         const float limit = kHeight * scale;
-        extent = font->CalcTextSizeA(size, FLT_MAX, wrap, text.c_str());
+        extent = rich_text_size(font, size, text.c_str(), wrap);
         while (extent.y > limit && !text.empty()) {
             while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80) text.pop_back();
             if (!text.empty()) text.pop_back();
-            extent = font->CalcTextSizeA(size, FLT_MAX, wrap, (text + "...").c_str());
+            extent = rich_text_size(font, size, (text + "...").c_str(), wrap);
             if (extent.y <= limit) text += "...";
         }
     }
@@ -330,8 +272,8 @@ void draw_help(ImDrawList* draw, ImFont* font, ImVec2 pos, float scale, const ch
     draw->AddCircleFilled(icon, 11.0f * scale, rgba(0, 85, 200, 0.70f), 24);
     draw->AddRectFilled(ImVec2(icon.x - 1.5f * scale, icon.y - 2.0f * scale), ImVec2(icon.x + 1.5f * scale, icon.y + 6.0f * scale), IM_COL32_WHITE);
     draw->AddRectFilled(ImVec2(icon.x - 1.5f * scale, icon.y - 6.5f * scale), ImVec2(icon.x + 1.5f * scale, icon.y - 3.5f * scale), IM_COL32_WHITE);
-    draw->AddText(font, size, ImVec2(std::floor(pos.x + kTextX * scale), std::floor(middle - extent.y * 0.5f)),
-                  rgba(40, 52, 80, 0.68f), text.c_str(), nullptr, wrap);
+    rich_text(draw, font, size, ImVec2(std::floor(pos.x + kTextX * scale), std::floor(middle - extent.y * 0.5f)),
+              rgba(40, 52, 80, 0.68f), text.c_str(), wrap);
 }
 // Gives gamepad focus to the item just submitted, without pressing it.
 // The cursor is made visible too: while hidden, ImGui spends the first d-pad press only revealing it.
@@ -551,7 +493,7 @@ void Shell::draw_toasts() {
 
         const float fsz = 26.0f * scale_;
         const float max_text_w = 560.0f * scale_;
-        const ImVec2 tsz = font_->CalcTextSizeA(fsz, max_text_w, max_text_w, t.text.c_str());
+        const ImVec2 tsz = rich_text_size(font_, fsz, t.text.c_str(), max_text_w);
         const float pad_x = 22.0f * scale_;
         const float pad_y = 14.0f * scale_;
         const float box_w = std::min(620.0f * scale_, tsz.x + pad_x * 2.0f + 10.0f * scale_);
@@ -568,8 +510,8 @@ void Shell::draw_toasts() {
         draw->AddRectFilled(p0, ImVec2(p0.x + 7.0f * scale_, p1.y), rgba(r, g, b, alpha), round,
                             ImDrawFlags_RoundCornersLeft);
         draw->AddRect(p0, p1, rgba(255, 255, 255, 0.14f * alpha), round, 0, 1.5f * scale_);
-        draw->AddText(font_, fsz, ImVec2(p0.x + 18.0f * scale_, p0.y + pad_y), rgba(255, 255, 255, alpha),
-                      t.text.c_str(), nullptr, max_text_w);
+        rich_text(draw, font_, fsz, ImVec2(p0.x + 18.0f * scale_, p0.y + pad_y), rgba(255, 255, 255, alpha),
+                  t.text.c_str(), max_text_w);
         y += box_h / scale_ + 12.0f;
     }
 }
@@ -795,6 +737,11 @@ Action Shell::draw_sidebar(float t, bool busy) {
     auto row_enabled = [&](int row) -> bool {
         return (options_.can_resume && row == 0) ? true : kMenu[row - resume_offset].enabled;
     };
+    // Up and Down never leave a page for the sidebar: only Left does, or a page with nothing to focus.
+    const ImGuiContext& nav = *ImGui::GetCurrentContext();
+    const bool reachable = menu_focused_ || menu_focus_pending_ || focus_pending_ || !nav.NavId || nav.NavMoveDir == ImGuiDir_Left;
+    menu_focused_ = false;
+    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, !reachable);
     static constexpr MenuItem kResumeItem{"Resume", nullptr, Action::Resume, 0, true, false};
     for (int row = 0; row < total; ++row) {
         const bool is_resume = options_.can_resume && row == 0;
@@ -814,6 +761,7 @@ Action Shell::draw_sidebar(float t, bool busy) {
             focus_last_item();
             menu_focus_pending_ = false;
         }
+        menu_focused_ |= ImGui::IsItemFocused();
         const bool focused = ImGui::IsItemFocused() || ImGui::IsItemHovered();
         if (!moved_this_frame && ImGui::IsItemFocused() && item.enabled) {
             menu_focus_ = row;
@@ -881,6 +829,7 @@ Action Shell::draw_sidebar(float t, bool busy) {
             }
         }
     }
+    ImGui::PopItemFlag();
     return action;
 }
 
@@ -1255,7 +1204,7 @@ void Shell::draw_details_card(const Game& game, float alpha) {
     // Description with smooth vertical marquee + on-demand R-stick scrolling.
     const std::string desc =
         meta.description.empty()
-            ? "No description yet. Press Y to view trophies, edit players, rating, description, or choose a cover."
+            ? "No description yet. Press {Y} to view trophies, edit players, rating, description, or choose a cover."
             : meta.description;
     const std::string desc_key = metadata_key(game);
     if (desc_key != desc_scroll_key_) {
@@ -1269,7 +1218,7 @@ void Shell::draw_details_card(const Game& game, float alpha) {
     const ImVec2 desc_max = at(1716, 964);
     const float desc_wrap_w = 1004.0f * scale_;
     const float desc_font_sz = 26.0f * scale_;
-    const ImVec2 desc_sz = font_->CalcTextSizeA(desc_font_sz, FLT_MAX, desc_wrap_w, desc.c_str());
+    const ImVec2 desc_sz = rich_text_size(font_, desc_font_sz, desc.c_str(), desc_wrap_w);
     const float view_h_canvas = (desc_max.y - desc_min.y) / scale_;
     const float max_scroll = std::max(0.0f, desc_sz.y / scale_ - view_h_canvas + 8.0f);
     if (max_scroll > 1.0f) {
@@ -1307,19 +1256,19 @@ void Shell::draw_details_card(const Game& game, float alpha) {
         desc_scroll_y_ = 0.0f;
     }
     draw->PushClipRect(desc_min, desc_max, true);
-    draw->AddText(font_, desc_font_sz, at(708, 824.0f - desc_scroll_y_),
-                  meta.description.empty() ? rgba(40, 52, 80, 0.55f * alpha) : rgba(40, 52, 80, 0.9f * alpha),
-                  desc.c_str(), nullptr, desc_wrap_w);
+    rich_text(draw, font_, desc_font_sz, at(708, 824.0f - desc_scroll_y_),
+              meta.description.empty() ? rgba(40, 52, 80, 0.55f * alpha) : rgba(40, 52, 80, 0.9f * alpha),
+              desc.c_str(), desc_wrap_w);
     draw->PopClipRect();
 
     // Footer controls hint with Xbox button glyphs.
     draw_hint_bar(draw, font_, at(464, 974), scale_, alpha,
                   {{PadBtn::A, "Play"}, {PadBtn::Y, "Details & Trophies"}, {PadBtn::X, "Refresh"}});
     if (max_scroll > 1.0f) {
-        const char* rs_hint = "R-Stick: Scroll Description";
-        const ImVec2 rsz = font_->CalcTextSizeA(22.0f * scale_, FLT_MAX, 0.0f, rs_hint);
-        draw->AddText(font_, 22.0f * scale_, ImVec2(at(1726, 0).x - rsz.x, at(0, 978).y),
-                      rgba(40, 52, 80, 0.65f * alpha), rs_hint);
+        const char* rs_hint = "{RS} Scroll Description";
+        const ImVec2 rsz = rich_text_size(font_, 22.0f * scale_, rs_hint);
+        rich_text(draw, font_, 22.0f * scale_, ImVec2(at(1726, 0).x - rsz.x, at(0, 978).y),
+                  rgba(40, 52, 80, 0.65f * alpha), rs_hint);
     }
 }
 
@@ -1450,8 +1399,8 @@ Action Shell::draw_game_details(bool busy) {
         list->AddText(ui_font_, 30.0f * scale_, ImVec2(min.x + 24 * scale_, ty),
                       enabled ? rgba(40, 52, 80, 1.0f) : rgba(40, 52, 80, 0.35f), label);
         if (!value.empty()) {
-            const float w = font_->CalcTextSizeA(28.0f * scale_, FLT_MAX, 0.0f, value.c_str()).x;
-            list->AddText(font_, 28.0f * scale_, ImVec2(max.x - 24 * scale_ - w, ty + 2 * scale_),
+            const float w = rich_text_size(font_, 28.0f * scale_, value.c_str()).x;
+            rich_text(list, font_, 28.0f * scale_, ImVec2(max.x - 24 * scale_ - w, ty + 2 * scale_),
                           enabled ? rgba(232, 32, 24, 1.0f) : rgba(40, 52, 80, 0.35f), value.c_str());
         }
         return pressed && enabled && !busy;
@@ -1498,7 +1447,7 @@ Action Shell::draw_game_details(bool busy) {
     }
 
     // Row 3: Description
-    std::string desc_preview = meta.description.empty() ? "(empty - press A to add)" : meta.description;
+    std::string desc_preview = meta.description.empty() ? "(empty - press {A} to add)" : meta.description;
     if (desc_preview.size() > 42) desc_preview = desc_preview.substr(0, 39) + "...";
     if (draw_row(3, "Description", desc_preview, false, true, step)) {
         sfx_.play(Sfx::Confirm);
@@ -1873,7 +1822,7 @@ void Shell::draw_library_system_tab(bool busy) {
         std::string to_remove;
         for (size_t i = 0; i < folders.size(); ++i) {
             if (draw_action_row(100 + static_cast<int>(i), folders[i].c_str(), "Remove",
-                                "Press A to remove this folder from your library (files on disk are untouched).",
+                                "Press {A} to remove this folder from your library (files on disk are untouched).",
                                 false)) {
                 to_remove = folders[i];
             }
@@ -2024,8 +1973,8 @@ void Shell::draw_input_page(bool busy) {
             ImGui::PopID();
             const bool focused = ImGui::IsItemFocused() || ImGui::IsItemHovered();
             if (focused) {
-                help = is_ram ? "Press A to pick a Game Boy save (.sav/.ram) for Transfer Pak, or X to clear."
-                              : "Press A to pick a Game Boy ROM (.gb/.gbc) for Transfer Pak, or X to clear.";
+                help = is_ram ? "Press {A} to pick a Game Boy save (.sav/.ram) for Transfer Pak, or {X} to clear."
+                              : "Press {A} to pick a Game Boy ROM (.gb/.gbc) for Transfer Pak, or {X} to clear.";
                 if (!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) {
                     if (gopher64_uwp_config_set_str(ptr.c_str(), "")) {
                         sfx_.play(Sfx::Back);
@@ -2690,9 +2639,9 @@ void Shell::draw_ra_page(bool busy) {
         }
         const float ty = min.y + 11 * scale_;
         list->AddText(ui_font_, 31.0f * scale_, ImVec2(min.x + 24 * scale_, ty), kInk, label);
-        const float vw = font_->CalcTextSizeA(29.0f * scale_, FLT_MAX, 0.0f, val.c_str()).x;
-        list->AddText(font_, 29.0f * scale_, ImVec2(max.x - 24 * scale_ - vw, ty + 2 * scale_),
-                      rgba(232, 32, 24, 1.0f), val.c_str());
+        const float vw = rich_text_size(font_, 29.0f * scale_, val.c_str()).x;
+        rich_text(list, font_, 29.0f * scale_, ImVec2(max.x - 24 * scale_ - vw, ty + 2 * scale_),
+                  rgba(232, 32, 24, 1.0f), val.c_str());
         return pressed && !busy;
     };
 
@@ -2704,7 +2653,7 @@ void Shell::draw_ra_page(bool busy) {
         ra_.set_toggles(!cfg.enabled, cfg.hardcore, cfg.challenge, cfg.leaderboard);
     }
 
-    const std::string shown_user = ra_user_buf_[0] ? std::string(ra_user_buf_) : std::string("(press A to enter)");
+    const std::string shown_user = ra_user_buf_[0] ? std::string(ra_user_buf_) : std::string("(press {A} to enter)");
     if (ra_row(1, "Username", shown_user, false, "Your RetroAchievements.org username.", step)) {
         sfx_.play(Sfx::Confirm);
         suppress_move_sfx_ = true;
@@ -2712,7 +2661,7 @@ void Shell::draw_ra_page(bool busy) {
     }
 
     if (!prof.logged_in) {
-        if (ra_row(2, "Password & Sign In", prof.logging_in ? "Signing in..." : "Press A to enter password", false,
+        if (ra_row(2, "Password & Sign In", prof.logging_in ? "Signing in..." : "Press {A} to enter password", false,
                    "Authenticate with RetroAchievements.org (stores an API token; password is never saved).", step) &&
             !prof.logging_in) {
             sfx_.play(Sfx::Confirm);
@@ -2885,14 +2834,13 @@ void Shell::draw_game_trophies(bool busy) {
                       msg.c_str(), nullptr, 1180.0f * scale_);
     } else if (ra_game.status == RAGameData::Status::Error && ra_game.achievements.empty()) {
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        const std::string msg = "RetroAchievements error: " + ra_game.error + "\nPress Y to retry.";
-        list->AddText(font_, 28.0f * scale_, ImVec2(p.x + 20 * scale_, p.y + 32 * scale_), rgba(224, 32, 24, 1.0f),
-                      msg.c_str(), nullptr, 1180.0f * scale_);
+        const std::string msg = "RetroAchievements error: " + ra_game.error + "\nPress {Y} to retry.";
+        rich_text(list, font_, 28.0f * scale_, ImVec2(p.x + 20 * scale_, p.y + 32 * scale_), rgba(224, 32, 24, 1.0f),
+                  msg.c_str(), 1180.0f * scale_);
     } else if (ra_game.status == RAGameData::Status::Unknown && ra_game.achievements.empty()) {
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        list->AddText(font_, 28.0f * scale_, ImVec2(p.x + 20 * scale_, p.y + 32 * scale_), rgba(40, 52, 80, 0.78f),
-                      "RetroAchievements data has not been synced for this game yet.\nPress Y to refresh.", nullptr,
-                      1180.0f * scale_);
+        rich_text(list, font_, 28.0f * scale_, ImVec2(p.x + 20 * scale_, p.y + 32 * scale_), rgba(40, 52, 80, 0.78f),
+                  "RetroAchievements data has not been synced for this game yet.\nPress {Y} to refresh.", 1180.0f * scale_);
     } else {
         size_t shown_count = 0;
         for (size_t i = 0; i < ra_game.achievements.size(); ++i) {
@@ -3161,7 +3109,7 @@ void Shell::draw_welcome(bool busy) {
     static const char* const kTitles[kSteps] = {"Welcome to Gopher 64", "Your games", "Picture", "Controls", "Ready to play"};
     draw->AddText(ui_font_, 54.0f * scale_, at(500, 200), kInk, kTitles[welcome_step_]);
     auto body = [&](float y, const std::string& text) {
-        draw->AddText(font_, 32.0f * scale_, at(504, y), rgba(40, 52, 80, 0.9f), text.c_str(), nullptr, 1220.0f * scale_);
+        rich_text(draw, font_, 32.0f * scale_, at(504, y), rgba(40, 52, 80, 0.9f), text.c_str(), 1220.0f * scale_);
     };
 
     int next_step = welcome_step_;
@@ -3260,29 +3208,29 @@ void Shell::draw_welcome(bool busy) {
         break;
     case 3: {
         static const char* const kControls[][2] = {
-            {"Left stick / D-pad", "Control Stick / D-pad"}, {"A", "A"}, {"X", "B"}, {"Right stick", "C buttons"},
-            {"LT", "Z"}, {"LB / RB", "L / R"}, {"Menu", "Start"}};
+            {"{LS}  {DPad}", "Control Stick / D-pad"}, {"{A}", "A"}, {"{X}", "B"}, {"{RS}", "C buttons"},
+            {"{LT}", "Z"}, {"{LB}  {RB}", "L / R"}, {"{Menu}", "Start"}};
         draw->AddText(ui_font_, 28.0f * scale_, at(504, 290), rgba(232, 32, 24, 1.0f), "Xbox controller");
         draw->AddText(ui_font_, 28.0f * scale_, at(850, 290), rgba(232, 32, 24, 1.0f), "Nintendo 64");
         float y = 336;
         for (const auto& control : kControls) {
-            draw->AddText(font_, 32.0f * scale_, at(504, y), kInk, control[0]);
+            rich_text(draw, font_, 32.0f * scale_, at(504, y), kInk, control[0]);
             draw->AddText(font_, 32.0f * scale_, at(850, y), kInk, control[1]);
             y += 42;
         }
         draw->AddRectFilled(at(1250, 290), at(1728, 650), rgba(0, 55, 165, 0.10f), 14.0f * scale_);
         draw->AddText(ui_font_, 30.0f * scale_, at(1274, 308), rgba(0, 55, 165, 1.0f), "During a game");
-        draw->AddText(font_, 30.0f * scale_, at(1274, 360), kInk,
-                      "View\nPause menu: save, load, settings and exit\n\nHold View + LB\nQuick save\n\nHold View + RB\nQuick load",
-                      nullptr, 430.0f * scale_);
+        rich_text(draw, font_, 30.0f * scale_, at(1274, 360), kInk,
+                  "{View}\nPause menu: save, load, settings and exit\n\nHold {View} + {LB}\nQuick save\n\nHold {View} + {RB}\nQuick load",
+                  430.0f * scale_);
         if (row(730, "Continue", "")) next_step = 4;
         break;
     }
     default:
         body(300, games_.empty() ? "You have no games in the library yet. Choose Browse in the menu on the left whenever you want to "
                                    "add a folder, or Open to play a single ROM."
-                                 : "Choose a game and press A to play.");
-        body(420, "In the library, press Y on a game for its details, cover and trophies.\n\nTo see this guide again, open "
+                                 : "Choose a game and press {A} to play.");
+        body(420, "In the library, press {Y} on a game for its details, cover and trophies.\n\nTo see this guide again, open "
                   "Settings, then Library & System.");
         if (row(730, "Go to my games", "")) finish = true;
         break;

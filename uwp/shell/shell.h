@@ -115,8 +115,21 @@ private:
     void netplay_init();
     bool netplay_in_room() const;
     Action update_netplay(bool busy);
-    int netplay_row(const char* id, float width, const std::string& label, const std::string& value, bool stepped,
-                    ImU32 value_color, bool& focused);
+    struct NetplayRow {
+        const char* id;
+        float x, y, width;
+        int line;
+        std::string label, value;
+        ImU32 color;           // of the value
+        bool stepped = false;  // Left and Right change the value
+        ImU32 fill = 0;        // the main button of the page
+    };
+    int netplay_spot(const char* id, ImVec2 pos, ImVec2 size, int line, int column, bool stepped, bool& focused);
+    void netplay_end_spots();
+    int netplay_row(const NetplayRow& row, bool& focused);
+    void netplay_spinner(float x, float y, float radius, ImU32 color);
+    float netplay_centered(ImFont* font, float size, float y, ImU32 color, const std::string& text, float width);
+    void draw_netplay_request(const NetplayView& view, bool busy);
     void draw_netplay_page(bool busy);
     bool draw_netplay_games(bool busy);
     void draw_netplay_room(const NetplayView& view, bool busy);
@@ -171,6 +184,7 @@ private:
     bool page_focus_pending_ = false;  // focus the first row of the page just opened
     int menu_focus_ = 0;               // last focused sidebar item
     bool menu_focus_pending_ = false;  // Left from the first grid column returns to it
+    bool menu_focused_ = false;        // a sidebar item has the focus now
     std::string browser_dir_;  // empty = the drive list
     std::vector<BrowserRow> browser_rows_;
     std::map<std::string, Texture> covers_;

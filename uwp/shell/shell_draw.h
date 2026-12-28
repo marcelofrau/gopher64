@@ -5,11 +5,12 @@
 
 #include <initializer_list>
 
+#include "pad_glyphs.h"
+
 struct SDL_Texture;
 
 namespace g64shell {
 
-enum class PadBtn { A, B, X, Y, DPad, LeftRight, LB, RB };
 struct ButtonHint {
     PadBtn button;
     const char* label;

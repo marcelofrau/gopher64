@@ -27,6 +27,7 @@ extern "C" PFN_vkGetInstanceProcAddr g64_uwp_dozen_loader();
 extern "C" void gopher64_uwp_log_native(const char *message);
 extern "C" bool gopher64_uwp_netplay_in_game();
 #include "../uwp/compat/gpu_memory_read.h"
+#include "../uwp/compat/notice_text.h"
 static G64HiddenRdramReader g_hidden_rdram_reader;
 extern "C" void g64_uwp_install_granite_logger();
 static bool g64_first_swapchain_frame = false;
@@ -584,7 +585,7 @@ static ImageHandle create_message_image(Vulkan::Device &device, int width,
   if (toast_card) {
     const int wrap_w = width > 0 ? std::max(240, std::min<int>(width - 96, 860)) : 860;
     SDL_Surface *text =
-        TTF_RenderText_Blended_Wrapped(font, message, 0, fg, wrap_w);
+        g64_uwp_render_notice(font, message, fg, wrap_w);
     if (!text)
       return ImageHandle();
     const int pad_l = 26, pad_r = 22, pad_y = 14, radius = 10;
@@ -810,8 +811,8 @@ bool rdp_init(void *_window, GFX_INFO _gfx_info, const void *font,
   {
     const char *title = g64_uwp_rdp_getenv("G64_GAME_TITLE");
     std::string hint = (title && *title) ? (std::string(title) + "\n") : std::string();
-    hint += gopher64_uwp_netplay_in_game() ? "Press View twice to leave the game"
-                                           : "Press View to open the menu";
+    hint += gopher64_uwp_netplay_in_game() ? "Press {View} twice to leave the game"
+                                           : "Press {View} to open the menu";
     messages.push(Message{hint, static_cast<uint64_t>(MESSAGE_LONG), Vulkan::ImageHandle()});
   }
   {

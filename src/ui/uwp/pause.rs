@@ -105,7 +105,7 @@ pub(crate) fn maybe_run(device: &mut device::Device) {
         } else {
             *last = Some(Instant::now());
             ui::video::onscreen_message(
-                "Hardcore mode cannot pause.\nPress View again to leave the game. Unsaved progress will be lost.",
+                "Hardcore mode cannot pause.\nPress {View} again to leave the game. Unsaved progress will be lost.",
                 ui::video::MESSAGE_LENGTH_MESSAGE_SHORT,
             );
         }

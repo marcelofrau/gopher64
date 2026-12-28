@@ -21,6 +21,8 @@
 #include <thread>
 #include <vector>
 
+#include <imgui_internal.h>
+
 #include "../netplay_abi.h"
 #include "../shell.h"
 
@@ -168,6 +170,8 @@ void gopher64_uwp_netplay_discover(bool) {}
 int32_t gopher64_uwp_netplay_rooms(NetplayRoom* out, int32_t) {
     if (fake_nearby > 0) out[0] = {"K7M2P9QX", "Marcelo", "Alpha Racer", 1, 4, true};
     if (fake_nearby > 1) out[1] = {"AB12CD34", "Living room Xbox", "Blue Planet Odyssey (USA) (Rev 1) with a very long file name", 2, 2, true};
+    if (fake_nearby > 2) out[2] = {"QQ12CD34", "Bia", "Echo Kart", 1, 4, false};
+    if (fake_nearby > 3) out[3] = {"RR12CD34", "Leo", "Kite Rally", 2, 4, true};
     return fake_nearby;
 }
 bool gopher64_uwp_netplay_identify(const char*, char* crc, char* hash) {
@@ -548,69 +552,143 @@ int main(int argc, char** argv) {
             m.is_self = self; m.is_host = host; m.ready = ready; m.ping_ms = ping;
         };
         run(5);
+        const auto down = ImGuiKey_GamepadDpadDown, up = ImGuiKey_GamepadDpadUp, a = ImGuiKey_GamepadFaceDown;
+        const auto left = ImGuiKey_GamepadDpadLeft, right = ImGuiKey_GamepadDpadRight, b = ImGuiKey_GamepadFaceRight;
+        auto times = [&](int count, ImGuiKey key) { while (count-- > 0) press_key(key); };
+        auto where = [] { return ImGui::GetCurrentContext()->NavId; };
+        auto expect_true = [&](bool ok, const char* what) {
+            if (!ok) {
+                std::fprintf(stderr, "FAIL: netplay: %s\n", what);
+                ++failures;
+            }
+        };
+        // Up and Down stay on the page: far more presses than rows end on the last row, and come back.
+        auto stays = [&](const char* what) {
+            times(12, up);
+            const ImGuiID first = where();
+            times(12, down);
+            const ImGuiID last = where();
+            times(3, down);
+            expect_true(where() == last, what);
+            times(12, up);
+            expect_true(where() == first && (first != last), what);
+        };
         shell.open_netplay();
         fake_nearby = 2;
         run(5);
         capture("1-start");
-        press_key(ImGuiKey_GamepadFaceDown);
+        stays("start page keeps the focus");
+        press_key(left);  // only Left goes to the sidebar, and Right comes back
+        press_key(left);
+        const ImGuiID sidebar = where();
+        press_key(right);
+        expect_true(where() != sidebar, "Right returns from the sidebar");
+        times(3, up);
+        press_key(left);
+        press_key(a);
         capture("2-games");
-        press_key(ImGuiKey_GamepadDpadRight);
-        press_key(ImGuiKey_GamepadFaceDown);
+        press_key(right);
+        press_key(a);
         capture("2-create");
-        press_key(ImGuiKey_GamepadDpadDown);
-        press_key(ImGuiKey_GamepadDpadLeft);
-        press_key(ImGuiKey_GamepadDpadDown);
-        press_key(ImGuiKey_GamepadDpadDown);
-        press_key(ImGuiKey_GamepadFaceDown);
+        stays("create page keeps the focus");
+        times(1, down);
+        press_key(left);
+        times(2, down);
+        press_key(a);
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         expect("create Blue Planet Odyssey 4 internet;");
-        press_key(ImGuiKey_GamepadFaceRight);
-        press_key(ImGuiKey_GamepadFaceRight);
-        press_key(ImGuiKey_GamepadDpadDown);
-        press_key(ImGuiKey_GamepadFaceDown);
+        press_key(b);
+        press_key(b);
+        press_key(right);
+        press_key(a);
         capture("3-join");
-        press_key(ImGuiKey_GamepadFaceDown);
+        stays("join page keeps the focus");
+        press_key(a);
         expect("join K7M2P9QX;");
+        times(2, down);
+        capture("3-join-code");
+        press_key(a);  // the code row is reachable below the rooms
+        capture("3-join-keyboard");
+        press_key(b);
+        fake_nearby = 0;
+        run(5);
+        capture("3-join-empty");
+        fake_nearby = 4;
+        run(5);
+        capture("3-join-four");
+        fake_nearby = 2;
 
         std::strcpy(fake_room.code, "K7M2P9QX");
+        fake_room.phase = kNetplaySearching;
+        fake_room.internet = kNetplayReady;
+        run(5);
+        capture("4-searching");
         std::strcpy(fake_room.game, "Alpha Racer");
+        fake_room.phase = kNetplayWaiting;
+        member(fake_room.members[0], "h", "Marcelo", false, true, true, -1);
+        fake_room.member_count = 1;
+        run(5);
+        capture("4-waiting");
+        press_key(b);
+        expect("leave  0;");
+        fake_room.phase = kNetplayNone;
+        run(5);
+
         std::strcpy(fake_room.hash, "hash");
         fake_room.phase = kNetplayInside;
         fake_room.host = fake_room.delay_automatic = true;
-        fake_room.internet = kNetplayReady;
         fake_room.max = 4;
         fake_room.delay = 2;
         fake_room.member_count = 2;
-        fake_room.pending_count = 1;
+        fake_room.pending_count = 2;
         member(fake_room.members[0], "h", "Marcelo", true, true, true, -1);
         member(fake_room.members[1], "g", "Ana", false, false, true, 34);
         member(fake_room.members[2], "t", "Beto", false, false, true, -1);
         fake_room.members[2].trouble = true;
         member(fake_room.pending[0], "p", "Carla", false, false, false, -1);
+        member(fake_room.pending[1], "q", "Davi", false, false, false, -1);
         std::strcpy(fake_room.blocker, "Connecting to Ana...");
+        netplay_commands.clear();
         run(5);
-        capture("4-host-request");
-        press_key(ImGuiKey_GamepadFaceDown);
-        expect("accept p 0;");
+        press_key(a);  // too early: this press was meant for the page below
+        expect_true(netplay_commands.empty(), "a new request ignores the first moment");
+        run(40);
+        capture("5-host-request");
+        press_key(a);
+        expect_true(netplay_commands == "accept p 0;", "A accepts and does nothing else");
+        netplay_commands.clear();
+        fake_room.pending[0] = fake_room.pending[1];
+        fake_room.pending_count = 1;
+        run(40);
+        press_key(ImGuiKey_GamepadFaceLeft);
+        expect_true(netplay_commands == "refuse q 0;", "X declines and removes nobody");
+        netplay_commands.clear();
         fake_room.pending_count = 0;
         fake_room.member_count = 3;
         run(300);
-        for (int i = 0; i < 2; ++i) press_key(ImGuiKey_GamepadDpadDown);
+        stays("room keeps the focus");
+        press_key(down);
         capture("5-host-trouble");
         press_key(ImGuiKey_GamepadFaceLeft);
         expect("kick t 0;");
         fake_room.member_count = 2;
         fake_room.blocker[0] = 0;
         run(5);
-        for (int i = 0; i < 2; ++i) press_key(ImGuiKey_GamepadDpadDown);
+        times(4, up);
+        press_key(down);
         capture("6-host-ready");
-        press_key(ImGuiKey_GamepadFaceDown);
+        press_key(a);
         expect("start  0;");
-        press_key(ImGuiKey_GamepadDpadDown);
-        press_key(ImGuiKey_GamepadDpadRight);
+        press_key(down);
+        press_key(right);
         expect("delay  0;");
-        press_key(ImGuiKey_GamepadFaceRight);  // B does not close the room
-        if (netplay_commands.find("leave") != std::string::npos) ++failures;
+        press_key(b);  // B goes to that choice, but does not close the room
+        expect_true(netplay_commands.find("leave") == std::string::npos, "B does not close the room");
+        capture("6-host-leave");
+        fake_room.max = 2;
+        run(300);
+        capture("6-host-two");
+        fake_room.max = 4;
 
         fake_room.host = false;
         fake_room.cheats = 2;
@@ -627,11 +705,10 @@ int main(int argc, char** argv) {
         std::strcpy(fake_room.message, "The host closed the room.");
         run(5);
         capture("8-ended");
-        press_key(ImGuiKey_GamepadFaceDown);
-        press_key(ImGuiKey_GamepadDpadDown);
-        press_key(ImGuiKey_GamepadFaceDown);
-        for (int i = 0; i < 2; ++i) press_key(ImGuiKey_GamepadDpadDown);
-        press_key(ImGuiKey_GamepadFaceDown);
+        press_key(a);
+        press_key(right);
+        press_key(a);
+        press_key(ImGuiKey_GamepadFaceUp);
         capture("9-code");
     }
     ImGui::DestroyContext();

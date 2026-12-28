@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "pad_glyphs.h"
 #include "soft_raster.h"
 
 namespace {
@@ -301,13 +302,11 @@ struct Painter {
     }
     void text(ImFont* font, float size, float x, float y, ImU32 color, const std::string& value, float wrap = 0.0f) const {
         const ImVec2 p = at(x, y);
-        draw->AddText(font, size * scale, ImVec2(std::floor(p.x), std::floor(p.y)), color, value.c_str(), nullptr, wrap * scale);
+        g64shell::rich_text(draw, font, size * scale, ImVec2(std::floor(p.x), std::floor(p.y)), color, value.c_str(), wrap * scale);
     }
     // Returns the x after the hint.
-    float hint(float x, float y, const char* button, ImU32 color, const char* label) const {
-        const float width = std::max(32.0f, text_width(menu->text, 24.0f, button) + 18.0f);
-        draw->AddRectFilled(at(x, y), at(x + width, y + 32), color, 16.0f * scale);
-        text(menu->text, 24.0f, x + (width - text_width(menu->text, 24.0f, button)) * 0.5f, y + 3, IM_COL32_WHITE, button);
+    float hint(float x, float y, g64shell::PadBtn button, const char* label) const {
+        const float width = g64shell::draw_pad_btn(draw, menu->text, at(x, y), 32.0f * scale, button, 1.0f) / scale;
         text(menu->text, 26.0f, x + width + 10, y + 2, kInk, label);
         return x + width + 10 + text_width(menu->text, 26.0f, label) + 30;
     }
@@ -335,7 +334,7 @@ std::string fit(const Painter& p, ImFont* font, float size, std::string text, fl
 std::string two_lines(const Painter& p, ImFont* font, float size, std::string text, float width) {
     const float limit = font->CalcTextSizeA(size * p.scale, FLT_MAX, 0.0f, "A\nA").y + 1.0f;
     const auto fits = [&](const std::string& value) {
-        return font->CalcTextSizeA(size * p.scale, FLT_MAX, width * p.scale, value.c_str()).y <= limit;
+        return g64shell::rich_text_size(font, size * p.scale, value.c_str(), width * p.scale).y <= limit;
     };
     if (fits(text)) return text;
     while (!text.empty() && !fits(text + "...")) {
@@ -439,9 +438,9 @@ void paint(const Painter& p, const G64PauseState& state) {
             p.row(i, kSettingRows[i].label, std::string("<  ") + setting_text(i, state.settings[i]) + "  >", kInk);
         help = kSettingRows[menu->row].help;
         if (restart_pending(state)) {
-            help = "Press B to apply. The picture restarts and your game continues from this point.";
+            help = "Press {B} to apply. The picture restarts and your game continues from this point.";
             if (menu->row == G64_SET_UPSCALE && state.settings[G64_SET_UPSCALE] > menu->applied[G64_SET_UPSCALE])
-                help = "This can slow down some games. Press B to apply and continue from this point.";
+                help = "This can slow down some games. Press {B} to apply and continue from this point.";
         }
         else if (kSettingRows[menu->row].needs_restart) help += " Changing this restarts the picture.";
     } else if (menu->page == Page::Cheats) {
@@ -467,17 +466,17 @@ void paint(const Painter& p, const G64PauseState& state) {
             "Go back to your games. Choose Resume there to continue from this point."};
         help = kHelp[menu->row];
         if (menu->row == kLoad && empty) help = "This slot is empty. Left and Right choose another one.";
-        if (menu->confirm == kSave) help = "This slot already has a save. Press A again to replace it.";
-        if (menu->confirm == kLoad) help = "Progress since your last save will be lost. Press A again to load.";
-        if (menu->confirm == kReset) help = "Unsaved progress will be lost. Press A again to reset.";
+        if (menu->confirm == kSave) help = "This slot already has a save. Press {A} again to replace it.";
+        if (menu->confirm == kLoad) help = "Progress since your last save will be lost. Press {A} again to load.";
+        if (menu->confirm == kReset) help = "Unsaved progress will be lost. Press {A} again to reset.";
     }
     p.text(menu->text, 26.0f, kLeft + 48, kBottom - 118, menu->confirm >= 0 || menu->cheat_turned_off ? kRed : kMuted,
            two_lines(p, menu->text, 26.0f, help, kRight - kLeft - 96), kRight - kLeft - 96);
     static const char* const kAccept[] = {"Select", "Change", "On / Off", "Filter"};
-    float x = p.hint(kLeft + 48, kBottom - 52, "A", IM_COL32(52, 168, 64, 255), kAccept[static_cast<int>(menu->page)]);
+    float x = p.hint(kLeft + 48, kBottom - 52, g64shell::PadBtn::A, kAccept[static_cast<int>(menu->page)]);
     const bool apply = restart_pending(state);
-    x = p.hint(x, kBottom - 52, "B", IM_COL32(220, 48, 42, 255), apply ? "Apply" : menu->page != Page::Main ? "Back" : "Resume");
-    p.hint(x, kBottom - 52, "View", IM_COL32(55, 64, 86, 255), apply ? "Apply" : "Resume");
+    x = p.hint(x, kBottom - 52, g64shell::PadBtn::B, apply ? "Apply" : menu->page != Page::Main ? "Back" : "Resume");
+    p.hint(x, kBottom - 52, g64shell::PadBtn::View, apply ? "Apply" : "Resume");
 }
 
 void render(const G64PauseState& state, int width, int height) {

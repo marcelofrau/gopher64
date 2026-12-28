@@ -591,7 +591,7 @@ pub fn in_game(netplay: &crate::netplay::Netplay) {
     } else {
         *last = Some(Instant::now());
         ui::video::onscreen_message(
-            "A netplay game cannot be paused.\nPress View again to leave. The game ends for everyone.",
+            "A netplay game cannot be paused.\nPress {View} again to leave. The game ends for everyone.",
             ui::video::MESSAGE_LENGTH_MESSAGE_SHORT,
         );
     }
