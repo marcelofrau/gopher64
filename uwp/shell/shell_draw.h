@@ -5,6 +5,8 @@
 
 #include <initializer_list>
 
+struct SDL_Texture;
+
 namespace g64shell {
 
 enum class PadBtn { A, B, X, Y, DPad, LeftRight, LB, RB };
@@ -24,6 +26,8 @@ ImU32 rgba(int r, int g, int b, float a);
 void draw_hint_bar(ImDrawList* draw, ImFont* font, ImVec2 pos, float scale, float alpha,
                    std::initializer_list<ButtonHint> hints);
 void draw_help(ImDrawList* draw, ImFont* font, ImVec2 pos, float scale, const char* help);
+void draw_cover_art(ImDrawList* draw, SDL_Texture* tex, float tw, float th, ImVec2 min, ImVec2 max, float round,
+                    ImU32 tint);
 void focus_last_item();
 
 }  // namespace g64shell

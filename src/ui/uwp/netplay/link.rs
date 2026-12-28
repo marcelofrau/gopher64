@@ -1,8 +1,8 @@
 // UWP-PORT: how players in a room exchange messages before they are connected to each other.
 //
 // Every message is encrypted with a key derived from the room code. The host runs a small WebSocket
-// server for its own network and, when the router allows it, for the internet. It can also use public
-// Nostr relays, which only pass the encrypted messages on. The host forwards between them. (D-46)
+// server for its own network. For the internet it uses public Nostr relays, which only pass the
+// encrypted messages on. The host forwards between them. (D-46)
 
 use super::lobby::Packet;
 use futures::{SinkExt, StreamExt};
@@ -20,7 +20,6 @@ use tokio_tungstenite::tungstenite::Message;
 /// Crockford base32: no I, L, O or U, so codes can be read aloud.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const CODE_LENGTH: usize = 8;
-const DIRECT_LENGTH: usize = 18;
 const KEY_ROUNDS: u32 = 200_000;
 const MAX_FRAME: usize = 64 * 1024;
 const MAX_CONNECTIONS: usize = 8;
@@ -35,6 +34,8 @@ pub const RELAYS: &[&str] = &[
     "wss://nostr.mom",
     "wss://relay.nostr.net",
     "wss://offchain.pub",
+    "wss://relay.snort.social",
+    "wss://nostr.bitcoiner.social",
 ];
 
 pub fn random_bytes<const N: usize>() -> [u8; N] {
@@ -60,14 +61,8 @@ pub fn new_code() -> String {
     encode_base32(u128::from(random), CODE_LENGTH)
 }
 
-/// What the player typed: a room code, or a direct code that also holds the host's address.
-#[derive(Debug, PartialEq, Clone)]
-pub enum Invite {
-    Room(String),
-    Direct(String, SocketAddrV4),
-}
-
-pub fn parse_invite(text: &str) -> Option<Invite> {
+/// The room code in what the player typed.
+pub fn parse_code(text: &str) -> Option<String> {
     let mut code = String::new();
     for character in text.chars() {
         let character = match character.to_ascii_uppercase() {
@@ -81,30 +76,7 @@ pub fn parse_invite(text: &str) -> Option<Invite> {
         }
         code.push(character);
     }
-    if code.len() == CODE_LENGTH {
-        return Some(Invite::Room(code));
-    }
-    if code.len() != DIRECT_LENGTH {
-        return None;
-    }
-    let (room, address) = code.split_at(CODE_LENGTH);
-    let value = address.bytes().fold(0u64, |value, character| {
-        let digit = ALPHABET.iter().position(|c| *c == character).unwrap_or(0);
-        (value << 5) | digit as u64
-    }) >> 2;
-    let ip = Ipv4Addr::from((value >> 16) as u32);
-    Some(Invite::Direct(
-        room.to_string(),
-        SocketAddrV4::new(ip, value as u16),
-    ))
-}
-
-pub fn direct_code(room: &str, address: SocketAddrV4) -> String {
-    let value = (u128::from(u32::from(*address.ip())) << 16) | u128::from(address.port());
-    format!(
-        "{room}{}",
-        encode_base32(value << 2, DIRECT_LENGTH - CODE_LENGTH)
-    )
+    (code.len() == CODE_LENGTH).then_some(code)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -480,22 +452,48 @@ pub struct Announcement {
 }
 pub const APP: &str = "gopher64-uwp-1";
 
-pub async fn announce(current: tokio::sync::watch::Receiver<Option<Announcement>>) {
-    let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await else {
-        return;
-    };
-    let _ = socket.set_broadcast(true);
-    loop {
-        let data = current
-            .borrow()
-            .as_ref()
-            .and_then(|announcement| serde_json::to_vec(announcement).ok());
-        if let Some(data) = data {
-            let _ = socket
-                .send_to(&data, (Ipv4Addr::BROADCAST, DISCOVERY_PORT))
-                .await;
+/// One socket per network: Windows sends a broadcast out of a single one, which can be a VPN.
+async fn broadcast_sockets() -> Vec<UdpSocket> {
+    let mut addresses = vec![Ipv4Addr::UNSPECIFIED];
+    // On Windows an empty name means every address of this device.
+    if let Ok(found) = tokio::net::lookup_host(("", 0)).await {
+        for address in found {
+            if let std::net::IpAddr::V4(ip) = address.ip()
+                && !ip.is_loopback()
+                && !addresses.contains(&ip)
+            {
+                addresses.push(ip);
+            }
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let mut sockets = Vec::new();
+    for ip in addresses {
+        if let Ok(socket) = UdpSocket::bind((ip, 0)).await
+            && socket.set_broadcast(true).is_ok()
+        {
+            sockets.push(socket);
+        }
+    }
+    sockets
+}
+
+pub async fn announce(current: tokio::sync::watch::Receiver<Option<Announcement>>) {
+    loop {
+        let sockets = broadcast_sockets().await; // again now and then: networks come and go
+        for _ in 0..15 {
+            let data = current
+                .borrow()
+                .as_ref()
+                .and_then(|announcement| serde_json::to_vec(announcement).ok());
+            if let Some(data) = data {
+                for socket in &sockets {
+                    let _ = socket
+                        .send_to(&data, (Ipv4Addr::BROADCAST, DISCOVERY_PORT))
+                        .await;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 }
 
@@ -520,7 +518,7 @@ pub async fn discover(found: Found) {
         let Ok(room) = serde_json::from_slice::<Announcement>(&buffer[..length]) else {
             continue;
         };
-        if room.app != APP || !matches!(parse_invite(&room.code), Some(Invite::Room(_))) {
+        if room.app != APP || parse_code(&room.code).is_none() {
             continue;
         }
         let entry = (room, *from.ip(), std::time::Instant::now());
@@ -535,67 +533,6 @@ pub async fn discover(found: Found) {
     }
 }
 
-fn reachable_from_internet(ip: Ipv4Addr) -> bool {
-    let shared = ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]); // carrier-grade NAT
-    !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || shared)
-}
-
-/// Asks the router to forward `port`. Returns the address friends can reach, then keeps it open.
-pub async fn open_router_port(
-    port: u16,
-    result: tokio::sync::watch::Sender<Option<Result<SocketAddrV4, String>>>,
-) {
-    use igd_next::{PortMappingProtocol::TCP, SearchOptions, aio::tokio::search_gateway};
-    const LEASE: u32 = 3600;
-    let attempt = async {
-        let mut options = SearchOptions::default();
-        options.timeout = Some(Duration::from_secs(5));
-        let gateway = search_gateway(options).await.map_err(|e| e.to_string())?;
-        let external = match gateway.get_external_ip().await.map_err(|e| e.to_string())? {
-            std::net::IpAddr::V4(ip) if reachable_from_internet(ip) => ip,
-            _ => return Err("the internet provider shares this address".to_string()),
-        };
-        let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
-            .await
-            .map_err(|e| e.to_string())?;
-        probe
-            .connect(gateway.addr)
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut local = probe.local_addr().map_err(|e| e.to_string())?;
-        local.set_port(port);
-        let mut mapped = gateway
-            .add_port(TCP, port, local, LEASE, "Gopher64 netplay")
-            .await;
-        if mapped.is_err() {
-            mapped = gateway
-                .add_port(TCP, port, local, 0, "Gopher64 netplay")
-                .await; // routers that only accept permanent mappings
-        }
-        mapped.map_err(|e| e.to_string())?;
-        Ok((gateway, SocketAddrV4::new(external, port), local))
-    };
-    match attempt.await {
-        Err(error) => {
-            let _ = result.send(Some(Err(error)));
-        }
-        Ok((gateway, address, local)) => {
-            let _ = result.send(Some(Ok(address)));
-            loop {
-                tokio::select! {
-                    _ = result.closed() => {
-                        let _ = gateway.remove_port(TCP, port).await;
-                        return;
-                    }
-                    _ = tokio::time::sleep(Duration::from_secs(u64::from(LEASE) / 2)) => {
-                        let _ = gateway.add_port(TCP, port, local, LEASE, "Gopher64 netplay").await;
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -604,21 +541,13 @@ mod tests {
     fn codes_survive_typing() {
         for _ in 0..50 {
             let code = new_code();
-            assert_eq!(parse_invite(&code), Some(Invite::Room(code.clone())));
+            assert_eq!(parse_code(&code).as_ref(), Some(&code));
             let spaced = format!("{}-{}", &code[..4], code[4..].to_lowercase());
-            assert_eq!(parse_invite(&spaced), Some(Invite::Room(code.clone())));
-            let address = SocketAddrV4::new(Ipv4Addr::from(random_bytes::<4>()), 45064);
-            assert_eq!(
-                parse_invite(&direct_code(&code, address)),
-                Some(Invite::Direct(code, address))
-            );
+            assert_eq!(parse_code(&spaced), Some(code));
         }
-        assert_eq!(
-            parse_invite("oil0-1234"),
-            Some(Invite::Room("01101234".into()))
-        );
-        for bad in ["", "ABC", "ABCD-EFGU", "ABCD-EFGHJ", "ÁBCD-EFGH"] {
-            assert_eq!(parse_invite(bad), None, "{bad}");
+        assert_eq!(parse_code("oil0-1234").as_deref(), Some("01101234"));
+        for bad in ["", "ABC", "ABCD-EFGU", "ABCD-EFGHJ"] {
+            assert_eq!(parse_code(bad), None, "{bad}");
         }
     }
 
@@ -655,12 +584,62 @@ mod tests {
         assert_eq!(http_date("yesterday"), None);
     }
 
-    #[test]
-    fn shared_addresses_are_not_offered() {
-        for ip in ["192.168.1.1", "10.0.0.1", "100.64.0.1", "100.127.1.1"] {
-            assert!(!reachable_from_internet(ip.parse().unwrap()));
+    #[tokio::test]
+    async fn announcements_use_every_network() {
+        let sockets = broadcast_sockets().await;
+        for socket in &sockets {
+            println!("{:?}", socket.local_addr());
         }
-        assert!(reachable_from_internet("100.128.0.1".parse().unwrap()));
-        assert!(reachable_from_internet("8.8.8.8".parse().unwrap()));
+        assert!(!sockets.is_empty());
+        #[cfg(windows)]
+        assert!(sockets.len() > 1);
+    }
+
+    /// Lists which public relays really pass a room message on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "uses public Nostr relays"]
+    async fn relays_pass_messages() {
+        crate::ui::install_default_crypto_provider();
+        const OTHERS: &[&str] = &[
+            "wss://nostr.oxtr.dev",
+            "wss://nostr-pub.wellorder.net",
+            "wss://relay.mostr.pub",
+            "wss://nostr.data.haus",
+            "wss://relay.nostr.band",
+        ];
+        let mut tests = tokio::task::JoinSet::new();
+        for url in RELAYS.iter().chain(OTHERS) {
+            tests.spawn(async move {
+                let code = new_code();
+                let (one, two) = (Link::new(&code, false), Link::new(&code, false));
+                let tasks = [&one, &two].map(|link| tokio::spawn(relay(link.clone(), url, 1)));
+                let mut received = two.subscribe();
+                let started = std::time::Instant::now();
+                let mut result = "FAILED".to_string();
+                while started.elapsed() < Duration::from_secs(20) {
+                    if one.relays.load(Ordering::Relaxed) + two.relays.load(Ordering::Relaxed) == 2
+                    {
+                        one.send(&Packet {
+                            from: "one".into(),
+                            to: None,
+                            body: super::super::lobby::Body::Ask,
+                        });
+                    }
+                    let wait = tokio::time::timeout(Duration::from_secs(1), received.recv());
+                    if let Ok(Ok(_)) = wait.await {
+                        result = format!("{} ms", started.elapsed().as_millis());
+                        break;
+                    }
+                }
+                tasks.iter().for_each(|task| task.abort());
+                (*url, result)
+            });
+        }
+        let mut working = 0;
+        while let Some(Ok((url, result))) = tests.join_next().await {
+            println!("{url}: {result}");
+            working += usize::from(RELAYS.contains(&url) && result != "FAILED");
+        }
+        assert!(working >= 3, "only {working} relays work");
     }
 }

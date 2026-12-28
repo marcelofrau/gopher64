@@ -2497,7 +2497,6 @@ dependencies = [
  "fatfs",
  "futures",
  "ggrs",
- "igd-next",
  "jni 0.22.5",
  "k256",
  "matchbox_socket",
@@ -3327,27 +3326,6 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
-]
-
-[[package]]
-name = "igd-next"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c71312255fdc5364bff7eec0adf68146bc4e72aba85075261af40d234c11be99"
-dependencies = [
- "bytes",
- "futures",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "log",
- "rand 0.10.5",
- "thiserror 2.0.21",
- "tokio",
- "url",
- "xml-rs",
- "xmltree",
 ]
 
 [[package]]
@@ -8663,15 +8641,6 @@ name = "xml-rs"
 version = "0.8.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
-
-[[package]]
-name = "xmltree"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7d8a75eaf6557bb84a65ace8609883db44a29951042ada9b393151532e41fcb"
-dependencies = [
- "xml-rs",
-]
 
 [[package]]
 name = "xmlwriter"

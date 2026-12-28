@@ -553,8 +553,10 @@ int main(int argc, char** argv) {
         run(5);
         capture("1-start");
         press_key(ImGuiKey_GamepadFaceDown);
-        capture("2-create");
+        capture("2-games");
         press_key(ImGuiKey_GamepadDpadRight);
+        press_key(ImGuiKey_GamepadFaceDown);
+        capture("2-create");
         press_key(ImGuiKey_GamepadDpadDown);
         press_key(ImGuiKey_GamepadDpadLeft);
         press_key(ImGuiKey_GamepadDpadDown);
@@ -562,6 +564,7 @@ int main(int argc, char** argv) {
         press_key(ImGuiKey_GamepadFaceDown);
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         expect("create Blue Planet Odyssey 4 internet;");
+        press_key(ImGuiKey_GamepadFaceRight);
         press_key(ImGuiKey_GamepadFaceRight);
         press_key(ImGuiKey_GamepadDpadDown);
         press_key(ImGuiKey_GamepadFaceDown);
@@ -572,7 +575,6 @@ int main(int argc, char** argv) {
         std::strcpy(fake_room.code, "K7M2P9QX");
         std::strcpy(fake_room.game, "Alpha Racer");
         std::strcpy(fake_room.hash, "hash");
-        std::strcpy(fake_room.direct_code, "K7M2P9QXABCDEFGHJK");
         fake_room.phase = kNetplayInside;
         fake_room.host = fake_room.delay_automatic = true;
         fake_room.internet = kNetplayReady;

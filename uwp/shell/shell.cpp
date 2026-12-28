@@ -163,7 +163,6 @@ void draw_hint_bar(ImDrawList* draw, ImFont* font, ImVec2 pos, float scale, floa
     }
 }
 
-namespace {
 void draw_cover_art(ImDrawList* draw, SDL_Texture* tex, float tw, float th, ImVec2 min, ImVec2 max, float round,
                     ImU32 tint) {
     const float bw = max.x - min.x;
@@ -192,6 +191,7 @@ void draw_cover_art(ImDrawList* draw, SDL_Texture* tex, float tw, float th, ImVe
                           ImVec2(1, 1), tint, round * 0.6f);
 }
 
+namespace {
 std::string format_players(int players) {
     if (players <= 0) return "Not set";
     if (players == 1) return "1 Player";

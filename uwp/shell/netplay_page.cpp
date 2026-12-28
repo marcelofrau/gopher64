@@ -25,8 +25,7 @@ std::string room_game_hash;
 std::string pretty_code(const std::string& code) {
     std::string out;
     for (size_t i = 0; i < code.size(); ++i) {
-        // XXXX-XXXX, and groups of five for the address in a direct code.
-        if (i == 4 || i == 8 || i == 13) out += '-';
+        if (i == 4) out += '-';
         out += code[i];
     }
     return out;
@@ -44,10 +43,12 @@ std::string shorten(ImFont* font, float size, float width, std::string text) {
 
 // Copies and hashes ROMs away from the UI thread.
 struct NetplayPage {
-    enum class View { Landing, Create, Join } view = View::Landing;
+    enum class View { Landing, PickGame, Create, Join } view = View::Landing;
     std::string name = "Player";
     int max_players = 2;
     bool internet = true;
+    bool game_picked = false;  // Back from the game grid returns to the room options
+    float grid_scroll = 0.0f;
     std::string code_text;
     std::string qr_text;
     std::vector<uint8_t> qr = std::vector<uint8_t>(80 * 80);
@@ -286,6 +287,120 @@ int Shell::netplay_row(const char* id, float width, const std::string& label, co
     return result;
 }
 
+// The library as a grid, to choose what to play. True when a game was chosen.
+bool Shell::draw_netplay_games(bool busy) {
+    constexpr int kColumns = 5;
+    constexpr float kTileW = 226, kTileH = 156, kStepX = 246, kStepY = 178, kPad = 10, kWidth = 1236, kHeight = 444;
+    NetplayPage& page = *netplay_;
+    ImGui::GetWindowDrawList()->AddText(ui_font_, 54.0f * scale_, at(500, 200), kInk, "Choose a game");
+    if (games_.empty()) {
+        ImGui::GetWindowDrawList()->AddText(font_, 34.0f * scale_, at(504, 330), kInk,
+                                            "No games yet. Go back and choose Browse to add a ROM folder.");
+        return false;
+    }
+    const int count = static_cast<int>(games_.size());
+    int selected = static_cast<int>(std::min(selected_game_, games_.size() - 1));
+    const int rows = (count + kColumns - 1) / kColumns;
+    const float max_scroll = std::max(0.0f, rows * kStepY + 2 * kPad - kHeight);
+
+    ImGui::SetCursorScreenPos(at(494, 322));
+    ImGui::SetNextWindowScroll(ImVec2(0.0f, page.grid_scroll * scale_));
+    ImGui::BeginChild("##netplay_games", ImVec2(kWidth * scale_, kHeight * scale_), ImGuiChildFlags_NavFlattened,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImGuiIO& io = ImGui::GetIO();
+    bool chosen = false, moved = false;
+    for (int i = 0; i < count; ++i) {
+        const Game& game = games_[i];
+        const int column = i % kColumns, row = i / kColumns;
+        ImGui::SetCursorPos(ImVec2((kPad + column * kStepX) * scale_, (kPad + row * kStepY) * scale_));
+        ImGui::PushID(i);
+        const bool pressed = ImGui::InvisibleButton("##game", ImVec2(kTileW * scale_, kTileH * scale_), kNav);
+        const ImGuiID item = ImGui::GetItemID();
+        ImGui::PopID();
+        if (page_focus_pending_ && i == selected) {
+            focus_last_item();
+            page_focus_pending_ = false;
+            focus_pending_ = false;
+        }
+        if (!moved && ImGui::IsItemFocused()) {
+            const auto go = [&](ImGuiKey pad, ImGuiKey stick, ImGuiKey key) {
+                bool hit = false;
+                for (ImGuiKey k : {pad, stick, key}) {
+                    ImGui::SetKeyOwner(k, item);
+                    hit |= ImGui::IsKeyPressed(k, ImGuiInputFlags_Repeat, item);
+                }
+                return hit;
+            };
+            const bool left = go(ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft, ImGuiKey_LeftArrow);
+            const bool right = go(ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight, ImGuiKey_RightArrow);
+            const bool up = go(ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp, ImGuiKey_UpArrow);
+            const bool down = go(ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown, ImGuiKey_DownArrow);
+            int next = i;
+            if (left && column > 0) next = i - 1;
+            else if (right && column + 1 < kColumns && i + 1 < count) next = i + 1;
+            else if (up && row > 0) next = i - kColumns;
+            else if (down && row + 1 < rows) next = std::min(i + kColumns, count - 1);
+            if (next != i) {
+                selected = next;
+                page.focus_next = moved = true;
+            }
+        }
+        if (!moved && ImGui::IsItemHovered() && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) selected = i;
+        if (pressed && !busy) {
+            selected = i;
+            chosen = true;
+        }
+
+        const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+        if (!ImGui::IsRectVisible(min, max)) continue;
+        const float round = 10.0f * scale_;
+        const Texture& art = cover(game);
+        if (art.texture) {
+            draw_cover_art(draw, art.texture, art.width, art.height, min, max, round, IM_COL32_WHITE);
+        } else {
+            draw->AddRectFilled(min, max, rgba(0, 40, 160, 1.0f), round);
+            draw->PushClipRect(min, max, true);
+            draw->AddText(ui_font_, 25.0f * scale_, ImVec2(min.x + 14 * scale_, min.y + 16 * scale_), IM_COL32_WHITE,
+                          game.title.c_str(), nullptr, (kTileW - 28) * scale_);
+            draw->PopClipRect();
+        }
+        if (i == selected) {
+            const float grow = 4.0f * scale_;
+            draw->AddRect(ImVec2(min.x - grow, min.y - grow), ImVec2(max.x + grow, max.y + grow), rgba(255, 152, 0, 1.0f),
+                          round + grow, 0, 5.0f * scale_);
+        }
+    }
+    ImGui::SetCursorPos(ImVec2(0, (max_scroll + kHeight - 1.0f) * scale_));  // the full height, so every row can scroll in
+    ImGui::Dummy(ImVec2(1, scale_));
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && io.MouseWheel != 0.0f) {
+        selected = std::clamp(selected + (io.MouseWheel > 0.0f ? -kColumns : kColumns), 0, count - 1);
+        page.focus_next = true;
+    }
+    ImGui::EndChild();
+    selected_game_ = static_cast<size_t>(selected);
+
+    // Keep the selected row whole, and glide to it.
+    const float row_top = (selected / kColumns) * kStepY;
+    float target = std::max(std::min(page.grid_scroll, row_top), row_top + kTileH + 2 * kPad - kHeight);
+    target = std::clamp(target, 0.0f, max_scroll);
+    page.grid_scroll += (target - page.grid_scroll) * (1.0f - std::exp(-20.0f * std::min(io.DeltaTime, 0.05f)));
+    if (std::fabs(target - page.grid_scroll) < 0.5f) page.grid_scroll = target;
+
+    draw = ImGui::GetWindowDrawList();
+    const Game& game = games_[selected];
+    const int players = metadata_.get(game).players;
+    const std::string info = std::to_string(selected + 1) + " of " + std::to_string(count) +
+                             (players == 1  ? "   -   Made for 1 player"
+                              : players > 1 ? "   -   Up to " + std::to_string(players) + " players"
+                                            : "");
+    draw->AddText(ui_font_, 32.0f * scale_, at(504, 270), rgba(232, 32, 24, 1.0f),
+                  shorten(ui_font_, 32.0f * scale_, 820.0f * scale_, game.title).c_str());
+    const float info_width = font_->CalcTextSizeA(28.0f * scale_, FLT_MAX, 0.0f, info.c_str()).x;
+    draw->AddText(font_, 28.0f * scale_, ImVec2(at(1722, 0).x - info_width, at(0, 274).y), rgba(40, 52, 80, 0.85f), info.c_str());
+    return chosen;
+}
+
 void Shell::draw_netplay_page(bool busy) {
     if (netplay_->focus_next) page_focus_pending_ = true;
     netplay_->focus_next = false;
@@ -299,7 +414,7 @@ void Shell::draw_netplay_page(bool busy) {
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImU32 red = rgba(232, 32, 24, 1.0f), soft = rgba(40, 52, 80, 0.85f), blue = rgba(0, 55, 165, 1.0f);
     const char* help = nullptr;
-    bool focused = false;
+    bool focused = false, steps = false;
     const bool back = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     const auto open = [&](NetplayPage::View next, bool forward) {
         sfx_.play(forward ? Sfx::Confirm : Sfx::Back);
@@ -336,8 +451,10 @@ void Shell::draw_netplay_page(bool busy) {
         }
         ImGui::SetCursorScreenPos(at(498, 556));
         ImGui::BeginGroup();
-        if (netplay_row("create", 1230, "Create a room", "", false, red, focused) == 1 && !busy)
-            open(NetplayPage::View::Create, true);
+        if (netplay_row("create", 1230, "Create a room", "", false, red, focused) == 1 && !busy) {
+            page.game_picked = false;
+            open(NetplayPage::View::PickGame, true);
+        }
         if (focused) help = "You are the host: you choose the game and who may join.";
         const std::string nearby = room_count == 0   ? "Enter a code"
                                    : room_count == 1 ? "1 room on this network"
@@ -365,26 +482,37 @@ void Shell::draw_netplay_page(bool busy) {
         return;
     }
 
+    if (page.view == NetplayPage::View::PickGame) {
+        const bool chosen = draw_netplay_games(busy);
+        draw_help(draw, font_, at(500, 796), scale_, "Everyone in the room needs this same game file.");
+        draw_hint_bar(draw, font_, at(500, 846), scale_, 1.0f, {{PadBtn::DPad, "Move"}, {PadBtn::A, "Choose"}, {PadBtn::B, "Back"}});
+        if (chosen) {
+            page.game_picked = true;
+            open(NetplayPage::View::Create, true);
+        } else if (back && !busy) {
+            open(page.game_picked ? NetplayPage::View::Create : NetplayPage::View::Landing, false);
+        }
+        return;
+    }
+
     if (page.view == NetplayPage::View::Create) {
         draw->AddText(ui_font_, 54.0f * scale_, at(500, 200), kInk, "Create a room");
         draw->AddText(font_, 30.0f * scale_, at(504, 268), soft, "Choose what to play and who can join.");
         const bool working = page.working;
         ImGui::SetCursorScreenPos(at(498, 320));
         ImGui::BeginGroup();
-        int step = netplay_row("game", 1230, "Game", selected, true, red, focused);
-        if (focused) help = "Left and Right change the game. You can also select it in the library first.";
-        if ((step == 1 || step == -1) && !games_.empty() && !working) {
-            sfx_.play(Sfx::Toggle);
-            const size_t count = games_.size();
-            selected_game_ = (std::min(selected_game_, count - 1) + count + step) % count;
-        }
-        step = netplay_row("max", 1230, "Players", std::to_string(page.max_players), true, red, focused);
+        if (netplay_row("game", 1230, "Game", selected, false, red, focused) == 1 && !busy && !working)
+            open(NetplayPage::View::PickGame, true);
+        if (focused) help = "Press A to choose another game.";
+        int step = netplay_row("max", 1230, "Players", std::to_string(page.max_players), true, red, focused);
+        steps |= focused;
         if (focused) help = "Everyone in the room, including you. Fewer players means a smoother game.";
         if ((step == 1 || step == -1) && !working) {
             sfx_.play(Sfx::Toggle);
             page.max_players = 2 + (page.max_players - 2 + 3 + step) % 3;
         }
         step = netplay_row("internet", 1230, "Who can join", page.internet ? "Internet and this network" : "This network only", true, red, focused);
+        steps |= focused;
         if (focused)
             help = page.internet ? "Friends anywhere can join with the code." : "Only devices on your home network can join. Works without internet.";
         if ((step == 1 || step == -1) && !working) {
@@ -440,16 +568,17 @@ void Shell::draw_netplay_page(bool busy) {
         if (focused) help = "The host sees the code on the TV. Ask for it by phone or message.";
         if (!page.code_text.empty())
             draw->AddText(font_, 28.0f * scale_, at(522, 704), red,
-                          (page.code_text + " is not a valid code. It has 8 letters and numbers, or 18 for a direct code.").c_str());
+                          (page.code_text + " is not a valid code. It has 8 letters and numbers.").c_str());
     }
     draw_help(draw, font_, at(500, 796), scale_, help);
     draw_hint_bar(draw, font_, at(500, 846), scale_, 1.0f,
-                  page.view == NetplayPage::View::Create
+                  steps
                       ? std::initializer_list<ButtonHint>{{PadBtn::LeftRight, "Change"}, {PadBtn::A, "Select"}, {PadBtn::B, "Back"}}
                       : std::initializer_list<ButtonHint>{{PadBtn::A, "Select"}, {PadBtn::B, "Back"}});
     if (back && !busy && !page.working) {
         page.code_text.clear();
-        open(NetplayPage::View::Landing, false);
+        page.game_picked = false;
+        open(page.view == NetplayPage::View::Create ? NetplayPage::View::PickGame : NetplayPage::View::Landing, false);
     }
 }
 
@@ -645,7 +774,6 @@ void Shell::draw_netplay_room(const NetplayView& view, bool busy) {
             info += view.internet == kNetplayReady    ? "\nInternet: ready."
                     : view.internet == kNetplayTrying ? "\nInternet: connecting..."
                                                       : "\nInternet: no relay answers. Only this network works now.";
-            if (view.direct_code[0]) info += "\nIf the code fails: " + pretty_code(view.direct_code);
         }
         draw->AddText(font_, 24.0f * scale_, at(1312, text_y), soft, info.c_str(), nullptr, 400.0f * scale_);
     } else {

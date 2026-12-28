@@ -1,10 +1,8 @@
 // UWP-PORT: C ABI of the netplay rooms for the shell, the host and the live probe. (D-46)
 // Keep the structs in step with uwp/shell/netplay_abi.h.
 
-use super::link::{self, Invite};
-use super::lobby::{
-    Command, Game, HostSetup, Launch, Lobby, Phase, View, clean_name, lan_only_ice,
-};
+use super::link;
+use super::lobby::{Command, Game, HostSetup, Launch, Lobby, Phase, View, clean_name, ice_server};
 use super::signal::RoomSignalling;
 use super::stats;
 use crate::{device, ui};
@@ -83,7 +81,6 @@ pub struct CView {
     /// -1 no room, then `Phase`.
     phase: i32,
     internet: i32,
-    router: i32,
     member_count: i32,
     pending_count: i32,
     max: i32,
@@ -93,7 +90,6 @@ pub struct CView {
     delay_automatic: bool,
     playing: bool,
     code: [u8; 16],
-    direct_code: [u8; 24],
     game: [u8; 128],
     crc: [u8; 40],
     hash: [u8; 72],
@@ -127,7 +123,6 @@ pub unsafe extern "C" fn gopher64_uwp_netplay_view(out: *mut CView) {
     if let Some(view) = current_view() {
         result.phase = view.phase as i32;
         result.internet = view.internet as i32;
-        result.router = view.router as i32;
         result.max = view.max as i32;
         result.delay = view.delay as i32;
         result.cheats = view.game.cheats.len() as i32;
@@ -135,10 +130,6 @@ pub unsafe extern "C" fn gopher64_uwp_netplay_view(out: *mut CView) {
         result.delay_automatic = view.delay_automatic;
         result.playing = view.playing;
         put(&mut result.code, &view.code);
-        put(
-            &mut result.direct_code,
-            view.direct_code.as_deref().unwrap_or(""),
-        );
         put(&mut result.game, &view.game.title);
         put(&mut result.crc, &view.game.crc);
         put(&mut result.hash, &view.game.hash);
@@ -313,27 +304,24 @@ pub unsafe extern "C" fn gopher64_uwp_netplay_join(
     code: *const c_char,
     name: *const c_char,
 ) -> bool {
-    let Some(invite) = link::parse_invite(&unsafe { text(code) }) else {
+    let Some(code) = link::parse_code(&unsafe { text(code) }) else {
         return false;
     };
     let name = unsafe { text(name) };
     replace_lobby(|session| {
-        let lan = match &invite {
-            Invite::Room(code) => session
-                .found
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .find(|(room, _, _)| room.code == *code)
-                .map(|(room, ip, _)| SocketAddrV4::new(*ip, room.port)),
-            Invite::Direct(..) => None,
-        };
-        log(match (&invite, lan) {
-            (Invite::Direct(..), _) => "joining by direct code",
-            (_, Some(_)) => "joining on the local network",
-            _ => "joining over the internet",
+        let address = session
+            .found
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(room, _, _)| room.code == code)
+            .map(|(room, ip, _)| SocketAddrV4::new(*ip, room.port));
+        log(if address.is_some() {
+            "joining on the local network"
+        } else {
+            "joining over the internet"
         });
-        Lobby::join(invite, lan, name)
+        Lobby::join(code, address, name)
     });
     true
 }
@@ -558,15 +546,12 @@ pub fn configure_socket(builder: WebRtcSocketBuilder) -> WebRtcSocketBuilder {
         let (Some(launch), Some(lobby)) = (&session.launch, &session.lobby) else {
             return builder;
         };
-        let builder = builder.signaller_builder(Arc::new(RoomSignalling {
-            link: lobby.link.clone(),
-            scope: launch.scope.clone(),
-        }));
-        if launch.internet {
-            builder
-        } else {
-            builder.ice_server(lan_only_ice())
-        }
+        builder
+            .signaller_builder(Arc::new(RoomSignalling {
+                link: lobby.link.clone(),
+                scope: launch.scope.clone(),
+            }))
+            .ice_server(ice_server(launch.internet))
     })
 }
 

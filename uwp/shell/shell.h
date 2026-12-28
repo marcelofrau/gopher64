@@ -118,6 +118,7 @@ private:
     int netplay_row(const char* id, float width, const std::string& label, const std::string& value, bool stepped,
                     ImU32 value_color, bool& focused);
     void draw_netplay_page(bool busy);
+    bool draw_netplay_games(bool busy);
     void draw_netplay_room(const NetplayView& view, bool busy);
     void netplay_find_game(const std::string& title, const std::string& crc, const std::string& hash);
     void netplay_osk_done(const std::string& text);

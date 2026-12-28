@@ -59,13 +59,12 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 # Desktop/Android use rustls' default aws-lc-rs provider; UWP uses ring instead
 # so rustls::crypto::ring (ui.rs install_default_crypto_provider) resolves.
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
-# UWP-PORT: netplay (D-46). The last five serve the rooms in src/ui/uwp/netplay.
+# UWP-PORT: netplay (D-46). The last four serve the rooms in src/ui/uwp/netplay.
 matchbox_socket = "0.15"
 ggrs = { version = "0.13", features = ["sync-send"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 ring = "0.17"
 k256 = { version = "0.14", default-features = false, features = ["schnorr", "std"] }
-igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"] }
 qrcodegen = "1.8"
 
 # UWP-PORT: the same crates for the desktop tests of those rooms (D-46).
@@ -73,7 +72,6 @@ qrcodegen = "1.8"
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 ring = "0.17"
 k256 = { version = "0.14", default-features = false, features = ["schnorr", "std"] }
-igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"] }
 
 # UWP-PORT: desktop-only deps gated out of UWP (slint GUI, file dialogs, dirs).
 [target.'cfg(not(any(target_os = "android", target_vendor = "uwp")))'.dependencies]

@@ -1,7 +1,7 @@
 // UWP-PORT: a netplay room. The host creates it, friends join with a code, and the players connect to
 // each other before the game starts, so network problems show up in the room. (D-46)
 
-use super::link::{self, Announcement, Invite, Link};
+use super::link::{self, Announcement, Link};
 use super::signal::RoomSignalling;
 use matchbox_socket::{PeerId, PeerSignal, RtcIceServerConfig, WebRtcSocket, WebRtcSocketBuilder};
 use std::collections::{HashMap, VecDeque};
@@ -155,9 +155,7 @@ pub struct View {
     pub phase: Phase,
     pub host: bool,
     pub code: String,
-    pub direct_code: Option<String>,
     pub internet: Progress,
-    pub router: Progress,
     pub game: Game,
     pub members: Vec<MemberView>,
     pub pending: Vec<MemberInfo>,
@@ -207,9 +205,20 @@ pub fn version() -> String {
     env!("GIT_DESCRIBE").trim().to_string()
 }
 
-pub fn lan_only_ice() -> RtcIceServerConfig {
+/// How players find a direct path. On one network their own addresses are enough; over the internet
+/// a STUN server tells each player the address the others see.
+pub fn ice_server(internet: bool) -> RtcIceServerConfig {
+    const STUN: [&str; 3] = [
+        "stun:stun.l.google.com:19302",
+        "stun:stun1.l.google.com:19302",
+        "stun:stun.cloudflare.com:3478",
+    ];
     RtcIceServerConfig {
-        urls: vec![],
+        urls: if internet {
+            STUN.map(String::from).to_vec()
+        } else {
+            vec![]
+        },
         username: None,
         credential: None,
     }
@@ -231,11 +240,6 @@ impl Lobby {
             } else {
                 Progress::Off
             },
-            router: if setup.internet {
-                Progress::Trying
-            } else {
-                Progress::Off
-            },
             ..Default::default()
         };
         Self::spawn(
@@ -248,12 +252,8 @@ impl Lobby {
         )
     }
 
-    /// `lan` is the address of a room with this code that was found on the local network.
-    pub fn join(invite: Invite, lan: Option<SocketAddrV4>, name: String) -> Lobby {
-        let (code, address) = match invite {
-            Invite::Room(code) => (code, lan),
-            Invite::Direct(code, address) => (code, Some(address)),
-        };
+    /// `address` is the one of a room with this code that was found on the local network.
+    pub fn join(code: String, address: Option<SocketAddrV4>, name: String) -> Lobby {
         let view = View {
             code: code.clone(),
             internet: if address.is_none() {
@@ -401,7 +401,6 @@ impl Actor {
         let mut packets = self.link.subscribe();
         let mut tasks = tokio::task::JoinSet::new();
         let (announcement, announced) = watch::channel(None);
-        let mut router = None;
         let mut port = 0;
         if self.hosting {
             match link::listen().await {
@@ -409,12 +408,6 @@ impl Actor {
                     port = chosen;
                     tasks.spawn(link::serve(self.link.clone(), listener));
                     tasks.spawn(link::announce(announced));
-                    if relays {
-                        let (sender, receiver) = watch::channel(None);
-                        // Not in `tasks`: it has to outlive them to close the router port again.
-                        tokio::spawn(link::open_router_port(port, sender));
-                        router = Some(receiver);
-                    }
                 }
                 Err(error) => {
                     self.message = format!("The room is not visible on this network: {error}")
@@ -463,8 +456,7 @@ impl Actor {
             for body in due {
                 self.send(None, body);
             }
-            let router = router.as_ref().map(|state| state.borrow().clone());
-            self.publish(router);
+            self.publish();
         };
 
         self.send(None, Body::Leave);
@@ -778,15 +770,13 @@ impl Actor {
 
     fn open_socket(&mut self) {
         let internet = self.room.as_ref().is_some_and(|room| room.internet);
-        let mut builder = WebRtcSocketBuilder::new("room")
+        let builder = WebRtcSocketBuilder::new("room")
             .signaller_builder(Arc::new(RoomSignalling {
                 link: self.link.clone(),
                 scope: LOBBY_SCOPE.to_string(),
             }))
+            .ice_server(ice_server(internet))
             .add_unreliable_channel();
-        if !internet {
-            builder = builder.ice_server(lan_only_ice());
-        }
         let (socket, run) = builder.build();
         tokio::spawn(async move {
             let _ = run.await;
@@ -965,7 +955,7 @@ impl Actor {
         }
     }
 
-    fn publish(&self, router: Option<Option<Result<SocketAddrV4, String>>>) {
+    fn publish(&self) {
         let members = self
             .members()
             .iter()
@@ -1026,14 +1016,6 @@ impl Actor {
                 0 => Progress::Trying,
                 _ => Progress::Ready,
             };
-        }
-        match router {
-            Some(Some(Ok(address))) => {
-                view.router = Progress::Ready;
-                view.direct_code = Some(link::direct_code(&self.code, address));
-            }
-            Some(Some(Err(_))) => view.router = Progress::Failed,
-            _ => {}
         }
     }
 }
@@ -1175,7 +1157,7 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
-        let invite = link::parse_invite(&code).unwrap();
+        let invite = link::parse_code(&code).unwrap();
         let ann = Lobby::join(invite.clone(), Some(address), "Ann".into());
         admit(&host, &ann).await;
         let bob = Lobby::join(invite.clone(), Some(address), "Bob".into());
@@ -1205,20 +1187,12 @@ mod tests {
     async fn internet_room() {
         let host = Lobby::host(setup(true, 2));
         let view = wait(&host, "relays", 20, |view| view.internet == Progress::Ready).await;
-        let guest = Lobby::join(
-            link::parse_invite(&view.code).unwrap(),
-            None,
-            "Guest".into(),
-        );
+        let guest = Lobby::join(link::parse_code(&view.code).unwrap(), None, "Guest".into());
         let started = Instant::now();
         admit(&host, &guest).await;
         println!("joined in {} ms", started.elapsed().as_millis());
         play(&host, &[&guest]).await;
-        println!(
-            "relays {}, router {:?}",
-            host.link.relays.load(Ordering::Relaxed),
-            host.view().router
-        );
+        println!("relays {}", host.link.relays.load(Ordering::Relaxed));
         host.command(Command::Leave);
         let view = wait(&guest, "closed", 15, |view| view.phase == Phase::Ended).await;
         assert_eq!(view.message, "The host closed the room.");

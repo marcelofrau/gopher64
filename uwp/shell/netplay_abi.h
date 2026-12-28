@@ -14,11 +14,10 @@ enum NetplayPhase : int32_t { kNetplayNone = -1, kNetplaySearching, kNetplayWait
 enum NetplayProgress : int32_t { kNetplayOff, kNetplayTrying, kNetplayReady, kNetplayFailed };
 
 struct NetplayView {
-    int32_t phase, internet, router;
+    int32_t phase, internet;
     int32_t member_count, pending_count, max, delay, cheats;
     bool host, delay_automatic, playing;
     char code[16];
-    char direct_code[24];  // empty unless the router opened a port
     char game[128];
     char crc[40];
     char hash[72];
