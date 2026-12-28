@@ -32,6 +32,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_BUILD_WARNINGS: warn
 
 jobs:
   check:
@@ -93,6 +94,10 @@ jobs:
         with:
           components: rust-src
           cache: ${{ github.ref_type != 'tag' }}
+
+      - name: Allow C/C++ build-script warnings
+        shell: pwsh
+        run: '"CARGO_BUILD_WARNINGS=warn" >> $env:GITHUB_ENV'
 
       - name: Set LLVM_VERSION
         shell: pwsh

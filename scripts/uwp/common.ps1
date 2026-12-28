@@ -207,10 +207,16 @@ function Get-UwpVisualStudio {
         @{ Generator = 'Visual Studio 17 2022'; Version = '2022'; Range = '[17.0,18.0)' }
     )) {
         if ($cmakeHelp -notmatch [regex]::Escape($candidate.Generator)) { continue }
-        # Full VS registers ComponentGroup.UWP.VC; Build Tools registers ComponentGroup.UWP.VC.BuildTools.
-        $install = foreach ($uwpGroup in 'Microsoft.VisualStudio.ComponentGroup.UWP.VC', 'Microsoft.VisualStudio.ComponentGroup.UWP.VC.BuildTools') {
+        # Prefer installs with the explicit UWP C++ component group, then fall back to any
+        # VS instance with x64 VC tools (e.g. GitHub Actions windows-2025 runners).
+        $install = foreach ($req in @(
+            @('Microsoft.VisualStudio.Component.VC.Tools.x86.x64', 'Microsoft.VisualStudio.ComponentGroup.UWP.VC'),
+            @('Microsoft.VisualStudio.Component.VC.Tools.x86.x64', 'Microsoft.VisualStudio.ComponentGroup.UWP.VC.BuildTools'),
+            @('Microsoft.VisualStudio.Component.VC.Tools.x86.x64', 'Microsoft.VisualStudio.Workload.Universal'),
+            @('Microsoft.VisualStudio.Component.VC.Tools.x86.x64')
+        )) {
             & $vswhere -products * -version $candidate.Range `
-                -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 $uwpGroup `
+                -requires @req `
                 -property installationPath
         }
         $install = $install | Select-Object -First 1
