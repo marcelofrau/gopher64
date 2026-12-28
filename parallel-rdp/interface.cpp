@@ -22,11 +22,12 @@
 #include "../uwp/compat/video_timing.h"
 #include "../uwp/compat/g64_sharp_bilinear_spirv.h"
 #include "../uwp/compat/pause_overlay.h"
-#include "../uwp/compat/gpu_memory_read.h"
 #include "thread_id.hpp"
 extern "C" PFN_vkGetInstanceProcAddr g64_uwp_dozen_loader();
 extern "C" void gopher64_uwp_log_native(const char *message);
 extern "C" bool gopher64_uwp_netplay_in_game();
+#include "../uwp/compat/gpu_memory_read.h"
+static G64HiddenRdramReader g_hidden_rdram_reader;
 extern "C" void g64_uwp_install_granite_logger();
 static bool g64_first_swapchain_frame = false;
 #endif
@@ -843,6 +844,9 @@ void rdp_close() {
 
   g_tmem = nullptr;
   g_hidden_rdram = nullptr;
+#ifdef GOPHER64_UWP
+  g_hidden_rdram_reader.reset();
+#endif
 
   messages = std::queue<Message>();
   achievement_challenge_indicator_image = Vulkan::ImageHandle();
@@ -1291,9 +1295,9 @@ void rdp_save_state(uint8_t *state) {
 
   if (g_hidden_rdram) {
 #ifdef GOPHER64_UWP
-    g64_uwp_read_gpu_memory(state + sizeof(RDP_DEVICE) + 0x1000,
-                            static_cast<const uint8_t *>(g_hidden_rdram),
-                            processor->get_hidden_rdram_size());
+    g_hidden_rdram_reader.read(wsi->get_device(), *processor, g_hidden_rdram,
+                               state + sizeof(RDP_DEVICE) + 0x1000,
+                               processor->get_hidden_rdram_size());
 #else
     memcpy(state + sizeof(RDP_DEVICE) + 0x1000, g_hidden_rdram,
            processor->get_hidden_rdram_size());
