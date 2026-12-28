@@ -1,0 +1,281 @@
+# Builds the Gopher64 UWP package for Xbox Series Dev Mode / Windows and prepares GitHub Releases.
+#
+# - Pushes and pull requests on uwp/** branches: run checks, build MSIX + audit imports, upload distributable zip.
+# - Tags uwp-vX.Y.Z.R (e.g. uwp-v1.2.6.924): build + create a draft GitHub Release, published after Xbox validation.
+#   The uwp-v* prefix avoids triggering upstream gopher64's v* release workflow.
+# - Manual runs (workflow_dispatch): build, optionally creating a draft release or prerelease.
+name: UWP (Xbox)
+
+on:
+  push:
+    branches: ['uwp/**']
+    tags: ['uwp-v*']
+  pull_request:
+    branches: ['uwp/**']
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Create a GitHub release with this build'
+        type: boolean
+        default: false
+      prerelease:
+        description: 'Mark manual release as prerelease'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uwp-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: UWP script tests
+    runs-on: windows-2025
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run package version & audit unit tests
+        shell: pwsh
+        run: |
+          ./scripts/uwp/tests/package-version.tests.ps1
+          ./scripts/uwp/tests/audit-imports.tests.ps1
+
+  build:
+    name: Build UWP package (x64)
+    runs-on: windows-2025
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      has_symbols: ${{ steps.package.outputs.symbols != '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Compute version
+        id: version
+        shell: pwsh
+        run: |
+          . ./scripts/uwp/common.ps1
+          $root = (Get-Location).Path
+          $base = Get-UwpBaseVersion $root
+          if ($env:GITHUB_REF -match '^refs/tags/uwp-v(\d+\.\d+\.\d+\.\d+)$') {
+            $version = $Matches[1]
+            if ($version -notmatch "^$([regex]::Escape($base))\.(\d+)$") {
+              throw "Release tag version must start with Cargo.toml version $base (got $version)"
+            }
+            if ([int]$Matches[1] -lt 1 -or [int]$Matches[1] -gt 65535) {
+              throw 'Release build number must be between 1 and 65535'
+            }
+          } elseif ($env:GITHUB_REF -like 'refs/tags/*') {
+            throw "Release tags must look like uwp-vX.Y.Z.R (got $env:GITHUB_REF)"
+          } else {
+            $buildNum = Get-UwpBuildNumber $root
+            if ($buildNum -eq 0) {
+              $buildNum = [int]$env:GITHUB_RUN_NUMBER
+              if ($buildNum -gt 65535) { throw 'GitHub run number exceeds the UWP package version limit (65535)' }
+            }
+            $version = "$base.$buildNum"
+          }
+          Write-Host "Package version: $version"
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Setup Rust toolchain (with rust-src)
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          components: rust-src
+          cache: ${{ github.ref_type != 'tag' }}
+
+      - name: Set LLVM_VERSION
+        shell: pwsh
+        run: |
+          $llvm_version = rustc --version --verbose | Select-String "LLVM version" | ForEach-Object { $_.Line.Split(":")[1].Trim() }
+          "LLVM_VERSION=$llvm_version" >> $env:GITHUB_ENV
+
+      - name: Install matching LLVM / clang-cl
+        shell: pwsh
+        run: |
+          $version = $env:LLVM_VERSION
+          $asset = "LLVM-$version-win64.msi"
+          $msi = Join-Path $env:RUNNER_TEMP $asset
+          $log = Join-Path $env:RUNNER_TEMP 'llvm-install.log'
+
+          Invoke-WebRequest `
+            -Uri "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/$asset" `
+            -OutFile $msi
+
+          $installer = Start-Process msiexec.exe -Wait -PassThru -ArgumentList `
+            "/i `"$msi`" /qn /norestart /L*v `"$log`""
+          if ($installer.ExitCode -notin @(0, 3010)) {
+            Get-Content $log -Tail 60
+            throw "LLVM MSI exited with code $($installer.ExitCode)"
+          }
+
+          $bin = Join-Path $env:ProgramFiles 'LLVM\bin'
+          $reported = & "$bin\clang-cl.exe" --version
+          $reported | Write-Host
+          if ($LASTEXITCODE -ne 0 -or
+              ($reported -join "`n") -notmatch "clang version $([regex]::Escape($version))\b") {
+            throw "Expected clang-cl $version in $bin"
+          }
+
+          $bin >> $env:GITHUB_PATH
+          "LIBCLANG_PATH=$bin" >> $env:GITHUB_ENV
+
+      - name: Cache UWP SDL3 / SDL3_ttf dependencies
+        uses: actions/cache@v4
+        with:
+          path: out/uwp-deps
+          key: uwp-deps-x64-${{ hashFiles('scripts/uwp/build-deps.ps1', 'scripts/uwp/SDL3-pointer-access.patch') }}
+
+      - name: Build UWP SDL3 / SDL3_ttf dependencies
+        shell: pwsh
+        run: |
+          if ((Test-Path out/uwp-deps/bin/SDL3.dll) -and (Test-Path out/uwp-deps/bin/SDL3_ttf.dll)) {
+            Write-Host 'UWP SDL dependencies restored from cache'
+            exit 0
+          }
+          ./scripts/uwp/build-deps.ps1 -Config Release
+
+      - name: Cache Mesa Dozen DLLs
+        uses: actions/cache@v4
+        with:
+          path: out/uwp-dozen
+          key: uwp-dozen-x64-${{ hashFiles('scripts/uwp/fetch-dozen.ps1') }}
+
+      - name: Fetch Mesa Dozen DLLs
+        shell: pwsh
+        run: ./scripts/uwp/fetch-dozen.ps1
+
+      - name: Build UWP MSIX & audit imports
+        shell: pwsh
+        run: |
+          ./scripts/uwp/build-host.ps1 `
+            -Configuration Release `
+            -SkipDependencies `
+            -NoBump `
+            -PackageVersion ${{ steps.version.outputs.version }}
+
+      - name: Create distributable ZIP
+        id: package
+        shell: pwsh
+        run: ./scripts/uwp/package.ps1 -Configuration Release
+
+      - name: Upload distributable
+        uses: actions/upload-artifact@v4
+        with:
+          name: gopher64-uwp-${{ steps.package.outputs.version }}
+          path: ${{ steps.package.outputs.zip }}
+          compression-level: 0
+
+      - name: Upload debug symbols
+        if: steps.package.outputs.symbols != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: gopher64-uwp-${{ steps.package.outputs.version }}-symbols
+          path: ${{ steps.package.outputs.symbols }}
+          compression-level: 0
+
+  publish:
+    name: Prepare GitHub release
+    if: startsWith(github.ref, 'refs/tags/uwp-v') || (github.event_name == 'workflow_dispatch' && inputs.release)
+    needs: [check, build]
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download distributable
+        uses: actions/download-artifact@v4
+        with:
+          name: gopher64-uwp-${{ needs.build.outputs.version }}
+          path: release-assets
+
+      - name: Download debug symbols
+        if: needs.build.outputs.has_symbols == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: gopher64-uwp-${{ needs.build.outputs.version }}-symbols
+          path: release-assets
+
+      - name: Check existing published release
+        id: existing
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: uwp-v${{ needs.build.outputs.version }}
+        run: |
+          $raw = gh release view $env:TAG_NAME --json isDraft 2>$null
+          if ($LASTEXITCODE -eq 0 -and $raw) {
+            $rel = $raw | ConvertFrom-Json
+            if (-not $rel.isDraft) {
+              Write-Host "Published release $env:TAG_NAME already exists; skipping overwrite."
+              "skip=true" >> $env:GITHUB_OUTPUT
+              exit 0
+            }
+          }
+          "skip=false" >> $env:GITHUB_OUTPUT
+
+      - name: Prepare release notes
+        if: steps.existing.outputs.skip != 'true'
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $version = $env:PACKAGE_VERSION
+          $customNotes = "docs/xbox-port/releases/RELEASE_NOTES_${version}.md"
+          if (Test-Path $customNotes) {
+            Copy-Item $customNotes release_notes.md -Force
+            Get-Content release_notes.md
+            exit 0
+          }
+          $previous = git tag --sort=-v:refname --list 'uwp-v*' | Where-Object { $_ -ne "uwp-v$version" } |
+            Select-Object -First 1
+          $commits = if ($previous) {
+            git log "$previous..HEAD" --no-merges --pretty=format:'- `%h` %s'
+          } else {
+            git log --no-merges --pretty=format:'- `%h` %s' --grep '^uwp:' -n 50
+          }
+          $lines = @(
+            "## Gopher64 UWP $version (x64)",
+            '',
+            'Nintendo 64 emulator for **Xbox Series X|S in Dev Mode** and Windows 10/11 (UWP).',
+            '',
+            '### Installation',
+            '',
+            "Download ``gopher64-uwp_${version}_x64.zip`` and follow ``INSTALL.md`` inside it. On Xbox, install the ``.msix``",
+            'together with `Dependencies\x64\Microsoft.VCLibs.x64.14.00.appx` through the Device Portal and set',
+            '**App type: Game** in Dev Home.',
+            '',
+            '### Changes',
+            ''
+          )
+          $lines += if ($commits) { $commits } else { '- No changes recorded' }
+          $lines += @('', "Based on upstream [gopher64](https://github.com/gopher64/gopher64). Commit: ``$env:GITHUB_SHA``.")
+          $lines -join "`n" | Set-Content -Path release_notes.md -Encoding utf8NoBOM
+          Get-Content release_notes.md
+
+      - name: Create draft release
+        if: steps.existing.outputs.skip != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Gopher64 UWP ${{ needs.build.outputs.version }}
+          tag_name: uwp-v${{ needs.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          body_path: release_notes.md
+          files: release-assets/*.zip
+          draft: true
+          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease }}
+          make_latest: ${{ startsWith(github.ref, 'refs/tags/uwp-v') }}

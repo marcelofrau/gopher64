@@ -8,8 +8,8 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'common.ps1')
-$package = Get-AppxPackage -Name 'Gopher64.UWP.Dev'
-if (-not $package) { throw 'Install the development MSIX before running this test.' }
+$package = Get-AppxPackage -Name 'Gopher64.UWP'
+if (-not $package) { throw 'Install the Gopher64 UWP MSIX before running this test.' }
 if (Get-Process 'gopher64-uwp' -ErrorAction SilentlyContinue) { throw 'Close the running Gopher64 UWP app first.' }
 $source = (Resolve-Path -LiteralPath $Rom).Path
 $local = Join-Path $env:LOCALAPPDATA "Packages\$($package.PackageFamilyName)\LocalState"

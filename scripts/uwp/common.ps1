@@ -64,29 +64,88 @@ function Get-UwpHostOutputDir([string]$Root, [string]$Version) {
     return $output
 }
 
-# Upstream version from Cargo.toml plus a build number that grows on every build of this checkout.
-function New-UwpPackageVersion([string]$Root, [string]$Output) {
+# Upstream version from Cargo.toml (Major.Minor.Patch).
+function Get-UwpBaseVersion([string]$Root) {
     $cargo = Get-Content -LiteralPath (Join-Path $Root 'Cargo.toml') -Raw
-    if ($cargo -notmatch '(?ms)^\[package\][^\[]*?^version\s*=\s*"(\d+\.\d+\.\d+)') { throw 'Cargo.toml has no package version.' }
-    $upstream = $Matches[1]
-    New-Item -ItemType Directory -Path $Output -Force | Out-Null
-    # Exclusive access: two builds must not take the same number.
-    $stream = [IO.File]::Open((Join-Path $Output 'build-number.txt'), 'OpenOrCreate', 'ReadWrite', 'None')
-    try {
-        $text = [IO.StreamReader]::new($stream).ReadToEnd().Trim()
-        $last = 0
-        if ($text -and -not [int]::TryParse($text, [ref]$last)) { throw "Invalid build number: $text" }
-        # Recover from a lost counter using the packages still on disk.
-        foreach ($package in Get-ChildItem -LiteralPath (Join-Path $Output 'AppPackages') -Directory -ErrorAction SilentlyContinue) {
-            if ($package.Name -match '^gopher64-uwp_[1-9]\d*\.\d+\.\d+\.(\d+)_x64') { $last = [math]::Max($last, [int]$Matches[1]) }
+    if ($cargo -notmatch '(?ms)^\[package\][^\[]*?^version\s*=\s*"(\d+\.\d+\.\d+)') {
+        throw 'Cargo.toml has no package version.'
+    }
+    return $Matches[1]
+}
+
+# Tracked UWP build number in uwp/build_number.txt (0..65535).
+function Get-UwpBuildNumber([string]$Root) {
+    $path = Join-Path $Root 'uwp/build_number.txt'
+    if (-not (Test-Path -LiteralPath $path)) { return 0 }
+    $raw = (Get-Content -LiteralPath $path -Raw).Trim()
+    if ($raw -notmatch '^\d+$') { throw "Invalid UWP build number in ${path}: '$raw'" }
+    $value = [int]$raw
+    if ($value -lt 0 -or $value -gt 65535) { throw "UWP build number out of range (0..65535) in ${path}: $value" }
+    return $value
+}
+
+function Set-UwpBuildNumber([string]$Root, [int]$BuildNumber) {
+    if ($BuildNumber -lt 0 -or $BuildNumber -gt 65535) {
+        throw "UWP build number must be between 0 and 65535 (got $BuildNumber)"
+    }
+    $path = Join-Path $Root 'uwp/build_number.txt'
+    $dir = Split-Path -Parent $path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    [IO.File]::WriteAllText($path, "$BuildNumber`n", [Text.UTF8Encoding]::new($false))
+}
+
+# Four-part package version without mutating uwp/build_number.txt (safe for VS F5 and CI).
+function Get-UwpPackageVersion([string]$Root) {
+    $base = Get-UwpBaseVersion $Root
+    $build = Get-UwpBuildNumber $Root
+    return "$base.$build"
+}
+
+# Increments uwp/build_number.txt and returns the new four-part package version.
+function New-UwpPackageVersion([string]$Root, [string]$Output = '') {
+    $base = Get-UwpBaseVersion $Root
+    $next = (Get-UwpBuildNumber $Root) + 1
+    if ($next -gt 65535) { throw 'The UWP build number exceeded 65535.' }
+    Set-UwpBuildNumber $Root $next
+    return "$base.$next"
+}
+
+function Find-UwpPackage([string]$Output, [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release') {
+    $pkgRoot = Join-Path $Output 'AppPackages'
+    if (-not (Test-Path -LiteralPath $pkgRoot)) { return $null }
+    $isDebug = $Configuration -eq 'Debug'
+    $msix = Get-ChildItem -LiteralPath $pkgRoot -Filter '*.msix' -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { ($_.Name -like '*_Debug.msix') -eq $isDebug } |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if (-not $msix) { return $null }
+    $pkgDir = $msix.DirectoryName
+    $version = if ($msix.Name -match '_(\d+\.\d+\.\d+\.\d+)_') { $Matches[1] } else { '0.0.0.0' }
+    return [pscustomobject]@{
+        Dir          = $pkgDir
+        Msix         = $msix
+        Version      = $version
+        Dependencies = @(Get-ChildItem -LiteralPath (Join-Path $pkgDir 'Dependencies/x64') -Filter '*.appx' -File -ErrorAction SilentlyContinue)
+        Certificate  = Get-ChildItem -LiteralPath $pkgDir -Filter '*.cer' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        Symbols      = Get-ChildItem -LiteralPath $pkgDir -Filter '*.appxsym' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
+}
+
+function Remove-OldUwpArtifacts([string]$Path, [string]$Pattern, [string]$Current, [int]$Keep = 2) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $items = @(Get-ChildItem -LiteralPath $Path | ForEach-Object {
+        if ($_.Name -match $Pattern) { [pscustomobject]@{ Item = $_; Version = [version]$Matches[1] } }
+    })
+    $others = @($items.Version | Where-Object { $_ -ne [version]$Current } | Sort-Object -Descending -Unique)
+    $kept = @([version]$Current) + @($others | Select-Object -First ($Keep - 1))
+    foreach ($entry in $items) {
+        if ($kept -contains $entry.Version) { continue }
+        try {
+            Remove-Item -LiteralPath $entry.Item.FullName -Recurse -Force -ErrorAction Stop
+            Write-Host "Removed old artifact: $($entry.Item.FullName)" -ForegroundColor DarkGray
+        } catch {
+            Write-Warning "Could not remove $($entry.Item.FullName): $($_.Exception.Message)"
         }
-        $next = $last + 1
-        if ($next -gt 65535) { throw 'The UWP build number exceeded 65535.' }
-        $bytes = [Text.Encoding]::ASCII.GetBytes("$next")
-        $stream.SetLength(0)
-        $stream.Write($bytes, 0, $bytes.Length)
-    } finally { $stream.Dispose() }
-    return "$upstream.$next"
+    }
 }
 
 # Keeps the newest packages of one configuration and deletes the older ones.
@@ -180,8 +239,8 @@ function Get-UwpPackage([string]$Path) {
         }
         $reader = [IO.StreamReader]::new($zip.GetEntry('AppxManifest.xml').Open())
         try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
-        if ($manifest.Package.Identity.Name -ne 'Gopher64.UWP.Dev' -or $manifest.Package.Identity.ProcessorArchitecture -ne 'x64') {
-            throw 'Package is not the Gopher64 x64 development app.'
+        if ($manifest.Package.Identity.Name -ne 'Gopher64.UWP' -or $manifest.Package.Identity.ProcessorArchitecture -ne 'x64') {
+            throw 'Package is not the Gopher64 x64 UWP app.'
         }
         $dependencyDir = Join-Path $item.DirectoryName 'Dependencies/x64'
         $dependencies = @(Get-ChildItem -LiteralPath $dependencyDir -Filter 'Microsoft.VCLibs*.appx' -File -ErrorAction SilentlyContinue)

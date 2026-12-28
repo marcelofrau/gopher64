@@ -1,4 +1,4 @@
-# build-deps.ps1 — build SDL3-uwp and SDL_ttf as WindowsStore DLLs for the UWP port.
+﻿# build-deps.ps1 — build SDL3-uwp and SDL_ttf as WindowsStore DLLs for the UWP port.
 #
 # Port-owned (D-05). Produces out/uwp-deps/{bin,lib,include} with:
 #   SDL3.dll / SDL3.lib, SDL3_ttf.dll / SDL3_ttf.lib, and SDL3/ + SDL3_ttf/ headers.
@@ -10,6 +10,9 @@
 
 [CmdletBinding()]
 param(
+    [string]$Sdl3UwpRepo = "https://github.com/SternXD/SDL3-uwp.git",
+    [string]$Sdl3UwpRef  = "uwp-3.4.14",
+    [string]$Sdl3UwpRev  = "df16f8be71bdc68ade12a90b993c8f02232a76de",
     # SDL_ttf is not a workspace sibling; clone it. 3.2.x matches sdl3-ttf-sys 0.7.
     [string]$Sdl3TtfRepo = "https://github.com/libsdl-org/SDL_ttf.git",
     [string]$Sdl3TtfRef  = "release-3.2.2",
@@ -31,12 +34,22 @@ $out      = Join-Path $repoRoot "out\uwp-deps"
 $work     = Join-Path $repoRoot "out\uwp-deps-build"
 $ttfSrc   = Join-Path $work "SDL_ttf"
 
-if (-not (Test-Path $sdlSrc)) { throw "SDL3-uwp not found at $sdlSrc (expected sibling ../SDL3-uwp)" }
-
 if ($Clean) {
     foreach ($d in @($out, $work)) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
 }
 New-Item -ItemType Directory -Force -Path $out, $work | Out-Null
+
+# In CI or fresh checkouts without a local ../SDL3-uwp sibling, clone the pinned revision.
+if (-not (Test-Path $sdlSrc)) {
+    $sdlSrc = Join-Path $work "SDL3-uwp"
+    if (-not (Test-Path (Join-Path $sdlSrc ".git"))) {
+        Write-Host "==> Cloning SDL3-uwp ($Sdl3UwpRef @ $Sdl3UwpRev)"
+        git clone --branch $Sdl3UwpRef --single-branch $Sdl3UwpRepo $sdlSrc
+        if ($LASTEXITCODE) { throw "git clone SDL3-uwp failed" }
+    }
+    git -C $sdlSrc checkout --detach $Sdl3UwpRev
+    if ($LASTEXITCODE) { throw "git checkout $Sdl3UwpRev in SDL3-uwp failed" }
+}
 
 # --- toolchain discovery (no hard-coded paths) ------------------------------
 $cmake = (Get-Command cmake -ErrorAction Stop).Source

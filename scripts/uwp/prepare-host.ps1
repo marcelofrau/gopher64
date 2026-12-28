@@ -44,7 +44,7 @@ if (-not (Test-Path -LiteralPath $certificate)) {
     Copy-Item -LiteralPath (Join-Path $cmakeRoot 'Templates/Windows/Windows_TemporaryKey.pfx') -Destination $certificate
 }
 if (-not $PackageVersion) {
-    $PackageVersion = New-UwpPackageVersion $root $output
+    $PackageVersion = Get-UwpPackageVersion $root
 }
 if ($PackageVersion -notmatch '^\d+\.\d+\.\d+\.\d+$' -or @($PackageVersion.Split('.') | Where-Object { [long]$_ -gt 65535 }).Count) {
     throw "Invalid four-part UWP package version: $PackageVersion"
@@ -54,4 +54,4 @@ $path = Join-Path $intermediate 'Package.appxmanifest'
 if (-not (Test-Path -LiteralPath $path) -or (Get-Content -LiteralPath $path -Raw) -ne $manifest) {
     Set-Content -LiteralPath $path -Value $manifest -NoNewline -Encoding utf8
 }
-Write-Host "UWP development package version: $PackageVersion"
+Write-Host "UWP package version: $PackageVersion"

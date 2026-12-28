@@ -10,8 +10,8 @@ $ErrorActionPreference = 'Stop'
 if (Get-Process gopher64-uwp -ErrorAction SilentlyContinue) {
     throw 'Close the running Gopher64 app before starting the local Dozen probe.'
 }
-$package = Get-AppxPackage -Name 'Gopher64.UWP.Dev'
-if (-not $package) { throw 'The Gopher64 UWP development package is not installed on this PC.' }
+$package = Get-AppxPackage -Name 'Gopher64.UWP'
+if (-not $package) { throw 'The Gopher64 UWP package is not installed on this PC.' }
 $local = Join-Path $env:LOCALAPPDATA "Packages/$($package.PackageFamilyName)/LocalState"
 $marker = Join-Path $local 'p3-dozen-probe.txt'
 $log = Join-Path $local 'gopher64-host.log'

@@ -9,17 +9,24 @@ try {
     New-Item -ItemType Directory -Path $packages -Force | Out-Null
     $cargo = Join-Path $temp 'Cargo.toml'
     Set-Content $cargo "[package]`nname = `"gopher64`"`nversion = `"1.2.6`"`n[dependencies]`nx = { version = `"9.9.9`" }"
+
+    # Missing uwp/build_number.txt starts at 0; Get-UwpPackageVersion does not mutate it.
+    Assert-Equal (Get-UwpBaseVersion $temp) '1.2.6'
+    Assert-Equal (Get-UwpBuildNumber $temp) 0
+    Assert-Equal (Get-UwpPackageVersion $temp) '1.2.6.0'
+    Assert-Equal (Get-UwpPackageVersion $temp) '1.2.6.0'
+
+    # New-UwpPackageVersion increments uwp/build_number.txt; Set-UwpBuildNumber jumps cleanly.
     Assert-Equal (New-UwpPackageVersion $temp $output) '1.2.6.1'
     Assert-Equal (New-UwpPackageVersion $temp $output) '1.2.6.2'
-    # An upstream update keeps counting.
+    Assert-Equal (Get-UwpPackageVersion $temp) '1.2.6.2'
+    Set-UwpBuildNumber $temp 924
+    Assert-Equal (Get-UwpPackageVersion $temp) '1.2.6.924'
+
+    # An upstream update keeps the tracked build counter.
     (Get-Content $cargo -Raw).Replace('1.2.6', '1.3.0') | Set-Content $cargo
-    Assert-Equal (New-UwpPackageVersion $temp $output) '1.3.0.3'
-    # Old date-based packages do not affect the counter; numbered ones restore it.
-    New-Item -ItemType Directory (Join-Path $packages 'gopher64-uwp_0.2551.1312.26111_x64_Test') | Out-Null
-    Assert-Equal (New-UwpPackageVersion $temp $output) '1.3.0.4'
-    New-Item -ItemType Directory (Join-Path $packages 'gopher64-uwp_1.3.0.40_x64_Test') | Out-Null
-    Remove-Item (Join-Path $output 'build-number.txt')
-    Assert-Equal (New-UwpPackageVersion $temp $output) '1.3.0.41'
+    Assert-Equal (Get-UwpPackageVersion $temp) '1.3.0.924'
+    Assert-Equal (New-UwpPackageVersion $temp $output) '1.3.0.925'
 
     Get-ChildItem $packages | Remove-Item -Recurse
     $names = @(1..5 | ForEach-Object { "gopher64-uwp_1.2.6.${_}_x64_Test" }) + 'gopher64-uwp_1.2.6.0_x64_Debug_Test', 'keep-me'
@@ -36,5 +43,15 @@ try {
     New-Item -ItemType Directory (Join-Path $audits 'notes') | Out-Null
     Remove-OldUwpAudits $audits
     Assert-Equal ((Get-ChildItem $audits | ForEach-Object { $_.Name[0] } | Sort-Object) -join '') '345n'
+
+    $dist = Join-Path $output 'dist'
+    New-Item -ItemType Directory -Path $dist -Force | Out-Null
+    foreach ($v in @('1.2.6.921', '1.2.6.922', '1.2.6.923', '1.2.6.924')) {
+        Set-Content (Join-Path $dist "gopher64-uwp_${v}_x64.zip") 'zip'
+        Set-Content (Join-Path $dist "gopher64-uwp_${v}_x64_symbols.zip") 'sym'
+    }
+    Remove-OldUwpArtifacts -Path $dist -Current '1.2.6.924' -Pattern '^gopher64-uwp_(\d+\.\d+\.\d+\.\d+)_x64(?:_symbols)?(?:\.zip)?$' -Keep 2
+    Assert-Equal ((Get-ChildItem $dist | ForEach-Object Name | Sort-Object) -join ',') `
+        ((@('gopher64-uwp_1.2.6.923_x64.zip', 'gopher64-uwp_1.2.6.923_x64_symbols.zip', 'gopher64-uwp_1.2.6.924_x64.zip', 'gopher64-uwp_1.2.6.924_x64_symbols.zip') | Sort-Object) -join ',')
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
-Write-Host 'PASS: upstream package version, build counter and package cleanup.'
+Write-Host 'PASS: tracked package version, build counter and artifact cleanup.'

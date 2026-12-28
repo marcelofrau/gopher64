@@ -4,8 +4,8 @@ param([int]$TimeoutSeconds = 30)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'common.ps1')
-$package = Get-AppxPackage -Name 'Gopher64.UWP.Dev' | Select-Object -First 1
-if (-not $package) { throw 'The Gopher64.UWP.Dev package is not installed for this user.' }
+$package = Get-AppxPackage -Name 'Gopher64.UWP' | Select-Object -First 1
+if (-not $package) { throw 'The Gopher64.UWP package is not installed for this user.' }
 if (Get-Process gopher64-uwp -ErrorAction SilentlyContinue) { throw 'Close the running Gopher64 UWP app before this test.' }
 $local = Join-Path $env:LOCALAPPDATA "Packages/$($package.PackageFamilyName)/LocalState"
 if (-not (Test-Path $local)) { New-Item -ItemType Directory -Path $local | Out-Null }

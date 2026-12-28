@@ -3,10 +3,10 @@
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
          IgnorableNamespaces="uap rescap">
-  <Identity Name="Gopher64.UWP.Dev" Publisher="CN=CMake Test Cert" Version="@GOPHER64_PACKAGE_VERSION@" />
+  <Identity Name="Gopher64.UWP" Publisher="CN=CMake Test Cert" Version="@GOPHER64_PACKAGE_VERSION@" />
   <Properties>
     <DisplayName>Gopher64</DisplayName>
-    <PublisherDisplayName>Gopher64 UWP development</PublisherDisplayName>
+    <PublisherDisplayName>Gopher64 UWP</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
@@ -15,7 +15,7 @@
   <Resources><Resource Language="x-generate" /></Resources>
   <Applications>
     <Application Id="App" Executable="$targetnametoken$.exe" EntryPoint="Gopher64.App">
-      <uap:VisualElements DisplayName="Gopher64" Description="Gopher64 UWP development build"
+      <uap:VisualElements DisplayName="Gopher64" Description="Gopher64 - Nintendo 64 emulator"
                           Square150x150Logo="Assets\Square150x150Logo.png"
                           Square44x44Logo="Assets\Square44x44Logo.png" BackgroundColor="transparent">
         <uap:DefaultTile Square71x71Logo="Assets\Square71x71Logo.png"
