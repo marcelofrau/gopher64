@@ -47,7 +47,7 @@ below. Never delete history.
 
 ## Current state (2026-12-28, YODA)
 
-Netplay works between Xbox and PC, and the first public release is being prepared. Start a new session from **Session handoff - 2026-12-28** below. Performance work is paused. Use [doc 26](26-dynarec-checklist.md) for measurements and [doc 24](24-opencode-agents-and-models.md) for MAI routing.
+Netplay works between Xbox and PC, and the first public release is being prepared. Start a new session from **Release handoff - 2026-12-28** below. Performance work is paused. Use [doc 26](26-dynarec-checklist.md) for measurements and [doc 24](24-opencode-agents-and-models.md) for MAI routing.
 
 ## Earlier state (2026-12-14)
 
@@ -215,36 +215,46 @@ Ask the user which feature to investigate, then check [doc 10](10-roadmap-checkl
 ### Suggested skills
 `g64-live-probe` once the user confirms the app is running; `investigate-first` for unknown causes.
 
-## Session handoff - 2026-12-28 (YODA)
+## Release handoff - 2026-12-28 (YODA)
 
 ### Goal
-Finish the netplay test round, then publish the first release of the port.
+Publish the first public release of the Xbox/UWP port. The user considers the features ready and wants this session to manage the version and the release.
 
 ### Where we are
-- Netplay rooms work ([D-46](03-decisions.md)). User-run Xbox tests against the PC, two players, build `139f285`: Cruis'n USA through a phone relaying home Wi-Fi, and AeroGauge over real 5G by code for about 3 minutes. Both had 0 desyncs. The 5G game had about 67 ms ping and input delay 7; the user called it very good.
+- Everything is pushed: `uwp/main` (last code commit `8332910`), mesa-uwp `gopher64/dzn-xbox` at `f73a118f147`, and the tag `uwp-d46-before-pc-gfx-fix`. The fork has no GitHub release yet; `uwp-v0.0.1` and `uwp-v0.0.2` are old checkpoint tags, so do not reuse them.
+- Netplay rooms work ([D-46](03-decisions.md)). User-run Xbox to PC games, two players, build `139f285`: Cruis'n USA through a phone relaying home Wi-Fi, and AeroGauge over real 5G by code for about 3 minutes. Both had 0 desyncs.
 - The user confirmed on Xbox that 3D is fine with the new Dozen and that load state works.
-- The netplay pages were redesigned in `d32141b`. Shell preview tests pass and an in-game notice was checked on PC. **Not tested on Xbox.**
-- `ad7f6f5` copies hidden RDRAM through the GPU for savestates. PC only: 1154 us to 630 us, equal data. **Xbox gain unmeasured**; the average there was 39 ms per save.
-- Commits are local, not pushed: `uwp/main` after `8335241`, and mesa-uwp `f73a118f147`. The tag `uwp-d46-before-pc-gfx-fix` is local.
+- After that build: redesigned netplay pages, new menu/netplay/player icons, covers picked from the real file list by region, 16 README screenshots. The user saw the new look on PC and approved it. Shell preview tests pass and five corrected covers were seen downloaded on PC. **None of this was tested on Xbox.**
+- `ad7f6f5` copies hidden RDRAM through the GPU for savestates. PC: 1154 us to 630 us, equal data. **Xbox gain unmeasured**; the average there was 39 ms per save.
 
 ### Next step
-Ask the user for the result of the two-copy test on PC, then for an Xbox F5 (Release x64). Read `savestate: hidden RDRAM direct` and the save average in the Xbox log after a netplay game.
+1. Fix the stale version text. A build of `8332910` reported `d32141b`: `build.rs` sets `GIT_DESCRIBE` but does not rerun when only git HEAD changes. Netplay compares this text, so different builds can pass as equal. Keep the fix gated to UWP, rebuild twice across a commit and check `/netplay` `version` on the probe.
+2. Get the decisions below from the user, then prepare the package.
+3. Ask for one Xbox F5 (Release x64) of the release candidate, with the PC on the same commit. Read `savestate: hidden RDRAM direct` and the save average after a netplay game.
+
+### Decisions the user has not made
+1. Live probe: it is always on, has no password, and can launch games and read emulated memory from the network. Suggested: off by default in public builds.
+2. Identity: the package is `Gopher64.UWP.Dev`, publisher `CN=CMake Test Cert`, description "development build". Suggested name: `Gopher64.UWP`. A new name installs beside the old app and does not see its `LocalState`, so settle it before the first release.
+3. Version: the package says 1.2.6.x while upstream has v1.2.8. Suggested: keep 1.2.6.x, the code it is based on, and mark it as a pre-release.
+4. Nintendo marks: some icons, the background and the spinning logo show the N64 logo or text. Publishing them has some risk.
+5. GitHub default branch: still `main`, upstream's mirror. Visitors do not see the port's README until it is changed to `uwp/main`.
+
+### Release mechanics
+- Use a new `uwp-v*` tag. `v*` tags and pushes to `main` start upstream's workflow.
+- Pass `--repo marcelofrau/gopher64` to `gh`, which otherwise may pick upstream.
+- Ship the msix, cer, x64 VCLibs, licenses (including Dozen and SDL) and an install guide.
+- Create the tag or the release only after the user approves the final files and notes.
 
 ### Not tested
-Player 2 input from PC to Xbox, 3 or 4 players, Xbox to Xbox, the room list between two devices, scanning the QR code, a netplay game with the new pages.
-
-### Before a public release
-1. Decide what to do with the live probe. It is always on, has no password and can launch games and read emulated memory from the network. Suggested: off by default in public builds.
-2. Replace the development identity: package `Gopher64.UWP.Dev`, publisher `CN=CMake Test Cert`, description "development build". A new package name installs beside the old app and does not see its `LocalState`, so settle it before the first release.
-3. Choose the version. The package says 1.2.6.x while upstream has v1.2.8.
-4. Push mesa-uwp first, then `uwp/main`. Use a `uwp-v*` tag: `v*` tags start upstream's release workflow. Pass `--repo marcelofrau/gopher64` to `gh`, which otherwise may pick upstream.
-5. Ship the msix, cer, x64 VCLibs and an install guide, including the licenses of Dozen and SDL.
+New pages and icons on Xbox, a complete netplay game with the new pages, player 2 input from PC to Xbox, 3 or 4 players, Xbox to Xbox, the room list between two devices, scanning the QR code.
 
 ### Context that would be lost
 - Netplay compares the full `git describe` text, so even a documentation commit or a dirty tree makes two builds incompatible. Rebuild both sides from one commit.
-- Two test copies exist on YODA, `Gopher64.NetplayTest1` and `Gopher64.NetplayTest2`, with files in `out/netplay-pc`. Only one can accept local connections at a time, by an elevated `CheckNetIsolation LoopbackExempt -is`. Remove both copies and the exemption when testing ends.
+- Two test copies exist on YODA, `Gopher64.NetplayTest1` and `Gopher64.NetplayTest2`, with files in `out/netplay-pc`. Only copy 1 (probe 8765) can accept local connections now, by an elevated `CheckNetIsolation LoopbackExempt -is`; copy 2 cannot host. Ask the user, then remove both copies and the exemption when testing ends.
+- Those copies need new assets copied from `docs/assets/exported` into their `shell` folder; replacing the exe is not enough.
+- MRC and Mission: Impossible covers looked transparent to the user. Both files are fully opaque; the original box art is the likely reason. The user did not ask for a change.
 - `out/uwp-dozen/vulkan_dzn.dll` starts with SHA-256 `5BE5809A`.
-- The GitHub default branch is still `main`, upstream's mirror. Changing it to `uwp/main` was offered and not answered.
+- Avoid building while the user runs F5: it fails with `LNK1201`.
 
 ### Suggested skills
-`g64-live-probe` once the user confirms the app is running.
+`shipping-and-launch` for the release; `g64-live-probe` once the user confirms the app is running.
