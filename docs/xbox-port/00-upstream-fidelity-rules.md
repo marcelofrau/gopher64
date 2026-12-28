@@ -145,6 +145,8 @@ The repo must build and work the same on any machine with the workspace layout `
 
 ## Upstream-file inventory (R10 current baseline, 2026-12-19)
 
+**D-46 (YODA, 2026-12-28).** Relative to `uwp-d45-before-netplay`, without `Cargo.lock`: six upstream files, +60 / -13. `src/netplay.rs` enters the inventory with UWP-only hooks for the room socket, the wait screen and rollback statistics. The D-09 stub and its gate in `src/lib.rs` are gone, so a sync now has to compile the real netplay module on UWP. On sync, verify the `matchbox_socket` signaller trait, the `ggrs` request and event names, and that `CommandProcessor::hidden_rdram` still exists: `uwp/compat/gpu_memory_read.h` reaches that private member.
+
 **D-45 (YODA, 2026-12-27).** Five upstream files, +47 / -1 relative to `06df579`. `vi.rs` calls `src/ui/uwp/pause.rs` after pending savestates. `interface.cpp` draws the overlay last in the swapchain pass and applies the blit-only settings. `savestates.rs` keeps the current cheats on load, `retroachievements.c` exposes its client and `build.rs` compiles the achievement list. On sync, verify that order, that `GFX_INFO` gained no field that needs live handling, and that the hotkey events (user codes 1 to 3, F12, Alt+digit) still work.
 
 **D-36 (YODA).** One upstream file, +5 / -0 relative to D-35. The offline UWP limiter delegates to `src/ui/uwp/time.rs`. On sync, verify that the first field enters the limiter, host toggles reset its deadline, and rollback bypasses it.
@@ -157,10 +159,10 @@ Every file below differs from `main`. Counts are insertions/deletions from `git 
 |---|---|---:|
 | `.cargo/config.toml` | UWP compiler target (D-05, D-14) | 10 / 0 |
 | `.gitignore` | Generated output and local `.env` exclusions (D-02, D-29) | 7 / 0 |
-| `Cargo.toml` | UWP dependency tables (D-05, D-09, D-11, D-15) | 30 / 9 |
+| `Cargo.toml` | UWP dependency tables (D-05, D-09, D-11, D-15, D-46) | 43 / 9 |
 | `README.md` | Port section and screenshots (not gated, documentation only) | 13 / 0 |
 | `build.rs` | UWP native build, Dozen, XAudio2, VI allocation and frame timing wrappers, pause menu achievements (D-02, D-07, D-08, D-14, D-32, D-33, D-45) | 117 / 14 |
-| `parallel-rdp/interface.cpp` | Dozen, scanout, OSD, probes, inactive renderer guard, Vulkan timing scopes, RDRAM command copy and pause menu overlay (D-02, D-04, D-07, D-12, D-18, D-30, D-45) | 367 / 2 |
+| `parallel-rdp/interface.cpp` | Dozen, scanout, OSD, probes, inactive renderer guard, Vulkan timing scopes, RDRAM command copy, pause menu overlay and savestate copy (D-02, D-04, D-07, D-12, D-18, D-30, D-45, D-46) | 381 / 2 |
 | `parallel-rdp/interface.hpp` | UWP scanout API (D-07) | 4 / 0 |
 | `parallel-rdp/wsi_platform.cpp` | CoreWindow WSI and SDL input timing (D-07, D-18, D-33) | 53 / 1 |
 | `src/device.rs` | UWP run/resume, TLB mirror initialization and ROM-error handling; non-gated exception below (D-07, D-10, D-14, D-30) | 231 / 33 |
@@ -173,15 +175,16 @@ Every file below differs from `main`. Counts are insertions/deletions from `git 
 | `src/device/rsp_interface.rs` | UWP timing, IMEM notifications and checked single-row DMEM transfers (D-21, D-22, D-29, D-31) | 35 / 0 |
 | `src/device/tlb.rs` | Mirror TLB map and unmap operations (D-30) | 15 / 0 |
 | `src/device/vi.rs` | UWP pacing, VI counter, 0c timing scope, offline field deadlines and pause menu (D-07, D-21, D-36, D-45) | 22 / 0 |
-| `src/lib.rs` | UWP entry/netplay gating (D-02, D-09) | 20 / 1 |
+| `src/lib.rs` | UWP entry gating (D-02) | 13 / 1 |
+| `src/netplay.rs` | Room socket, wait screen and rollback statistics (D-46) | 27 / 0 |
 | `src/retroachievements.rs` | Discord gating (D-09) | 19 / 0 |
 | `retroachievements/retroachievements.c` | Client accessor for the pause menu (D-45) | 5 / 0 |
 | `src/savestates.rs` | In-RAM menu Resume, cheats kept on load (D-14, D-45) | 27 / 0 |
-| `src/ui.rs` | UWP platform, dirs, audio handle and desktop-only oracle test hook (D-04, D-08, D-10, D-11, D-22, D-29) | 27 / 2 |
+| `src/ui.rs` | UWP platform, dirs, audio handle and desktop-only test hooks (D-04, D-08, D-10, D-11, D-22, D-29, D-46) | 31 / 2 |
 | `src/ui/audio.rs` | XAudio2 shim selection (D-08) | 32 / 24 |
 | `src/ui/config.rs` | UWP scaling filter and write errors (D-02, D-10) | 43 / 5 |
 | `src/ui/input.rs` | Gamepad delegates and remote input (D-04, D-42) | 15 / 0 |
-| `src/ui/video.rs` | UWP window, diagnostics, scanout filter and desktop headless test seam (D-02, D-07, D-09, D-14, D-30) | 68 / 7 |
+| `src/ui/video.rs` | UWP window, diagnostics, scanout filter and desktop headless test seam (D-02, D-07, D-09, D-14, D-30) | 64 / 7 |
 
 **D-31 working tree measurement (YODA, 2026-12-19).** Against local `main`, the complete workspace including pre-existing changes has 25 upstream-owned files, +1,238 / -103. This increment adds 15 lines in `events.rs` and 18 in `rsp_interface.rs`, with no deletions. The UWP and desktop test hooks delegate to `src/ui/uwp/dynarec/scheduling.rs`. On sync, check every writer of the event array and verify that RDP checks precede copies and that the DMA register and timing tail remains shared.
 

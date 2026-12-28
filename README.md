@@ -11,7 +11,7 @@ Gopher64 is a cross-platform N64 emulator. Some notable features:
 
 ## xbox / uwp port (this fork)
 
-This fork adds an experimental port for Xbox Series consoles in Dev Mode, with an interface made for the gamepad. It is not affiliated with the upstream project: please do not report problems with the port to upstream. The downloads below are upstream's and do not include it. Netplay is not available in the port yet. See the [port documentation](docs/xbox-port/README.md).
+This fork adds an experimental port for Xbox Series consoles in Dev Mode, with an interface made for the gamepad. It is not affiliated with the upstream project: please do not report problems with the port to upstream. The downloads below are upstream's and do not include it. Netplay in the port uses its own rooms, on the local network or by code, and works only between copies of the port. See the [port documentation](docs/xbox-port/README.md).
 
 | | |
 |---|---|

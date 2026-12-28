@@ -199,6 +199,9 @@ original two-mode criterion passed. Intel and Xbox validation remain separate.
 - [ ] Signed release zip (msix + cer + VCLibs + Install.ps1 + README)
 - [ ] Compatibility table (top 30 games) in the release README
 - [ ] RetroAchievements (rustls + webpki-roots; `internetClient`) — if Q-05/Q-10 are green
+- [x] Netplay rooms on the local network and by code (D-46: Xbox and PC over 5G, two players)
+- [ ] Netplay with 3 or 4 players, and Xbox to Xbox
+- [ ] Decide the live probe for public builds: it has no password and is always on
 - [ ] In-game pause menu (D-45: implemented, builds and passes offline tests; Xbox run pending)
 - [ ] Consider presenting option B (external images → D3D12) for HDR / pacing
 - [ ] Upstream contributions: `netplay`/`discord` Cargo features, generic Mesa fixes, SDL3-uwp WASAPI fix

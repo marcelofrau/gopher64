@@ -1,6 +1,6 @@
 # 25 — Netplay on UWP / Xbox (Post-Stabilization Plan)
 
-> **Status:** Deferred until after the current stabilization release.
+> **Status:** Implemented in another way, see [D-46](03-decisions.md). This plan is kept as history: the official lobby server it describes is not used.
 > **Date:** 2026-12-05 (investigated on `YODA`)
 > **Related decision:** [D-09](03-decisions.md#d-09) (netplay currently gated out on UWP via `src/ui/uwp/netplay_stub.rs`)
 

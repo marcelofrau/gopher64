@@ -77,7 +77,7 @@ flowchart LR
 | 22 | [Dozen storage investigation](22-dozen-storage-investigation.md) | Xbox capability evidence, reference comparison and incremental plan |
 | 23 | [Xbox visual distortion plan](23-xbox-visual-distortion-plan.md) | Step-by-step plan, tools and fixes for the deterministic Xbox scanline distortion |
 | 24 | [OpenCode agents and models](24-opencode-agents-and-models.md) | MAI models and reasoning levels by subagent, plus the per-step routine |
-| 25 | [Netplay plan (post-stabilization)](25-netplay-plan.md) | Upstream netplay architecture, UWP/WebRTC risks (`NETPLAY_ID`, `webrtc 0.21`), and phased enablement plan |
+| 25 | [Netplay plan (historical)](25-netplay-plan.md) | Replaced by D-46. Upstream netplay architecture, UWP/WebRTC risks (`NETPLAY_ID`, `webrtc 0.21`), and phased enablement plan |
 | 26 | [x86_64 Dynarec / JIT design](26-dynarec-plan.md) and [implementation checklist](26-dynarec-checklist.md) | Platform proof, interpreter parity, optimization gates, hardware QA and a prompt for the next session |
 
 ---

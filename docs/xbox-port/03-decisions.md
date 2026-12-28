@@ -569,3 +569,19 @@ Tapping View used to leave the emulator, keep an in-RAM snapshot and rebuild the
 **Hardcore.** Upstream forbids pausing in RetroAchievements hardcore mode. View shows a warning and a second press within four seconds leaves the game.
 
 **First run.** With no ROM folder and no `shell-welcome.txt`, the shell shows a guide for ROM folders, picture options and controls. Settings > Library & System opens it again.
+
+## D-46 - Netplay rooms without a server of ours (2026-12-28, YODA)
+
+Supersedes the netplay part of D-09. The port runs upstream's `src/netplay.rs`, `ggrs` and an unmodified `matchbox_socket`. Only the way players find each other is ours, in `src/ui/uwp/netplay/`. Nothing is hosted by us and upstream's netplay server is not used.
+
+**Finding a room.** The host shows an 8-character code. On a local network the room is announced by UDP broadcast on port 45063, on every network of the device, and the host listens on the first free TCP port from 45064 to 45071. Over the internet, eight public Nostr relays carry the first messages, encrypted with the room code, and STUN (two Google servers and Cloudflare) finds the public addresses. The game itself goes directly between the players. There is no TURN and no port mapping, so two strict networks may fail to connect.
+
+**Rules.** Two to four players, one per device. The host approves each player. Everyone needs the same app version, which is the `git describe` text, and the same ROM content. The game cannot be paused; View twice leaves.
+
+**Input delay.** Automatic from the measured ping, or chosen by the host.
+
+**Savestate cost.** Rollback saves often, and on Xbox one save took 39 ms because the CPU read hidden RDRAM directly. `uwp/compat/gpu_memory_read.h` times that read against a GPU copy in the first saves, compares the data, uses the faster one and compares again at save 60. On PC it chose the GPU copy with equal data. The Xbox gain is not measured.
+
+**Interface.** `uwp/shell/netplay_page.cpp` keeps its own focus order, because ImGui's directional search skipped rows and jumped to the sidebar. The sidebar is reachable only with Left. A join request is a dialog that ignores input for its first 500 ms. `uwp/shell/pad_glyphs.h` draws `{A}`, `{View}` and similar marks in a text as controller glyphs; `uwp/compat/notice_text.h` does it for View in in-game notices.
+
+**Related fixes.** The app stack is 8 MB (`StackReserveSize`), because loading a savestate overflowed 1 MB. The barriers trimmed for Xbox in Dozen `533a26e1dd8` corrupted 3D on NVIDIA, so PC sets `DZN_DEBUG=legacycaps,fullbarriers` (Dozen `f73a118f147`) and Xbox keeps the trimmed ones.

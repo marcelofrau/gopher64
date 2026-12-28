@@ -45,9 +45,9 @@ entries older than the two most recent working days into `handoff-archive/`. Mov
 replace absolute paths with relative descriptions. Then update **Current state** and **History**
 below. Never delete history.
 
-## Current state (2026-12-27, YODA)
+## Current state (2026-12-28, YODA)
 
-Performance work is paused. Start a new session from **Session handoff - 2026-12-27** below. Use [doc 26](26-dynarec-checklist.md) for measurements and [doc 24](24-opencode-agents-and-models.md) for MAI routing.
+Netplay works between Xbox and PC, and the first public release is being prepared. Start a new session from **Session handoff - 2026-12-28** below. Performance work is paused. Use [doc 26](26-dynarec-checklist.md) for measurements and [doc 24](24-opencode-agents-and-models.md) for MAI routing.
 
 ## Earlier state (2026-12-14)
 
@@ -214,3 +214,37 @@ Ask the user which feature to investigate, then check [doc 10](10-roadmap-checkl
 
 ### Suggested skills
 `g64-live-probe` once the user confirms the app is running; `investigate-first` for unknown causes.
+
+## Session handoff - 2026-12-28 (YODA)
+
+### Goal
+Finish the netplay test round, then publish the first release of the port.
+
+### Where we are
+- Netplay rooms work ([D-46](03-decisions.md)). User-run Xbox tests against the PC, two players, build `139f285`: Cruis'n USA through a phone relaying home Wi-Fi, and AeroGauge over real 5G by code for about 3 minutes. Both had 0 desyncs. The 5G game had about 67 ms ping and input delay 7; the user called it very good.
+- The user confirmed on Xbox that 3D is fine with the new Dozen and that load state works.
+- The netplay pages were redesigned in `d32141b`. Shell preview tests pass and an in-game notice was checked on PC. **Not tested on Xbox.**
+- `ad7f6f5` copies hidden RDRAM through the GPU for savestates. PC only: 1154 us to 630 us, equal data. **Xbox gain unmeasured**; the average there was 39 ms per save.
+- Commits are local, not pushed: `uwp/main` after `8335241`, and mesa-uwp `f73a118f147`. The tag `uwp-d46-before-pc-gfx-fix` is local.
+
+### Next step
+Ask the user for the result of the two-copy test on PC, then for an Xbox F5 (Release x64). Read `savestate: hidden RDRAM direct` and the save average in the Xbox log after a netplay game.
+
+### Not tested
+Player 2 input from PC to Xbox, 3 or 4 players, Xbox to Xbox, the room list between two devices, scanning the QR code, a netplay game with the new pages.
+
+### Before a public release
+1. Decide what to do with the live probe. It is always on, has no password and can launch games and read emulated memory from the network. Suggested: off by default in public builds.
+2. Replace the development identity: package `Gopher64.UWP.Dev`, publisher `CN=CMake Test Cert`, description "development build". A new package name installs beside the old app and does not see its `LocalState`, so settle it before the first release.
+3. Choose the version. The package says 1.2.6.x while upstream has v1.2.8.
+4. Push mesa-uwp first, then `uwp/main`. Use a `uwp-v*` tag: `v*` tags start upstream's release workflow. Pass `--repo marcelofrau/gopher64` to `gh`, which otherwise may pick upstream.
+5. Ship the msix, cer, x64 VCLibs and an install guide, including the licenses of Dozen and SDL.
+
+### Context that would be lost
+- Netplay compares the full `git describe` text, so even a documentation commit or a dirty tree makes two builds incompatible. Rebuild both sides from one commit.
+- Two test copies exist on YODA, `Gopher64.NetplayTest1` and `Gopher64.NetplayTest2`, with files in `out/netplay-pc`. Only one can accept local connections at a time, by an elevated `CheckNetIsolation LoopbackExempt -is`. Remove both copies and the exemption when testing ends.
+- `out/uwp-dozen/vulkan_dzn.dll` starts with SHA-256 `5BE5809A`.
+- The GitHub default branch is still `main`, upstream's mirror. Changing it to `uwp/main` was offered and not answered.
+
+### Suggested skills
+`g64-live-probe` once the user confirms the app is running.
