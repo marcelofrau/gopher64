@@ -3258,6 +3258,22 @@ void Shell::draw_welcome(bool busy) {
     }
 }
 
+namespace {
+std::string normalize_browser_path(std::string path) {
+    std::replace(path.begin(), path.end(), '/', '\\');
+    while (path.size() > 3 && path.back() == '\\') path.pop_back();
+    if (path.size() == 2 && path[1] == ':') path.push_back('\\');
+    for (char& ch : path) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return path;
+}
+
+bool same_browser_path(const std::string& a, const std::string& b) {
+    return !a.empty() && !b.empty() && normalize_browser_path(a) == normalize_browser_path(b);
+}
+}  // namespace
+
 void Shell::open_browser(BrowserMode mode) {
     browser_mode_ = mode;
     page_ = Page::Browser;
@@ -3268,10 +3284,35 @@ void Shell::open_browser(BrowserMode mode) {
     browse_to(last);
 }
 
-void Shell::browse_to(const std::string& folder) {
+void Shell::browse_to(const std::string& folder, const std::string& focus_path) {
     browser_rows_.clear();
     page_focus_pending_ = true;
+    browser_focus_pending_ = true;
+    browser_focus_index_ = 0;
+    browser_scroll_ = BrowserScroll::Top;
     using Kind = BrowserRow::Kind;
+    auto select_initial_focus = [&]() {
+        if (!focus_path.empty()) {
+            for (size_t i = 0; i < browser_rows_.size(); ++i) {
+                if (same_browser_path(browser_rows_[i].path, focus_path)) {
+                    browser_focus_index_ = i;
+                    browser_scroll_ = BrowserScroll::Center;
+                    return;
+                }
+            }
+        }
+        if (browser_mode_ == BrowserMode::AddFolder && !browser_dir_.empty()) {
+            for (size_t i = 0; i < browser_rows_.size(); ++i) {
+                if (browser_rows_[i].kind == Kind::AddFolder) {
+                    browser_focus_index_ = i;
+                    browser_scroll_ = BrowserScroll::Top;
+                    return;
+                }
+            }
+        }
+        browser_focus_index_ = 0;
+        browser_scroll_ = BrowserScroll::Top;
+    };
     if (!folder.empty()) {
         bool ok = false;
         const BrowseFilter filter = browser_mode_ == BrowserMode::PickCover    ? BrowseFilter::Images
@@ -3293,6 +3334,7 @@ void Shell::browse_to(const std::string& folder) {
                 else if (entry.kind == DirEntry::Kind::Rom) kind = is_archive(entry.path) ? Kind::Archive : Kind::Rom;
                 browser_rows_.push_back({kind, entry.name, entry.path});
             }
+            select_initial_focus();
             const wchar_t* state_name =
                 browser_mode_ == BrowserMode::PickCover ? L"shell-cover-browser.txt" : L"shell-browser.txt";
             std::ofstream(options_.local_root / state_name, std::ios::trunc) << folder;
@@ -3308,6 +3350,7 @@ void Shell::browse_to(const std::string& folder) {
     if (browser_mode_ != BrowserMode::PickGbRom && browser_mode_ != BrowserMode::PickGbSave) {
         browser_rows_.push_back({Kind::Picker, "Windows file picker...", ""});
     }
+    select_initial_focus();
 }
 
 Action Shell::draw_browser(bool busy) {
@@ -3338,22 +3381,33 @@ Action Shell::draw_browser(bool busy) {
     ImGui::SetCursorScreenPos(at(480, 305));
     ImGui::BeginChild("##browser", ImVec2(1266 * scale_, 495 * scale_), ImGuiChildFlags_NavFlattened,
                       ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+    if (browser_scroll_ == BrowserScroll::Top) {
+        ImGui::SetScrollY(0.0f);
+    }
     ImDrawList* list = ImGui::GetWindowDrawList();
     int chosen = -1;
+    const size_t target_focus = browser_rows_.empty() ? 0 : std::min(browser_focus_index_, browser_rows_.size() - 1);
     for (size_t i = 0; i < browser_rows_.size(); ++i) {
         const BrowserRow& row = browser_rows_[i];
         ImGui::PushID(static_cast<int>(i));
         const bool pressed = ImGui::InvisibleButton("##entry", ImVec2(1230 * scale_, 68 * scale_), kNav);
         ImGui::PopID();
-        if (page_focus_pending_ && i == 0) {
+        if ((browser_focus_pending_ || page_focus_pending_) && i == target_focus) {
             focus_last_item();
+            if (browser_scroll_ == BrowserScroll::Top) ImGui::SetScrollY(0.0f);
+            else if (browser_scroll_ == BrowserScroll::Center) ImGui::SetScrollHereY(0.5f);
+            browser_focus_pending_ = false;
             page_focus_pending_ = false;
+            browser_scroll_ = BrowserScroll::None;
         }
         const bool focused = ImGui::IsItemFocused() || ImGui::IsItemHovered();
         const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
         if (focused) {
-            list->AddRectFilled(min, max, rgba(255, 152, 0, 0.18f), 10.0f * scale_);
+            list->AddRectFilled(min, max, rgba(255, 152, 0, row.kind == Kind::AddFolder ? 0.24f : 0.18f), 10.0f * scale_);
             list->AddRect(min, max, rgba(255, 152, 0, 1.0f), 10.0f * scale_, 0, 3.0f * scale_);
+        } else if (row.kind == Kind::AddFolder) {
+            list->AddRectFilled(min, max, rgba(232, 32, 24, 0.08f), 10.0f * scale_);
+            list->AddRect(min, max, rgba(232, 32, 24, 0.35f), 10.0f * scale_, 0, 2.0f * scale_);
         }
         static const char* const kIcon[] = {"go-up", "folder-games", "home", "drive", "folder", "rom", "archive", "rom", "rom", "computer"};
         const Texture& icon = tela_[kIcon[static_cast<int>(row.kind)]];
@@ -3365,6 +3419,12 @@ Action Shell::draw_browser(bool busy) {
         const bool action_row = row.kind == Kind::AddFolder || row.kind == Kind::Picker;
         list->AddText(ui_font_, 32.0f * scale_, ImVec2(min.x + 88 * scale_, min.y + 15 * scale_),
                       action_row ? rgba(232, 32, 24, 1.0f) : kInk, row.name.c_str());
+        if (row.kind == Kind::AddFolder) {
+            const float badge_h = 28.0f * scale_;
+            const float badge_w = pad_btn_width(badge_h, PadBtn::X);
+            draw_pad_btn(list, font_, ImVec2(max.x - badge_w - 22 * scale_, min.y + (max.y - min.y - badge_h) * 0.5f),
+                         badge_h, PadBtn::X, 1.0f);
+        }
         if (pressed && !busy) chosen = static_cast<int>(i);
     }
     const size_t min_header_rows = browser_mode_ == BrowserMode::AddFolder ? 2 : 1;
@@ -3385,8 +3445,23 @@ Action Shell::draw_browser(bool busy) {
                       "No drive could be listed. On a PC, allow Gopher64 in Settings > Privacy & security > File system.",
                       nullptr, 1220.0f * scale_);
     }
-    draw_hint_bar(draw, font_, at(500, 844), scale_, 1.0f,
-                  {{PadBtn::A, "Open"}, {PadBtn::B, "Up / Back"}});
+    const bool can_quick_add = browser_mode_ == BrowserMode::AddFolder && !browser_dir_.empty();
+    if (can_quick_add) {
+        draw_hint_bar(draw, font_, at(500, 844), scale_, 1.0f,
+                      {{PadBtn::A, "Open"}, {PadBtn::X, "Add this folder"}, {PadBtn::B, "Up / Back"}});
+    } else {
+        draw_hint_bar(draw, font_, at(500, 844), scale_, 1.0f,
+                      {{PadBtn::A, "Open"}, {PadBtn::B, "Up / Back"}});
+    }
+
+    auto add_folder_and_close = [&](const std::string& path) {
+        sfx_.play(Sfx::Confirm);
+        suppress_move_sfx_ = true;
+        library_.add_folder(path);
+        notice_ = "Added " + path + " to the library.";
+        page_ = welcome_active_ ? Page::Welcome : Page::Games;
+        (welcome_active_ ? page_focus_pending_ : focus_pending_) = true;
+    };
 
     Action action = Action::None;
     if (chosen >= 0) {
@@ -3395,16 +3470,13 @@ Action Shell::draw_browser(bool busy) {
         switch (row.kind) {
         case Kind::Parent: {
             sfx_.play(Sfx::Back);
-            const std::filesystem::path path = widen(browser_dir_);
-            browse_to(path == path.root_path() ? std::string() : narrow(path.parent_path().wstring()));
+            const std::string previous_dir = browser_dir_;
+            const std::filesystem::path path = widen(previous_dir);
+            browse_to(path == path.root_path() ? std::string() : narrow(path.parent_path().wstring()), previous_dir);
             break;
         }
         case Kind::AddFolder:
-            sfx_.play(Sfx::Confirm);
-            library_.add_folder(row.path);
-            notice_ = "Added " + row.path + " to the library.";
-            page_ = welcome_active_ ? Page::Welcome : Page::Games;
-            (welcome_active_ ? page_focus_pending_ : focus_pending_) = true;
+            add_folder_and_close(row.path);
             break;
         case Kind::Home:
         case Kind::Drive:
@@ -3450,6 +3522,8 @@ Action Shell::draw_browser(bool busy) {
             action = browser_mode_ == BrowserMode::PickCover ? Action::PickCover : Action::OpenRom;
             break;
         }
+    } else if (!busy && can_quick_add && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) {
+        add_folder_and_close(browser_dir_);
     } else if (!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
         sfx_.play(Sfx::Back);
         suppress_move_sfx_ = true;
@@ -3468,8 +3542,9 @@ Action Shell::draw_browser(bool busy) {
                 focus_pending_ = true;
             }
         } else {
-            const std::filesystem::path path = widen(browser_dir_);
-            browse_to(path == path.root_path() ? std::string() : narrow(path.parent_path().wstring()));
+            const std::string previous_dir = browser_dir_;
+            const std::filesystem::path path = widen(previous_dir);
+            browse_to(path == path.root_path() ? std::string() : narrow(path.parent_path().wstring()), previous_dir);
         }
     }
     return action;

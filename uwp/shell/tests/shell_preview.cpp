@@ -474,8 +474,7 @@ int main(int argc, char** argv) {
         capture("1-start");
         press_key(ImGuiKey_GamepadFaceDown);
         capture("2-games");
-        press_key(ImGuiKey_GamepadFaceDown);  // browser, opened on the fake ROM folder
-        press_key(ImGuiKey_GamepadDpadDown);
+        press_key(ImGuiKey_GamepadFaceDown);  // browser, opened on the fake ROM folder (AddFolder already focused)
         press_key(ImGuiKey_GamepadFaceDown);  // add this folder
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         run(250);  // let the toast fade
@@ -710,6 +709,96 @@ int main(int argc, char** argv) {
         press_key(a);
         press_key(ImGuiKey_GamepadFaceUp);
         capture("9-code");
+    }
+    ImGui::DestroyContext();
+
+    // Folder browser UX: entering a subfolder scrolls to top & highlights AddFolder;
+    // going up restores the subfolder focus; pressing X adds the folder and closes the browser.
+    ImGui::CreateContext();
+    ImGuiIO& b_io = ImGui::GetIO();
+    b_io.DisplaySize = ImVec2(kW, kH);
+    b_io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    b_io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_HasGamepad;
+    b_io.IniFilename = nullptr;
+    b_io.DeltaTime = 1.0f / 60.0f;
+    {
+        const auto root_test = std::filesystem::u8path(argv[3]).parent_path() / L"browser-ux-test";
+        const auto local = root_test / L"local";
+        const auto tree = root_test / L"tree";
+        std::filesystem::remove_all(root_test);
+        std::filesystem::create_directories(local);
+        for (int i = 0; i < 12; ++i) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "dir-%02d", i);
+            std::filesystem::create_directories(tree / name);
+        }
+        const auto target_sub = tree / L"dir-09";
+        std::filesystem::create_directories(target_sub / L"nested");
+        if (FILE* state = _wfopen((local / L"shell-browser.txt").c_str(), L"wb")) {
+            const std::string folder = tree.u8string();
+            std::fwrite(folder.data(), 1, folder.size(), state);
+            std::fclose(state);
+        }
+        if (FILE* welcome = _wfopen((local / L"shell-welcome.txt").c_str(), L"wb")) {
+            std::fputs("done", welcome);
+            std::fclose(welcome);
+        }
+        g64shell::ShellOptions options;
+        options.assets_root = std::filesystem::u8path(argv[2]);
+        options.local_root = local;
+        options.enable_network = false;
+        options.intro = false;
+        g64shell::Shell shell(nullptr, options);
+        auto run = [&](int frames) {
+            for (int i = 0; i < frames; ++i) {
+                fake_ticks += 16;
+                ImGui::NewFrame();
+                shell.frame("", false);
+                ImGui::Render();
+                update_textures();
+            }
+        };
+        auto press_key = [&](ImGuiKey key) {
+            b_io.AddKeyEvent(key, true);
+            run(2);
+            b_io.AddKeyEvent(key, false);
+            run(3);
+        };
+        auto expect_ok = [&](bool ok, const char* what) {
+            if (!ok) {
+                std::fprintf(stderr, "FAIL: browser-ux: %s\n", what);
+                ++failures;
+            }
+        };
+        run(5);
+        // Open Browse from sidebar (Games is empty so sidebar Browse is the first/active item on Left).
+        press_key(ImGuiKey_GamepadDpadLeft);
+        press_key(ImGuiKey_GamepadFaceDown);  // Browse
+        const ImGuiID add_id_in_tree = ImGui::GetCurrentContext()->NavId;
+        // Move down to dir-09 (row 1 is AddFolder, rows 2..13 are dir-00..dir-11, so 10 presses Down -> row 11 = dir-09).
+        for (int i = 0; i < 10; ++i) press_key(ImGuiKey_GamepadDpadDown);
+        const ImGuiID dir09_id = ImGui::GetCurrentContext()->NavId;
+        expect_ok(dir09_id != add_id_in_tree, "moved focus down to dir-09");
+        // Enter dir-09: focus should jump back to AddFolder (row 1) and scroll should reset to top (0).
+        press_key(ImGuiKey_GamepadFaceDown);
+        const ImGuiID nav_after_enter = ImGui::GetCurrentContext()->NavId;
+        expect_ok(nav_after_enter == add_id_in_tree, "entering subfolder focuses AddFolder at top");
+        ImGuiWindow* browser_child = ImGui::FindWindowByName("##shell/##browser");
+        if (browser_child) expect_ok(browser_child->Scroll.y <= 1.0f, "entering subfolder scrolls to top");
+        // Press B to ascend back to tree: focus should remember dir-09!
+        press_key(ImGuiKey_GamepadFaceRight);
+        const ImGuiID nav_after_up = ImGui::GetCurrentContext()->NavId;
+        expect_ok(nav_after_up == dir09_id, "ascending remembers previous subfolder position");
+        // Re-enter dir-09, move down off AddFolder, then press X to quick-add current folder & close browser.
+        press_key(ImGuiKey_GamepadFaceDown);
+        press_key(ImGuiKey_GamepadDpadDown);  // focus nested subfolder
+        press_key(ImGuiKey_GamepadFaceLeft);  // X: add dir-09 immediately & close browser
+        run(5);
+        const auto folders = shell.library().folders();
+        expect_ok(folders.size() == 1 && folders[0].find("dir-09") != std::string::npos, "X adds current folder");
+        expect_ok(ImGui::FindWindowByName("##shell/##browser") == nullptr ||
+                      !ImGui::FindWindowByName("##shell/##browser")->WasActive,
+                  "X closes the browser");
     }
     ImGui::DestroyContext();
     return failures ? 1 : 0;

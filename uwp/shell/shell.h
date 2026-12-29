@@ -141,7 +141,7 @@ private:
     void finish_welcome();
     void draw_welcome(bool busy);
     void open_browser(BrowserMode mode);
-    void browse_to(const std::string& folder);
+    void browse_to(const std::string& folder, const std::string& focus_path = {});
     Action draw_browser(bool busy);
     void draw_options(const OptionRow* rows, size_t count, bool busy, bool show_fps_row = false);
     void draw_settings_page(bool busy);
@@ -183,7 +183,11 @@ private:
     int transfer_pak_player_ = 0;                             // 0..3 when browsing for GB ROM / Save
     std::string notice_;  // shell-side status line (folder added, setting failed...)
     BrowserMode browser_mode_ = BrowserMode::AddFolder;
+    enum class BrowserScroll { None, Top, Center };
     bool browser_ok_ = true;
+    size_t browser_focus_index_ = 0;
+    bool browser_focus_pending_ = false;
+    BrowserScroll browser_scroll_ = BrowserScroll::None;
     bool page_focus_pending_ = false;  // focus the first row of the page just opened
     int menu_focus_ = 0;               // last focused sidebar item
     bool menu_focus_pending_ = false;  // Left from the first grid column returns to it

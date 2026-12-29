@@ -113,7 +113,8 @@ Download the latest **`gopher64-uwp_<version>_x64.zip`** from [**Releases**](htt
 |---|---|
 | **Left Stick / D-Pad** | Navigate library, menus, and settings |
 | **A** | Select / Launch game |
-| **B** | Back / Cancel |
+| **B** | Back / Cancel / Parent folder |
+| **X** *(Folder Browser)* | Add the current folder to the library and close the browser |
 | **Right Stick** | Scroll long game descriptions |
 
 ### In-Game
