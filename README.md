@@ -17,6 +17,7 @@
 </p>
 
 <p align="center">
+  <a href="#trailer">Trailer</a> ·
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#installation">Installation</a> ·
@@ -49,6 +50,20 @@ It pairs Gopher64's accurate N64 core and **paraLLEl-RDP** renderer with a custo
 - **Rollback Netplay (2–4 Players):** Host or join rooms on your local network or over the internet with short room codes and scannable QR invitations.
 - **RetroAchievements:** Sign in directly from the shell to track trophies and earn achievements (softcore & hardcore).
 - **ROM Formats:** `.z64`, `.v64`, `.n64`, `.zip`, and `.7z`. Save and savestate files stay compatible with desktop Gopher64.
+
+---
+
+## Trailer
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=n8LKogU7Wpc">
+    <img src="https://img.youtube.com/vi/n8LKogU7Wpc/maxresdefault.jpg" alt="Watch the Gopher64 UWP Trailer on YouTube" width="720"/>
+  </a>
+  <br/>
+  <a href="https://www.youtube.com/watch?v=n8LKogU7Wpc">
+    <img alt="Watch Trailer on YouTube" src="https://img.shields.io/badge/Watch%20Trailer-YouTube-FF0000?style=for-the-badge&logo=youtube&logoColor=white"/>
+  </a>
+</p>
 
 ---
 

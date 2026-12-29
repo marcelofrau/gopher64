@@ -4,6 +4,16 @@ First public release of the **Gopher64** Nintendo 64 emulator port for **Xbox Se
 
 > **Independent Xbox/UWP fork:** This port is not affiliated with upstream Gopher64. Please report Xbox/UWP issues on [marcelofrau/gopher64](https://github.com/marcelofrau/gopher64/issues) — do not report port issues upstream.
 
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=n8LKogU7Wpc">
+    <img src="https://img.youtube.com/vi/n8LKogU7Wpc/maxresdefault.jpg" alt="Watch the Gopher64 UWP Trailer on YouTube" width="720"/>
+  </a>
+  <br/>
+  <a href="https://www.youtube.com/watch?v=n8LKogU7Wpc">
+    <img alt="Watch Trailer on YouTube" src="https://img.shields.io/badge/Watch%20Trailer-YouTube-FF0000?style=for-the-badge&logo=youtube&logoColor=white"/>
+  </a>
+</p>
+
 | | |
 |---|---|
 | ![Game Library](https://raw.githubusercontent.com/marcelofrau/gopher64/uwp-v1.2.6.925/docs/assets/screenshots/library.png)<br>**Game Library** | ![Pause Menu](https://raw.githubusercontent.com/marcelofrau/gopher64/uwp-v1.2.6.925/docs/assets/screenshots/pause-menu.png)<br>**In-Game Pause Menu** |
