@@ -70,6 +70,7 @@
     <ClCompile Include="host\dozen_probe.cpp" />
     <ClCompile Include="host\host_log.cpp" />
     <ClCompile Include="host\probe_server.cpp" />
+    <ClCompile Include="host\protocol.cpp" />
     <ClCompile Include="host\remote_control.cpp" />
     <ClCompile Include="shell\library.cpp" />
     <ClCompile Include="shell\logo3d.cpp" />

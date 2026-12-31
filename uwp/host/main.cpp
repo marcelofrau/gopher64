@@ -16,9 +16,11 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 
 #include "host_log.h"
 #include "probe_server.h"
+#include "protocol.h"
 #include "remote_control.h"
 #include "../shell/netplay_abi.h"
 #include "../shell/pause_menu.h"
@@ -71,6 +73,62 @@ std::string utf8(const std::wstring& text) {
                              result.data(), size, nullptr, nullptr)) return {};
     return result;
 }
+
+std::string get_env_utf8(const wchar_t* name) {
+    const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
+    if (size <= 1) return {};
+    std::wstring buf(size, L'\0');
+    const DWORD written = GetEnvironmentVariableW(name, buf.data(), size);
+    if (!written || written >= size) return {};
+    buf.resize(written);
+    return utf8(buf);
+}
+
+struct WarmProtocolState {
+    std::mutex mutex;
+    bool pending = false;
+    std::string rom_path;
+    bool saw_cmd = false;
+    bool saw_launch_on_exit = false;
+    std::string launch_on_exit;
+};
+
+struct StageTask {
+    std::mutex mutex;
+    bool active = false;
+    bool done = false;
+    std::string staged;
+    std::string error;
+    std::thread worker;
+
+    void start(const std::filesystem::path& root, std::string source) {
+        join();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            active = true;
+            done = false;
+            staged.clear();
+            error.clear();
+        }
+        worker = std::thread([this, root, source = std::move(source)]() {
+            std::string err;
+            std::string out = g64shell::stage_rom(root, source, err);
+            std::lock_guard<std::mutex> lock(mutex);
+            staged = std::move(out);
+            error = std::move(err);
+            done = true;
+        });
+    }
+
+    void join() {
+        if (worker.joinable()) worker.join();
+        std::lock_guard<std::mutex> lock(mutex);
+        active = false;
+        done = false;
+    }
+
+    ~StageTask() { join(); }
+};
 
 struct PickerState {
     std::mutex mutex;
@@ -310,43 +368,122 @@ int main(int, char**) {
         return 1;
     }
 
-    std::string rom;
-    const auto config_path = root_path / L"autoboot.txt";
-    std::ifstream config(config_path, std::ios::binary);
-    const bool config_open = config.is_open();
-    if (config) {
-        std::getline(config, rom);
-        if (!rom.empty() && rom.back() == '\r') rom.pop_back();
-        if (rom.compare(0, 3, "\xef\xbb\xbf") == 0) rom.erase(0, 3);
-        config.close();
-    }
+    // Consume cold-start URI protocol activation captured by SDL_WinRTApp::OnAppActivated.
+    std::string protocol_rom;
+    std::string launch_on_exit;
     std::string status;
-    std::error_code config_error;
-    const bool config_exists = std::filesystem::exists(config_path, config_error);
-    if (config_error) status = "Cannot check autoboot.txt: " + config_error.message();
-    else if (config_exists && !config_open) status = "Cannot open autoboot.txt.";
-    else if (config_open && rom.empty()) status = "autoboot.txt is empty.";
-    bool autoboot = false;
-    if (rom.find('\0') != std::string::npos) {
-        status = "Autoboot path contains a null byte.";
-    } else if (!rom.empty()) {
-        std::error_code error;
-        try {
-            const auto rom_path = std::filesystem::u8path(rom);
-            if (!rom_path.is_absolute()) {
-                status = "Autoboot path must be absolute.";
-            } else if (!std::filesystem::is_regular_file(rom_path, error)) {
-                status = "Autoboot ROM is unavailable: " + rom;
-                if (error) status += " (" + error.message() + ")";
+    {
+        const std::string raw_cmd = get_env_utf8(L"G64_PROTOCOL_CMD");
+        const std::string raw_exit = get_env_utf8(L"G64_LAUNCH_ON_EXIT");
+        SetEnvironmentVariableW(L"G64_PROTOCOL_CMD", nullptr);
+        if (!raw_exit.empty()) {
+            if (is_valid_launch_on_exit(raw_exit)) {
+                launch_on_exit = raw_exit;
+                log("Protocol launchOnExit: " + launch_on_exit);
             } else {
-                autoboot = true;
-                status = "Autoboot ROM found; starting after the first frame.";
+                log("Ignoring invalid protocol launchOnExit URI: " + raw_exit);
             }
-        } catch (const std::exception& exception) {
-            status = std::string("Invalid ROM path: ") + exception.what();
+        }
+        if (!raw_cmd.empty()) {
+            protocol_rom = parse_protocol_cmd(raw_cmd);
+            if (!protocol_rom.empty()) {
+                log("Protocol activation ROM: " + protocol_rom);
+            } else {
+                status = "Protocol command did not contain a ROM path.";
+                log("Protocol cmd had no ROM path: " + raw_cmd);
+            }
         }
     }
-    log(status);
+    g64_pause_set_exit_to_frontend(!launch_on_exit.empty());
+
+    // Subscribe to subsequent (warm) URI protocol activations while the app is already running.
+    const auto warm_protocol = std::make_shared<WarmProtocolState>();
+    Windows::Foundation::EventRegistrationToken activated_token{};
+    bool activated_subscribed = false;
+    try {
+        auto view = Windows::ApplicationModel::Core::CoreApplication::GetCurrentView();
+        if (view) {
+            activated_token = view->Activated += ref new Windows::Foundation::TypedEventHandler<
+                Windows::ApplicationModel::Core::CoreApplicationView^,
+                Windows::ApplicationModel::Activation::IActivatedEventArgs^>(
+                [warm_protocol](Windows::ApplicationModel::Core::CoreApplicationView^,
+                                Windows::ApplicationModel::Activation::IActivatedEventArgs^ args) {
+                    if (!args || args->Kind != Windows::ApplicationModel::Activation::ActivationKind::Protocol) return;
+                    try {
+                        auto protocol_args = static_cast<Windows::ApplicationModel::Activation::ProtocolActivatedEventArgs^>(args);
+                        auto query = protocol_args->Uri->QueryParsed;
+                        std::string rom_path;
+                        std::string exit_uri;
+                        bool saw_cmd = false;
+                        bool saw_exit = false;
+                        for (uint32_t i = 0; i < query->Size; ++i) {
+                            auto arg = query->GetAt(i);
+                            if (arg->Name == L"forceExit") {
+                                Windows::ApplicationModel::Core::CoreApplication::Exit();
+                                return;
+                            } else if (arg->Name == L"cmd") {
+                                saw_cmd = true;
+                                auto val = arg->Value;
+                                rom_path = parse_protocol_cmd(utf8(std::wstring(val->Data(), val->Length())));
+                            } else if (arg->Name == L"launchOnExit") {
+                                saw_exit = true;
+                                auto val = arg->Value;
+                                const std::string parsed = utf8(std::wstring(val->Data(), val->Length()));
+                                if (is_valid_launch_on_exit(parsed)) exit_uri = parsed;
+                            }
+                        }
+                        std::lock_guard<std::mutex> lock(warm_protocol->mutex);
+                        warm_protocol->pending = true;
+                        warm_protocol->saw_cmd = saw_cmd;
+                        warm_protocol->rom_path = std::move(rom_path);
+                        warm_protocol->saw_launch_on_exit = saw_exit;
+                        warm_protocol->launch_on_exit = std::move(exit_uri);
+                    } catch (Platform::Exception^) {
+                    }
+                });
+            activated_subscribed = true;
+        }
+    } catch (Platform::Exception^) {
+    }
+
+    std::string rom;
+    bool autoboot = false;
+    if (protocol_rom.empty()) {
+        const auto config_path = root_path / L"autoboot.txt";
+        std::ifstream config(config_path, std::ios::binary);
+        const bool config_open = config.is_open();
+        if (config) {
+            std::getline(config, rom);
+            if (!rom.empty() && rom.back() == '\r') rom.pop_back();
+            if (rom.compare(0, 3, "\xef\xbb\xbf") == 0) rom.erase(0, 3);
+            config.close();
+        }
+        std::error_code config_error;
+        const bool config_exists = std::filesystem::exists(config_path, config_error);
+        if (config_error) status = "Cannot check autoboot.txt: " + config_error.message();
+        else if (config_exists && !config_open) status = "Cannot open autoboot.txt.";
+        else if (config_open && rom.empty()) status = "autoboot.txt is empty.";
+        if (rom.find('\0') != std::string::npos) {
+            status = "Autoboot path contains a null byte.";
+        } else if (!rom.empty()) {
+            std::error_code error;
+            try {
+                const auto rom_path = std::filesystem::u8path(rom);
+                if (!rom_path.is_absolute()) {
+                    status = "Autoboot path must be absolute.";
+                } else if (!std::filesystem::is_regular_file(rom_path, error)) {
+                    status = "Autoboot ROM is unavailable: " + rom;
+                    if (error) status += " (" + error.message() + ")";
+                } else {
+                    autoboot = true;
+                    status = "Autoboot ROM found; starting after the first frame.";
+                }
+            } catch (const std::exception& exception) {
+                status = std::string("Invalid ROM path: ") + exception.what();
+            }
+        }
+        if (!status.empty()) log(status);
+    }
     if (!log_file_open) status += " Host log file could not be opened; see debugger output.";
 
     int result = 0;
@@ -414,7 +551,18 @@ int main(int, char**) {
         if (const char* base = SDL_GetBasePath()) shell_options.assets_root = std::filesystem::u8path(base) / L"shell";
         g64_pause_set_assets(utf8(shell_options.assets_root.wstring()).c_str());
         shell_options.version = "v" + pkg_ver_str + "-uwp";
-        shell_options.intro = !after_game && !autoboot;
+        bool protocol_splash = !protocol_rom.empty();
+        StageTask stage_task;
+        if (protocol_splash) {
+            const std::wstring title_stem = std::filesystem::u8path(protocol_rom).stem().wstring();
+            resumable_title = title_stem;
+            SetEnvironmentVariableW(L"G64_GAME_TITLE", title_stem.c_str());
+            status = "Loading " + utf8(title_stem) + "...";
+            stage_task.start(root_path, std::exchange(protocol_rom, {}));
+        }
+        shell_options.intro = protocol_splash || (!after_game && !autoboot);
+        shell_options.splash_only = protocol_splash;
+        shell_options.enable_network = !protocol_splash;
         shell_options.can_resume = !resumable_rom.empty() && gopher64_uwp_has_resume();
         auto shell = std::make_unique<g64shell::Shell>(renderer, shell_options);
         log("Entering frontend loop");
@@ -467,7 +615,7 @@ int main(int, char**) {
                     log(status.empty() ? "Cover image applied" : status);
                 }
             }
-            const bool busy = picker_pending || autoboot || !pending_launch.empty() || pending_resume;
+            const bool busy = picker_pending || autoboot || protocol_splash || !pending_launch.empty() || pending_resume;
             const uint64_t games_generation = shell->library().snapshot(remote_games_generation, remote_games_seen);
             if (games_generation != remote_games_generation) {
                 remote_games_generation = games_generation;
@@ -478,6 +626,57 @@ int main(int, char**) {
             remote_take_message(status);
             g64shell::Action action = shell->frame(status, busy);
             std::string launch_path = shell->launch_path();
+            if (protocol_splash && shell->splash_done()) {
+                bool stage_done = false;
+                std::string staged;
+                std::string stage_error;
+                {
+                    std::lock_guard<std::mutex> lock(stage_task.mutex);
+                    if (stage_task.done) {
+                        stage_done = true;
+                        staged = stage_task.staged;
+                        stage_error = stage_task.error;
+                    }
+                }
+                if (stage_done) {
+                    stage_task.join();
+                    protocol_splash = false;
+                    if (!staged.empty()) {
+                        rom = std::move(staged);
+                        autoboot = true;
+                        log("Protocol ROM staged at " + rom);
+                    } else {
+                        status = stage_error.empty() ? "Cannot stage protocol ROM." : stage_error;
+                        log("Protocol ROM staging failed: " + status);
+                        shell->cancel_splash_only();
+                    }
+                }
+            }
+            if (action == g64shell::Action::None && !busy && !first_frame) {
+                std::string warm_rom;
+                bool warm_triggered = false;
+                {
+                    std::lock_guard<std::mutex> lock(warm_protocol->mutex);
+                    if (warm_protocol->pending) {
+                        warm_protocol->pending = false;
+                        warm_triggered = true;
+                        if (warm_protocol->saw_launch_on_exit) {
+                            launch_on_exit = warm_protocol->launch_on_exit;
+                        } else if (warm_protocol->saw_cmd) {
+                            launch_on_exit.clear();
+                        }
+                        warm_rom = std::move(warm_protocol->rom_path);
+                    }
+                }
+                if (warm_triggered) {
+                    g64_pause_set_exit_to_frontend(!launch_on_exit.empty());
+                    if (!warm_rom.empty()) {
+                        log("Warm protocol activation ROM: " + warm_rom);
+                        action = g64shell::Action::Launch;
+                        launch_path = std::move(warm_rom);
+                    }
+                }
+            }
             if (action == g64shell::Action::None && !busy && !first_frame) {
                 RemoteCommand remote = remote_take_command();
                 if (remote.kind == RemoteCommand::Kind::Launch) {
@@ -585,6 +784,7 @@ int main(int, char**) {
             if (!vsync) SDL_Delay(10);
         }
 
+        stage_task.join();
         shell.reset();
         ImGui_ImplSDLRenderer3_Shutdown();
         ImGui_ImplSDL3_Shutdown();
@@ -608,6 +808,13 @@ int main(int, char**) {
         NetplayView netplay_view;
         gopher64_uwp_netplay_view(&netplay_view);
         const bool netplay_active = netplay_view.phase != kNetplayNone;
+        if (result == 0 && !launch_on_exit.empty()) {
+            gopher64_uwp_clear_resume();
+            resumable_rom.clear();
+            resumable_title.clear();
+            log("Game ended; returning to frontend: " + launch_on_exit);
+            break;
+        }
         if (result != 0 && restarted && gopher64_uwp_has_resume()) {
             // The new renderer failed before the snapshot was used, so the game can still continue.
             resumable_rom = rom;
@@ -628,6 +835,14 @@ int main(int, char**) {
         autoboot = false;
         after_game = true;
         log("Restoring frontend: " + status);
+    }
+    if (activated_subscribed) {
+        try {
+            if (auto view = Windows::ApplicationModel::Core::CoreApplication::GetCurrentView()) {
+                view->Activated -= activated_token;
+            }
+        } catch (Platform::Exception^) {
+        }
     }
     gopher64_uwp_netplay_shutdown();
     gopher64_uwp_clear_resume();

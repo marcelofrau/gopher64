@@ -87,16 +87,26 @@ function Invoke-CMakeBuild([string]$src, [string]$bld, [string[]]$extra) {
 }
 
 # --- SDL3 ---------------------------------------------------------------------
-# Snapshot the clean sibling rather than editing it. The patch only handles the observed
-# WinRT PointerPosition AccessDenied failure; incompatible source revisions fail explicitly.
+# Snapshot the clean sibling rather than editing it. Patches handle the observed WinRT
+# PointerPosition AccessDenied failure and UWP URI protocol activation (cmd / launchOnExit);
+# incompatible source revisions fail explicitly.
 $status = @(git -C $sdlSrc status --porcelain --untracked-files=normal)
 if ($LASTEXITCODE -ne 0) { throw "SDL3-uwp must be a Git checkout: $sdlSrc" }
 if ($status.Count -ne 0) { throw "SDL3-uwp has local changes; preserve them and use a clean checkout before building the patched snapshot." }
 $revision = (git -C $sdlSrc rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') { throw 'Cannot determine SDL3-uwp revision.' }
-$patch = Join-Path $PSScriptRoot 'SDL3-pointer-access.patch'
-$patchHash = (Get-FileHash $patch -Algorithm SHA256).Hash.Substring(0, 12).ToLowerInvariant()
-$sourceId = "$($revision.Substring(0, 12))-$patchHash-v2"
+$patches = @(
+    (Join-Path $PSScriptRoot 'SDL3-pointer-access.patch'),
+    (Join-Path $PSScriptRoot 'SDL3-protocol-activation.patch')
+)
+$patchHashInput = ($patches | ForEach-Object { (Get-FileHash $_ -Algorithm SHA256).Hash }) -join '-'
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $patchHash = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($patchHashInput))) -replace '-', '').Substring(0, 12).ToLowerInvariant()
+} finally {
+    $sha.Dispose()
+}
+$sourceId = "$($revision.Substring(0, 12))-$patchHash-v3"
 $patchedSrc = Join-Path $work "SDL3-source-$sourceId"
 $patchDirectory = "out/uwp-deps-build/SDL3-source-$sourceId"
 $ready = Join-Path $patchedSrc '.gopher64-patch-applied'
@@ -108,12 +118,15 @@ if (-not (Test-Path $ready)) {
     if ($LASTEXITCODE -ne 0) { throw 'SDL3 source archive failed.' }
     & tar -xf $archive -C $patchedSrc
     if ($LASTEXITCODE -ne 0) { throw 'SDL3 source extraction failed.' }
-    & git -C $repoRoot apply --check "--directory=$patchDirectory" $patch
-    if ($LASTEXITCODE -ne 0) { throw 'SDL3 pointer patch does not match the sibling revision.' }
-    & git -C $repoRoot apply "--directory=$patchDirectory" $patch
-    if ($LASTEXITCODE -ne 0) { throw 'Could not apply SDL3 pointer patch.' }
-    & git -C $repoRoot apply --reverse --check "--directory=$patchDirectory" $patch
-    if ($LASTEXITCODE -ne 0) { throw 'SDL3 pointer patch verification failed.' }
+    foreach ($patch in $patches) {
+        $patchName = Split-Path $patch -Leaf
+        & git -C $repoRoot apply --check "--directory=$patchDirectory" $patch
+        if ($LASTEXITCODE -ne 0) { throw "SDL3 patch $patchName does not match the sibling revision." }
+        & git -C $repoRoot apply "--directory=$patchDirectory" $patch
+        if ($LASTEXITCODE -ne 0) { throw "Could not apply SDL3 patch $patchName." }
+        & git -C $repoRoot apply --reverse --check "--directory=$patchDirectory" $patch
+        if ($LASTEXITCODE -ne 0) { throw "SDL3 patch $patchName verification failed." }
+    }
     Set-Content -LiteralPath $ready -Value "$revision $patchHash" -Encoding ascii
 }
 Write-Host "==> Building SDL3-uwp snapshot $sourceId (WindowsStore DLL)"

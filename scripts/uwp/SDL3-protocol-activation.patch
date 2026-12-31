@@ -1,0 +1,157 @@
+diff --git a/src/core/winrt/SDL_winrtapp_direct3d.cpp b/src/core/winrt/SDL_winrtapp_direct3d.cpp
+--- a/src/core/winrt/SDL_winrtapp_direct3d.cpp
++++ b/src/core/winrt/SDL_winrtapp_direct3d.cpp
+@@ -21,6 +21,8 @@
+ #include "SDL_internal.h"
+ 
+ // Windows includes
++#include <atomic>
++#include <memory>
+ #include "ppltasks.h"
+ using namespace concurrency;
+ using namespace Windows::ApplicationModel;
+@@ -367,17 +369,29 @@
+     }
+ 
+     //Retropass handler
+-    if (!m_launchOnExit->IsEmpty()) {
+-        Windows::Foundation::Uri ^ m_uri = ref new Windows::Foundation::Uri(m_launchOnExit);
+-        auto asyncOperation =
+-            Windows::System::Launcher::LaunchUriAsync(m_uri);
+-        asyncOperation->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<bool>(
+-            [](Windows::Foundation::IAsyncOperation<bool> const ^
+-                   sender,
+-               Windows::Foundation::AsyncStatus const asyncStatus) {
+-                CoreApplication::Exit();
+-                return;
+-            });
++    if (m_launchOnExit && !m_launchOnExit->IsEmpty()) {
++        Platform::String ^ target = m_launchOnExit;
++        m_launchOnExit = "";
++        try {
++            Windows::Foundation::Uri ^ m_uri = ref new Windows::Foundation::Uri(target);
++            auto done = std::make_shared<std::atomic<bool>>(false);
++            auto asyncOperation = Windows::System::Launcher::LaunchUriAsync(m_uri);
++            asyncOperation->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<bool>(
++                [done](Windows::Foundation::IAsyncOperation<bool> const ^, Windows::Foundation::AsyncStatus const) {
++                    done->store(true, std::memory_order_release);
++                    CoreApplication::Exit();
++                });
++            const Uint64 deadline = SDL_GetTicks() + 3000;
++            CoreWindow ^ cw = CoreWindow::GetForCurrentThread();
++            while (!done->load(std::memory_order_acquire) && SDL_GetTicks() < deadline) {
++                if (cw) {
++                    cw->Dispatcher->ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
++                }
++                SDL_Delay(10);
++            }
++        } catch (Platform::Exception ^) {
++        }
++        CoreApplication::Exit();
+     }
+ }
+ 
+@@ -616,33 +630,37 @@
+ 
+     if (args->Kind ==
+         Windows::ApplicationModel::Activation::ActivationKind::Protocol) {
+-
+-        auto protocolActivatedEventArgs = (Windows::ApplicationModel::Activation::
+-            ProtocolActivatedEventArgs^)(args);
+-        auto query = protocolActivatedEventArgs->Uri->QueryParsed;
+-
+-        for (uint32_t i = 0; i < query->Size; i++) {
+-            auto arg = query->GetAt(i);
+-
+-            // parse command line string
+-            if (arg->Name == L"cmd") {
+-                std::wstring argVal(arg->Value->Begin(), arg->Value->End());
+-                // Strip the executable from the cmd argument
+-                //if (argVal.rfind(L".exe", 0) == 0) {
+-                //    argVal = argVal.substr(15, argVal.length());
+-                //}
+-
+-                //std::istringstream iss(argVal);
+-                //std::string s;
+-
+-                //// Maintain slashes while reading the quotes
+-                //while (iss >> std::quoted(s, '"', (char)0)) {
+-                //    filePath << s;
+-                //}
+-            } else if (arg->Name == L"launchOnExit") {
+-                // For if we want to return to a frontend
+-                m_launchOnExit = arg->Value;
+-            }
++        try {
++            auto protocolActivatedEventArgs = (Windows::ApplicationModel::Activation::
++                ProtocolActivatedEventArgs ^)(args);
++            auto query = protocolActivatedEventArgs->Uri->QueryParsed;
++            bool saw_cmd = false;
++            bool saw_launch_on_exit = false;
++
++            for (uint32_t i = 0; i < query->Size; i++) {
++                auto arg = query->GetAt(i);
++
++                if (arg->Name == L"forceExit") {
++                    CoreApplication::Exit();
++                    return;
++                } else if (arg->Name == L"cmd") {
++                    SetEnvironmentVariableW(L"G64_PROTOCOL_CMD", arg->Value->Data());
++                    saw_cmd = true;
++                } else if (arg->Name == L"launchOnExit") {
++                    // For if we want to return to a frontend
++                    m_launchOnExit = arg->Value;
++                    SetEnvironmentVariableW(L"G64_LAUNCH_ON_EXIT", arg->Value->Data());
++                    saw_launch_on_exit = true;
++                }
++            }
++            if (!saw_cmd) {
++                SetEnvironmentVariableW(L"G64_PROTOCOL_CMD", nullptr);
++            }
++            if (saw_cmd && !saw_launch_on_exit) {
++                m_launchOnExit = "";
++                SetEnvironmentVariableW(L"G64_LAUNCH_ON_EXIT", nullptr);
++            }
++        } catch (Platform::Exception ^) {
+         }
+     }
+ }
+@@ -663,8 +681,21 @@
+     // this could be important.
+     SDL_SendAppEvent(SDL_EVENT_WILL_ENTER_BACKGROUND);
+ 
++    // The system only suspends a visible app to close it (e.g. Quit in the Xbox Guide).
++    // Going Home hides the app first (m_windowVisible == false).
++    Windows::Foundation::IAsyncOperation<bool> ^ frontendLaunch = nullptr;
++    if (m_windowVisible && m_launchOnExit && !m_launchOnExit->IsEmpty()) {
++        Platform::String ^ target = m_launchOnExit;
++        m_launchOnExit = "";
++        try {
++            frontendLaunch = Windows::System::Launcher::LaunchUriAsync(ref new Windows::Foundation::Uri(target));
++        } catch (Platform::Exception ^) {
++            frontendLaunch = nullptr;
++        }
++    }
++
+     SuspendingDeferral ^ deferral = args->SuspendingOperation->GetDeferral();
+-    create_task([this, deferral]() {
++    create_task([this, deferral, frontendLaunch]() {
+         // Send an app did-enter-background event immediately to observers.
+         // CoreDispatcher::ProcessEvents, which is the backbone on which
+         // SDL_WinRTApp::PumpEvents is built, will not return to its caller
+@@ -686,7 +717,14 @@
+         }
+ #endif
+ 
+-        deferral->Complete();
++        if (frontendLaunch) {
++            frontendLaunch->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<bool>(
++                [deferral](Windows::Foundation::IAsyncOperation<bool> const ^, Windows::Foundation::AsyncStatus const) {
++                    deferral->Complete();
++                });
++        } else {
++            deferral->Complete();
++        }
+     });
+ }
+ 

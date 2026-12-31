@@ -66,6 +66,7 @@ const Setting kSettingRows[G64_SET_COUNT] = {
 };
 
 std::filesystem::path assets_root;
+bool exit_to_frontend = false;
 
 struct Menu {
     ImGuiContext* context = nullptr;
@@ -458,13 +459,13 @@ void paint(const Painter& p, const G64PauseState& state) {
               menu->achievements.empty() ? "" : std::to_string(achievements_done()) + " / " + std::to_string(menu->achievements.size()), kInk, kGreen);
         p.row(kSettings, "Settings", "", kInk);
         p.row(kReset, "Reset Game", "", kInk);
-        p.row(kExit, "Exit to Library", "", kInk);
+        p.row(kExit, exit_to_frontend ? "Exit to Frontend" : "Exit to Library", "", kInk);
         static const char* const kHelp[kMainRows] = {
             "Continue playing.", "Left and Right choose the slot.", "Left and Right choose the slot.",
             "Turn cheats on or off without leaving the game.", "See what you unlocked and what is left.",
             "Picture options for all games.", "Restart the game, like the console's Reset button.",
             "Go back to your games. Choose Resume there to continue from this point."};
-        help = kHelp[menu->row];
+        help = (menu->row == kExit && exit_to_frontend) ? "Close the game and return to the frontend." : kHelp[menu->row];
         if (menu->row == kLoad && empty) help = "This slot is empty. Left and Right choose another one.";
         if (menu->confirm == kSave) help = "This slot already has a save. Press {A} again to replace it.";
         if (menu->confirm == kLoad) help = "Progress since your last save will be lost. Press {A} again to load.";
@@ -498,6 +499,7 @@ void render(const G64PauseState& state, int width, int height) {
 extern "C" {
 
 void g64_pause_set_assets(const char* root) { assets_root = std::filesystem::u8path(root ? root : ""); }
+void g64_pause_set_exit_to_frontend(bool enabled) { exit_to_frontend = enabled; }
 
 bool g64_pause_open(const G64PauseState* state, const char* title) {
     if (!state || menu) return false;

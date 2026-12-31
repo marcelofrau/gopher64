@@ -34,6 +34,7 @@ struct ShellOptions {
     std::filesystem::path assets_root;  // packaged shell art and fonts
     std::string version;
     bool intro = true;                  // boot animation; off when returning from a game
+    bool splash_only = false;           // protocol launch: show 3D N + Gopher64 logo splash on black, then finish
     bool enable_network = true;         // auto-download covers and metadata in the background
     bool can_resume = false;            // show "Resume" at top of sidebar when a suspended game snapshot exists
 };
@@ -49,6 +50,8 @@ public:
     // Builds the whole UI; call between ImGui::NewFrame() and ImGui::Render().
     // `busy` disables every action (a picker or a ROM copy is running).
     Action frame(const std::string& status, bool busy);
+    bool splash_done() const { return !options_.splash_only || splash_done_; }
+    void cancel_splash_only() { options_.splash_only = false; options_.intro = false; splash_done_ = true; }
     const std::string& launch_path() const { return launch_path_; }
     Library& library() { return library_; }
     MetadataStore& metadata() { return metadata_; }
@@ -227,6 +230,7 @@ private:
     float intro_time_ = 0.0f;
     bool intro_started_ = false;
     bool intro_chime_played_ = false;
+    bool splash_done_ = false;
     ImGuiID last_nav_id_ = 0;
     bool suppress_move_sfx_ = true;
     Page page_ = Page::Games;

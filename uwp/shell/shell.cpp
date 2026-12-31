@@ -563,6 +563,65 @@ Action Shell::frame(const std::string& status, bool busy) {
         }
     }
 
+    if (options_.splash_only) {
+        constexpr float kSplashFadeEnd = 5.65f;
+        if (!intro_started_) {
+            intro_started_ = true;
+            intro_time_ = 0.0f;
+        } else {
+            intro_time_ += std::clamp(io.DeltaTime, 0.0f, 1.0f / 30.0f);
+        }
+        const float t = intro_time_;
+        if (t >= kBlackHoldEnd && !intro_chime_played_) {
+            intro_chime_played_ = true;
+            sfx_.play(Sfx::Intro);
+        }
+        if (t >= kSplashFadeEnd) {
+            splash_done_ = true;
+        } else if (t >= 0.15f && skip_pressed()) {
+            splash_done_ = true;
+            sfx_.stop_all();
+        }
+        ImDrawList* draw = ImGui::GetForegroundDrawList();
+        draw->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 255));
+        if (!splash_done_) {
+            if (t >= kBlackHoldEnd && t < kCrossEnd) {
+                const float fade_in = ease_in_out(phase(t, kBlackHoldEnd, kFadeInEnd));
+                const float cross = ease_in_out(phase(t, kPoseHoldEnd, kCrossEnd));
+                const float spin = ease_in_out(phase(t, kBlackHoldEnd, kSpinEnd));
+                const float zoom = 0.72f + 0.28f * ease_in_out(phase(t, kBlackHoldEnd, kFadeInEnd + 0.35f));
+                const float pitch = kLogoFrontPitch + 0.14f * (1.0f - spin);
+                draw_n_logo(draw, at(960, 540), 560.0f * scale_ * zoom, kLogoFrontYaw - 2.0f * kPi * (1.0f - spin),
+                            pitch, IM_COL32(0, 0, 0, 255), 1.0f - fade_in * (1.0f - cross));
+            }
+            if (t >= kPoseHoldEnd && t < kSplashFadeEnd) {
+                const float fade_in = ease_in_out(phase(t, kPoseHoldEnd, kCrossEnd));
+                const float fade_out = 1.0f - ease_in_out(phase(t, kGuiBegin, kSplashFadeEnd));
+                const float alpha = fade_in * fade_out;
+                const float pop = 0.94f + 0.06f * ease_out(phase(t, kPoseHoldEnd, kCrossEnd));
+                auto scale_rect = [](Rect r, float k) -> Rect {
+                    const float cx = r.x + r.w * 0.5f;
+                    const float cy = r.y + r.h * 0.5f;
+                    return {cx - r.w * k * 0.5f, cy - r.h * k * 0.5f, r.w * k, r.h * k};
+                };
+                auto piece = [&](const Texture& texture, Rect rect) {
+                    if (!texture.texture) return;
+                    const Rect r = scale_rect(rect, pop);
+                    draw->AddImage(texture_id(texture.texture), at(r.x, r.y), at(r.x + r.w, r.y + r.h), ImVec2(0, 0),
+                                   ImVec2(1, 1), rgba(255, 255, 255, alpha));
+                };
+                piece(mascot_, kMascotBig);
+                piece(wordmark_, kWordmarkBig);
+            }
+        } else if (!status.empty() && font_) {
+            const float sz = 28.0f * scale_;
+            const ImVec2 extent = font_->CalcTextSizeA(sz, FLT_MAX, 0.0f, status.c_str());
+            draw->AddText(font_, sz, ImVec2((io.DisplaySize.x - extent.x) * 0.5f, io.DisplaySize.y * 0.5f - extent.y * 0.5f),
+                          rgba(220, 228, 245, 0.85f), status.c_str());
+        }
+        return Action::None;
+    }
+
     float t = kIntroEnd;
     if (options_.intro) {
         if (!intro_started_) {

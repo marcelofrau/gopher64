@@ -24,6 +24,13 @@
         <uap:LockScreen Notification="badge" BadgeLogo="Assets\LockScreenLogo.png" />
         <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#F14356" />
       </uap:VisualElements>
+      <Extensions>
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="gopher64">
+            <uap:DisplayName>Gopher64</uap:DisplayName>
+          </uap:Protocol>
+        </uap:Extension>
+      </Extensions>
     </Application>
   </Applications>
   <Capabilities>

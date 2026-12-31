@@ -45,6 +45,7 @@ struct G64PauseState {
 
 extern "C" {
 void g64_pause_set_assets(const char* assets_root);  // UTF-8, the packaged shell folder
+void g64_pause_set_exit_to_frontend(bool enabled);   // true when launched from a frontend with launchOnExit
 bool g64_pause_open(const G64PauseState* state, const char* title);
 int32_t g64_pause_frame(G64PauseState* state, uint32_t buttons, uint64_t now_ms, int32_t width, int32_t height);
 void g64_pause_close();
