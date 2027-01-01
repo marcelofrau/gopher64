@@ -10,13 +10,16 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
 function Find-LlvmDir {
     $candidates = @(
+        "$env:ProgramFiles\Microsoft Visual Studio\18\Enterprise\VC\Tools\Llvm\x64\bin",
+        "$env:ProgramFiles\Microsoft Visual Studio\18\Community\VC\Tools\Llvm\x64\bin",
+        "$env:ProgramFiles\Microsoft Visual Studio\18\BuildTools\VC\Tools\Llvm\x64\bin",
         "$env:ProgramFiles\LLVM\bin",
-        "$env:ProgramFiles\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin",
         "$env:ProgramFiles\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin",
+        "$env:ProgramFiles\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin",
         "$env:ProgramFiles\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin"
     )
     $cmd = Get-Command 'clang++' -ErrorAction SilentlyContinue
-    if ($cmd) { $candidates = @((Split-Path -Parent $cmd.Source)) + $candidates }
+    if ($cmd) { $candidates += (Split-Path -Parent $cmd.Source) }
     foreach ($dir in $candidates) {
         if ($dir -and (Test-Path (Join-Path $dir 'clang++.exe')) -and
             (-not $Coverage -or ((Test-Path (Join-Path $dir 'llvm-profdata.exe')) -and (Test-Path (Join-Path $dir 'llvm-cov.exe'))))) {
@@ -68,7 +71,7 @@ foreach ($suite in $suites) {
     }
     if ($cFailed) { $failed += "$($suite.Name) (C compile)"; continue }
 
-    $args = @('-std=c++20', '-UNDEBUG', '-Wno-everything', "-I$root\uwp")
+    $args = @('-std=c++20', '-UNDEBUG', '-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH', '-Wno-everything', "-I$root\uwp")
     if ($Coverage) { $args += @('-fprofile-instr-generate', '-fcoverage-mapping') }
     $args += $suite.Extra
     foreach ($sRel in $suite.Sources) { $args += (Join-Path $root $sRel) }
