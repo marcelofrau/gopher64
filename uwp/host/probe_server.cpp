@@ -1,6 +1,7 @@
 // UWP-PORT: Lightweight HTTP live-probe server for PC/Xbox diagnostics (D-07).
 #define NOMINMAX
 #include "probe_server.h"
+#include "probe_helpers.h"
 #include "host_log.h"
 #include "remote_control.h"
 #include "../shell/netplay_abi.h"
@@ -42,53 +43,14 @@ std::thread server_thread;
 ProbeHostInfo host_info;
 uint64_t start_tick_ms = 0;
 
-std::string json_escape(const std::string& s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (unsigned char c : s) {
-        if (c == '"' || c == '\\') { out.push_back('\\'); out.push_back(char(c)); }
-        else if (c == '\n') out += "\\n";
-        else if (c == '\r') out += "\\r";
-        else if (c == '\t') out += "\\t";
-        else if (c >= 0x20) out.push_back(char(c));
-    }
-    return out;
-}
+using g64probe::json_escape;
+using g64probe::parse_vi_disable;
+using g64probe::query_param;
 
 std::string env_str(const char* name) {
     char buf[512] = {};
     const DWORD n = GetEnvironmentVariableA(name, buf, sizeof(buf));
     return (n > 0 && n < sizeof(buf)) ? std::string(buf, n) : std::string();
-}
-
-std::string query_param(const std::string& query, const std::string& key) {
-    const std::string needle = key + "=";
-    size_t pos = 0;
-    while (pos < query.size()) {
-        size_t amp = query.find('&', pos);
-        if (amp == std::string::npos) amp = query.size();
-        if (amp - pos >= needle.size() && query.compare(pos, needle.size(), needle) == 0) {
-            return query.substr(pos + needle.size(), amp - pos - needle.size());
-        }
-        pos = amp + 1;
-    }
-    return {};
-}
-
-int parse_vi_disable(const std::string& val) {
-    if (val.empty()) return -2;
-    if (val == "none" || val == "0") return 0;
-    if (val == "all") return 0x3f;
-    char* end = nullptr;
-    long num = std::strtol(val.c_str(), &end, 0);
-    if (end && *end == '\0') return int(num & 0x3f);
-    static const char* const tokens[] = {"aa", "scale", "serrate", "dither", "divot", "gamma"};
-    int mask = 0;
-    const std::string wrapped = "," + val + ",";
-    for (int i = 0; i < 6; i++) {
-        if (wrapped.find(std::string(",") + tokens[i] + ",") != std::string::npos) mask |= (1 << i);
-    }
-    return mask;
 }
 
 void send_all(SOCKET sock, const char* data, size_t len) {
@@ -216,15 +178,7 @@ void handle_logs(SOCKET sock, const std::string& query) {
         std::string buf(size_t(to_read), '\0');
         const size_t got = std::fread(buf.data(), 1, size_t(to_read), f);
         buf.resize(got);
-        int lines = 0;
-        size_t pos = buf.size();
-        while (pos > 0) {
-            --pos;
-            if (buf[pos] == '\n' && pos + 1 < buf.size()) {
-                if (++lines >= tail_lines) { pos++; break; }
-            }
-        }
-        out = buf.substr(pos);
+        out = g64probe::tail_lines(buf, tail_lines);
     }
     std::fclose(f);
     const std::string extra = "X-Log-Size: " + std::to_string(total) + "\r\n";
@@ -262,9 +216,7 @@ void handle_games(SOCKET sock) {
 // a web page open on the same network cannot drive the console.
 void handle_control(SOCKET sock, const std::string& path, const std::string& query, const std::string& method,
                     std::string headers) {
-    std::transform(headers.begin(), headers.end(), headers.begin(),
-                   [](unsigned char c) { return char(std::tolower(c)); });
-    if (method != "POST" || headers.find("\r\nx-g64-control: 1\r\n") == std::string::npos) {
+    if (!g64probe::is_control_authorized(method, headers)) {
         send_json(sock, 403, "Forbidden", "{\"error\":\"control routes need POST and X-G64-Control: 1\"}");
         return;
     }
@@ -338,13 +290,8 @@ void handle_client(SOCKET sock) {    DWORD timeout_ms = 2000;
         return;
     }
 
-    std::string target(raw_target);
-    std::string path = target, query;
-    const size_t q = target.find('?');
-    if (q != std::string::npos) {
-        path = target.substr(0, q);
-        query = target.substr(q + 1);
-    }
+    std::string path, query;
+    g64probe::split_target(raw_target, path, query);
 
     if (path == "/" || path == "/status") {
         send_json(sock, 200, "OK", build_status_json());

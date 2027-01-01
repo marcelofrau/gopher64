@@ -67,3 +67,29 @@ pub(crate) fn copy_dmem<const TO_DRAM: bool>(
     }
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stock_flags_disable_fast_paths() {
+        let mut dev = device::Device::new(false);
+        STOCK_EVENTS.set(true);
+        assert!(!already_selected(&dev));
+        assert!(!select_inserted(&mut dev, 0));
+        STOCK_EVENTS.set(false);
+
+        STOCK_DMA.set(true);
+        assert!(!copy_dmem::<true>(&mut dev, 0, 0, 4));
+        STOCK_DMA.set(false);
+    }
+
+    #[test]
+    fn copy_dmem_rejects_out_of_bounds_without_jit() {
+        let mut dev = device::Device::new(false);
+        // Outside JIT activation, copy_dmem defers to the stock path.
+        assert!(!copy_dmem::<true>(&mut dev, 0, 0, 4));
+        assert!(!copy_dmem::<false>(&mut dev, 4096, 0, 4));
+    }
+}

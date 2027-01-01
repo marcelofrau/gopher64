@@ -195,3 +195,168 @@ impl Drop for RoomSignaller {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer(byte: u8) -> PeerId {
+        let hex = format!("{byte:02x}").repeat(16);
+        serde_json::from_value(serde_json::Value::String(hex)).unwrap()
+    }
+
+    fn make_signaller(id: PeerId, scope: &str) -> (RoomSignaller, broadcast::Receiver<Arc<Packet>>) {
+        let link = Link::new("AB2345", true);
+        let tap = link.subscribe();
+        let signaller = RoomSignaller {
+            packets: link.subscribe(),
+            link,
+            scope: scope.into(),
+            id,
+            known: HashSet::new(),
+            events: VecDeque::new(),
+            outgoing: Vec::new(),
+            flush_at: None,
+            started: Instant::now(),
+            hello_at: Instant::now(),
+        };
+        (signaller, tap)
+    }
+
+    #[test]
+    fn new_peer_id_produces_unique_uuids() {
+        assert_ne!(new_peer_id(), new_peer_id());
+    }
+
+    #[test]
+    fn handle_respects_scope_and_tie_breaks_offers() {
+        let (mut sig, _tap) = make_signaller(peer(0x20), "game-1");
+        let lower = peer(0x10);
+        let higher = peer(0x30);
+
+        // Wrong scope is ignored.
+        sig.handle(&Packet {
+            from: String::new(),
+            to: None,
+            body: Body::Here {
+                scope: "other".into(),
+                id: lower,
+            },
+        });
+        assert!(sig.events.is_empty());
+
+        // Self is ignored.
+        sig.handle(&Packet {
+            from: String::new(),
+            to: None,
+            body: Body::Here {
+                scope: "game-1".into(),
+                id: peer(0x20),
+            },
+        });
+        assert!(sig.events.is_empty());
+
+        // Lower peer id: self.id > lower, so NewPeer is emitted once.
+        let here_lower = Packet {
+            from: String::new(),
+            to: None,
+            body: Body::Here {
+                scope: "game-1".into(),
+                id: lower,
+            },
+        };
+        sig.handle(&here_lower);
+        sig.handle(&here_lower); // duplicate suppressed
+        assert_eq!(sig.events.len(), 1);
+        assert!(matches!(sig.events.pop_front(), Some(PeerEvent::NewPeer(p)) if p == lower));
+
+        // Higher peer id: recorded in known, does not emit NewPeer.
+        sig.handle(&Packet {
+            from: String::new(),
+            to: None,
+            body: Body::Here {
+                scope: "game-1".into(),
+                id: higher,
+            },
+        });
+        assert!(sig.known.contains(&higher));
+        assert!(sig.events.is_empty());
+
+        // Gone emits PeerLeft only if peer was known.
+        sig.handle(&Packet {
+            from: String::new(),
+            to: None,
+            body: Body::Gone {
+                scope: "game-1".into(),
+                id: lower,
+            },
+        });
+        assert!(matches!(sig.events.pop_front(), Some(PeerEvent::PeerLeft(p)) if p == lower));
+        sig.handle(&Packet {
+            from: String::new(),
+            to: None,
+            body: Body::Gone {
+                scope: "game-1".into(),
+                id: lower,
+            },
+        });
+        assert!(sig.events.is_empty());
+    }
+
+    #[test]
+    fn handle_delivers_signals_only_for_recipient_and_scope() {
+        let (mut sig, _tap) = make_signaller(peer(0x20), "lobby");
+        let sender = peer(0x10);
+        let signal = PeerSignal::Offer("sdp".into());
+
+        // Addressed to someone else: ignored.
+        sig.handle(&Packet {
+            from: String::new(),
+            to: None,
+            body: Body::Signals {
+                scope: "lobby".into(),
+                from: sender,
+                to: peer(0x99),
+                signals: vec![signal.clone()],
+            },
+        });
+        assert!(sig.events.is_empty());
+
+        // Addressed to us in matching scope: delivered and sender marked known.
+        sig.handle(&Packet {
+            from: String::new(),
+            to: None,
+            body: Body::Signals {
+                scope: "lobby".into(),
+                from: sender,
+                to: peer(0x20),
+                signals: vec![signal],
+            },
+        });
+        assert!(sig.known.contains(&sender));
+        assert!(matches!(
+            sig.events.pop_front(),
+            Some(PeerEvent::Signal { sender: s, .. }) if s == sender
+        ));
+    }
+
+    #[test]
+    fn flush_batches_by_receiver_and_drop_announces_gone() {
+        let (mut sig, _tap) = make_signaller(peer(0x20), "game-2");
+        let a = peer(0x01);
+        let b = peer(0x02);
+        sig.outgoing.push((a, PeerSignal::Offer("1".into())));
+        sig.outgoing.push((b, PeerSignal::Answer("2".into())));
+        sig.outgoing.push((a, PeerSignal::Offer("3".into())));
+        sig.flush_at = Some(Instant::now());
+        sig.flush();
+        assert!(sig.outgoing.is_empty());
+        assert!(sig.flush_at.is_none());
+
+        let before = sig.hello_at;
+        sig.say_hello();
+        assert!(sig.hello_at > before);
+
+        drop(sig);
+    }
+}

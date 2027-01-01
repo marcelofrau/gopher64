@@ -36,17 +36,17 @@ env:
 
 jobs:
   check:
-    name: UWP script tests
+    name: UWP unit & script tests
     runs-on: windows-2025
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
-      - name: Run package version & audit unit tests
+      - name: Run C++ unit tests (with coverage) & PowerShell script tests
         shell: pwsh
-        run: |
-          ./scripts/uwp/tests/package-version.tests.ps1
-          ./scripts/uwp/tests/audit-imports.tests.ps1
+        run: ./scripts/uwp/run-tests.ps1 -Coverage
 
   build:
     name: Build UWP package (x64)
@@ -135,11 +135,18 @@ jobs:
           $bin >> $env:GITHUB_PATH
           "LIBCLANG_PATH=$bin" >> $env:GITHUB_ENV
 
+      - name: Run Rust unit tests
+        shell: pwsh
+        run: |
+          $env:CFLAGS = '-fno-lto'
+          $env:CXXFLAGS = '-fno-lto'
+          cargo test --lib --locked --no-default-features --release -- --skip local_room
+
       - name: Cache UWP SDL3 / SDL3_ttf dependencies
         uses: actions/cache@v4
         with:
           path: out/uwp-deps
-          key: uwp-deps-x64-${{ hashFiles('scripts/uwp/build-deps.ps1', 'scripts/uwp/SDL3-pointer-access.patch') }}
+          key: uwp-deps-x64-${{ hashFiles('scripts/uwp/build-deps.ps1', 'scripts/uwp/SDL3-pointer-access.patch', 'scripts/uwp/SDL3-protocol-activation.patch') }}
 
       - name: Build UWP SDL3 / SDL3_ttf dependencies
         shell: pwsh

@@ -124,3 +124,62 @@ pub fn lookup_read(device: &device::Device, vaddr: u64) -> Option<u64> {
     let e = *t.get(((vaddr & 0xFFFF_FFFF) >> 12) as usize)?;
     (e != 0).then(|| u64::from(e & 0x1FFF_F000) | (vaddr & 0xFFF))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lut(address: u64, cached: bool) -> device::tlb::TlbLut {
+        device::tlb::TlbLut { address, cached }
+    }
+
+    #[test]
+    fn encode_masks_cached_pages_and_rejects_the_rest() {
+        assert_eq!(encode(None), 0);
+        assert_eq!(encode(Some(&lut(0x1234_5000, false))), 0);
+        assert_eq!(encode(Some(&lut(0x0012_3000, true))), 0x0012_3001);
+        // Bits outside 0x1FFF_F000 are dropped; the low bit marks the entry as present.
+        assert_eq!(encode(Some(&lut(0xFFFF_FFFF_FFFF_FFFF, true))), 0x1FFF_F001);
+    }
+
+    #[test]
+    fn lookup_is_empty_until_built_and_translates_after() {
+        let mut dev = device::Device::new(false);
+        assert_eq!(lookup_read(&dev, 0x8000_0000), None);
+        dev.cpu.cop0.tlb_lut_r.insert(0x1000, lut(0x0020_0000, true));
+        dev.cpu.cop0.tlb_lut_r.insert(0x1001, lut(0x0030_0000, false));
+        dev.cpu.cop0.tlb_lut_w.insert(0x1000, lut(0x0040_0000, true));
+        let before = generation();
+        ensure_built(&mut dev);
+        assert_ne!(dev.cpu.cop0.tlb_flat.base, 0);
+        assert!(generation() > before);
+        assert_eq!(lookup_read(&dev, 0x0100_0ABC), Some(0x0020_0ABC));
+        // Uncached and unmapped pages take the slow path.
+        assert_eq!(lookup_read(&dev, 0x0100_1000), None);
+        assert_eq!(lookup_read(&dev, 0x0200_0000), None);
+        // The write table is stored after the read table.
+        assert_eq!(dev.cpu.cop0.tlb_flat.table[PAGES + 0x1000], 0x0040_0001);
+        // A second call keeps the table.
+        let base = dev.cpu.cop0.tlb_flat.base;
+        ensure_built(&mut dev);
+        assert_eq!(dev.cpu.cop0.tlb_flat.base, base);
+    }
+
+    #[test]
+    fn clone_starts_unbuilt() {
+        let mut dev = device::Device::new(false);
+        ensure_built(&mut dev);
+        let copy = dev.cpu.cop0.tlb_flat.clone();
+        assert_eq!(copy.base, 0);
+        assert!(copy.table.is_empty());
+    }
+
+    #[test]
+    fn sync_entry_before_build_only_counts_the_write() {
+        let mut dev = device::Device::new(false);
+        let before = TLB_WRITES.load(Ordering::Relaxed);
+        sync_entry(&mut dev, 0);
+        assert!(TLB_WRITES.load(Ordering::Relaxed) > before);
+        assert_eq!(dev.cpu.cop0.tlb_flat.base, 0);
+    }
+}

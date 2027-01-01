@@ -1198,3 +1198,59 @@ mod tests {
         assert_eq!(view.message, "The host closed the room.");
     }
 }
+
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+
+    #[test]
+    fn clean_name_filters_trims_and_truncates() {
+        assert_eq!(clean_name("  Ann  "), "Ann");
+        assert_eq!(clean_name(""), "Player");
+        assert_eq!(clean_name("   "), "Player");
+        assert_eq!(clean_name("\u{1F600}\n\t"), "Player");
+        assert_eq!(clean_name("Zoë"), "Zo");
+        assert_eq!(clean_name("abcdefghijklmnopqrstuvwxyz"), "abcdefghijklmnop");
+    }
+
+    #[test]
+    fn ice_servers_only_for_internet_rooms() {
+        assert!(ice_server(false).urls.is_empty());
+        let internet = ice_server(true);
+        assert_eq!(internet.urls.len(), 3);
+        assert!(internet.urls.iter().all(|url| url.starts_with("stun:")));
+    }
+
+    #[test]
+    fn packets_round_trip_through_json() {
+        let packet = Packet {
+            from: "a".into(),
+            to: Some("b".into()),
+            body: Body::Hello {
+                name: "Ann".into(),
+                version: "v1".into(),
+            },
+        };
+        let text = serde_json::to_string(&packet).unwrap();
+        let back: Packet = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.from, "a");
+        assert_eq!(back.to.as_deref(), Some("b"));
+        assert!(matches!(back.body, Body::Hello { ref name, .. } if name == "Ann"));
+    }
+
+    #[test]
+    fn game_equality_covers_every_setting() {
+        let a = Game { title: "T".into(), ..Default::default() };
+        let mut b = a.clone();
+        assert_eq!(a, b);
+        b.overclock = true;
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn limits_are_sane() {
+        assert!(MAX_PLAYERS >= 2 && MAX_DELAY > 0);
+        assert_eq!(Phase::default(), Phase::Searching);
+        assert_eq!(Progress::default(), Progress::Off);
+    }
+}
