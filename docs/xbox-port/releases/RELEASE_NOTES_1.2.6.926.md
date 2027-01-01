@@ -6,6 +6,7 @@ Maintenance release of the **Gopher64** Nintendo 64 emulator port for **Xbox Ser
 
 ## What's New
 
+- **`gopher64:` protocol activation:** Launchers can request ROM startup with `gopher64:?cmd=<command line>&launchOnExit=<frontend URI>`, including a warm-activation state path and LaunchPass/RetroPass-style `forceExit` support. See [the URI protocol contract](../URI_PROTOCOL.md) for percent-encoding, accepted command forms, return behavior and limitations.
 - **Unified UWP test runner with LLVM coverage:** `scripts/uwp/run-tests.ps1` now runs the C/C++ port unit suites, PowerShell tests, and optional coverage reporting from one command.
 - **Expanded automated coverage:** New tests cover dynarec scheduling/TLB helpers, local netplay signaling and lobby behavior, pause-menu RetroAchievements, probe helpers, and the software raster path.
 - **CI validation strengthened:** GitHub Actions now checks submodules, runs the UWP C/C++ and PowerShell suites with coverage, runs Rust library tests in Release mode, and accepts the expected VS 18 STL version difference with matching Clang tooling.
@@ -34,6 +35,7 @@ Download **`gopher64-uwp_1.2.6.926_x64.zip`** below and follow `INSTALL.md` insi
 
 ## Compatibility Notes
 
+- URI parser and host tests pass, but the exact encoded activation URI from each external frontend still requires end-to-end Xbox validation.
 - Netplay requires every player to use the exact same Gopher64 UWP release and ROM file.
 - The redesigned netplay UI and several multi-device scenarios remain unverified end-to-end on Xbox hardware; see the limitations inherited from the `1.2.6.925` release.
 - The Device Portal automation scripts are developer tools for Xbox Dev Mode and are not invoked by the packaged application.

@@ -47,8 +47,8 @@ below. Never delete history.
 
 ## Current state (2027-01-01, YODA)
 
-- The first public UWP release is published as `uwp-v1.2.6.926` with assets attached.
-- `uwp/main` and `origin/uwp/main` are at `5ac4f5f`; `main`, `origin/main` and `upstream/main` are restored to `abbcbe3`.
+- The first public UWP release is published as `uwp-v1.2.6.926` with assets attached. It includes `gopher64:` URI activation; the public parameter, encoding, lifecycle and limitation contract is documented in `docs/xbox-port/URI_PROTOCOL.md`.
+- `uwp/main` and `origin/uwp/main` are at `54ad198`; `main`, `origin/main` and `upstream/main` are restored to `abbcbe3`.
 - No Xbox deployment or launch was performed for this release; Xbox runtime validation for maintenance tooling is untested and irrelevant to this release validation.
 
 ## Earlier state (2026-12-14)
