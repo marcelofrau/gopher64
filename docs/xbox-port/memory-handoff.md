@@ -45,9 +45,11 @@ entries older than the two most recent working days into `handoff-archive/`. Mov
 replace absolute paths with relative descriptions. Then update **Current state** and **History**
 below. Never delete history.
 
-## Current state (2026-12-28, YODA)
+## Current state (2027-01-01, YODA)
 
-Netplay works between Xbox and PC, and the first public release is being prepared. Start a new session from **Release handoff - 2026-12-28** below. Performance work is paused. Use [doc 26](26-dynarec-checklist.md) for measurements and [doc 24](24-opencode-agents-and-models.md) for MAI routing.
+- The first public UWP release is published as `uwp-v1.2.6.926` with assets attached.
+- `uwp/main` and `origin/uwp/main` are at `5ac4f5f`; `main`, `origin/main` and `upstream/main` are restored to `abbcbe3`.
+- No Xbox deployment or launch was performed for this release; Xbox runtime validation for maintenance tooling is untested and irrelevant to this release validation.
 
 ## Earlier state (2026-12-14)
 
@@ -258,3 +260,19 @@ New pages and icons on Xbox, a complete netplay game with the new pages, player 
 
 ### Suggested skills
 `shipping-and-launch` for the release; `g64-live-probe` once the user confirms the app is running.
+
+## 2027-01-01 - YODA: public UWP release 1.2.6.926
+
+- Intent: publish completed maintenance release and preserve branch, tag and CI state.
+- Changes: `uwp/main` and `origin/uwp/main` are at `5ac4f5f`; `main`, `origin/main` and
+  `upstream/main` are restored to `abbcbe3`. Pushed tag `uwp-v1.2.6.926`.
+- Evidence: GitHub Release is published as Latest at
+  https://github.com/marcelofrau/gopher64/releases/tag/uwp-v1.2.6.926.
+  Assets: `gopher64-uwp_1.2.6.926_x64.zip` and its symbols zip.
+- Tests: Actions run `53127489154` succeeded, including Rust unit tests,
+  C++/PowerShell tests, UWP MSIX build and import audit.
+- Failed attempts: none reported.
+- Pending: no new Xbox validation; deployment and launch remain unperformed.
+  Prior user validation is accepted, while Xbox runtime validation of these maintenance
+  tooling changes is untested and irrelevant. OpenCode title/tab/status global config
+  changed and remains uncommitted.
