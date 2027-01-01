@@ -68,10 +68,28 @@ param(
     [int]$Seconds = 30,    # measure: duration
     [int]$Interval = 5,    # measure: seconds per row
 
-    [int]$TimeoutSec = 5
+    [int]$TimeoutSec = 5,
+    [switch]$Xbox
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Xbox -and -not $PSBoundParameters.ContainsKey('Url')) {
+    $envFile = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path '.env'
+    $envUrl = ''
+    $envIp = ''
+    if (Test-Path $envFile) {
+        foreach ($line in Get-Content $envFile) {
+            if ($line -match '^\s*([^#=]+?)\s*=\s*(.*)\s*$') {
+                $k = $Matches[1].Trim(); $v = $Matches[2].Trim().Trim('"').Trim("'")
+                if ($k -eq 'GOPHER64_XBOX_PROBE_URL' -and $v) { $envUrl = $v }
+                if ($k -eq 'XBOX_IP' -and $v) { $envIp = $v }
+            }
+        }
+    }
+    if ($envUrl) { $Url = $envUrl }
+    elseif ($envIp) { $Url = "http://${envIp}:8765" }
+    elseif (-not $env:GOPHER64_XBOX_PROBE_URL) { throw 'Set XBOX_IP or GOPHER64_XBOX_PROBE_URL in .env, or pass -Url.' }
+}
 $base = $Url.TrimEnd('/')
 
 function Invoke-ProbeGet([string]$Path) {
